@@ -82,7 +82,7 @@ export default {
 
       // 存储用量
       if (path === '/api/storage' && method === 'GET') {
-        return await handleStorageUsage(env);
+        return await handleStorageUsage(env, new URL(request.url));
       }
 
       // === 通行密钥管理（需登录） ===
@@ -238,7 +238,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.8';
+const BUILD = '2026-12-13.9';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -3025,9 +3025,74 @@ async function fetchBucketUsageFromCloudflare(env) {
 }
 
 // 存储用量：优先取 CF 的真实桶用量，取不到（未配置 / 报错 / 无数据）回退本地累计计数
-async function handleStorageUsage(env) {
+// S3 兼容存储没有统一的「用量统计」接口，只能分页列对象累加（每页 1000，最多 200 页）。
+// 结果在 isolate 内缓存 5 分钟，避免每次刷新/切源都把整个桶扫一遍。
+let s3UsageCache = { at: 0, bytes: 0, objects: 0, error: '', truncated: false };
+const S3_USAGE_TTL = 5 * 60 * 1000;
+
+async function computeS3Usage(env, force) {
+  const st = await loadStorageSettings(env);
+  if (!st.s3) return { configured: false, bytes: 0, objects: 0 };
+  const now = Date.now();
+  if (!force && s3UsageCache.at && now - s3UsageCache.at < S3_USAGE_TTL) {
+    return {
+      configured: true, bytes: s3UsageCache.bytes, objects: s3UsageCache.objects,
+      error: s3UsageCache.error, truncated: s3UsageCache.truncated, cached: true
+    };
+  }
+  try {
+    const bucket = await dataBucketFor(env, 's3');
+    let bytes = 0, objects = 0, cursor = undefined, pages = 0;
+    while (pages < 200) {
+      const res = await bucket.list({ prefix: '', limit: 1000, cursor: cursor });
+      const list = (res && res.objects) || [];
+      for (let i = 0; i < list.length; i++) { bytes += list[i].size || 0; objects++; }
+      pages++;
+      if (!res || !res.truncated || !res.cursor) break;
+      cursor = res.cursor;
+    }
+    s3UsageCache = { at: now, bytes: bytes, objects: objects, error: '', truncated: pages >= 200 };
+    return { configured: true, bytes: bytes, objects: objects, error: '', truncated: s3UsageCache.truncated };
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    s3UsageCache = { at: now, bytes: 0, objects: 0, error: msg, truncated: false };
+    return { configured: true, bytes: 0, objects: 0, error: msg };
+  }
+}
+
+async function handleStorageUsage(env, url) {
   const configuredLimit = Number(env.STORAGE_LIMIT_BYTES);
   const limit = configuredLimit > 0 ? configuredLimit : DEFAULT_STORAGE_LIMIT;
+
+  // 一次请求只返回一个存储源的用量；sources 告诉前端有哪些源可切
+  const settings = await loadStorageSettings(env);
+  const s3On = !!settings.s3;
+  const wantS3 = !!url && url.searchParams.get('src') === 's3';
+  const force = !!url && !!url.searchParams.get('fresh');
+  const sources = [{ id: 'r2', label: 'R2' }];
+  if (s3On) sources.push({ id: 's3', label: 'S3' });
+
+  if (s3On && wantS3) {
+    const u = await computeS3Usage(env, force);
+    const used = u.bytes || 0;
+    const pct = limit > 0 ? (used / limit) * 100 : 0;
+    return jsonResponse({
+      source: 's3',
+      current: 's3',
+      sources: sources,
+      usedBytes: used,
+      limitBytes: limit,
+      usedFormatted: formatBytes(used),
+      limitFormatted: formatBytes(limit),
+      percent: Math.min(100, Math.round(pct * 100) / 100),
+      rawPercent: Math.round(pct * 100) / 100,
+      s3Bytes: used,
+      s3Objects: u.objects || 0,
+      cached: !!u.cached,
+      truncated: !!u.truncated,
+      warning: u.error ? ('S3 用量查询失败：' + u.error) : undefined
+    }, 200, { 'Cache-Control': 'no-store' });
+  }
 
   let live = null;
   let warning = '';
@@ -3042,8 +3107,8 @@ async function handleStorageUsage(env) {
   let usedBytes;
   const payload = {};
   if (live) {
-    // CF 的统计数据只覆盖 R2 桶；S3 那一份用本地记账补上
-    usedBytes = live.usedBytes + s3Bytes;
+    // 统计只覆盖 R2 桶；S3 的用量走独立查询（见上面的 src=s3 分支）
+    usedBytes = live.usedBytes;
     payload.source = 'cloudflare';
     payload.r2Bytes = live.usedBytes;
     payload.s3Bytes = s3Bytes;
@@ -3053,7 +3118,7 @@ async function handleStorageUsage(env) {
     payload.metadataBytes = live.metadataBytes;
     payload.cached = !!live.cached;
   } else {
-    usedBytes = store.totalBytes || 0;
+    usedBytes = store.r2Bytes || 0;
     payload.source = 'local';
     payload.r2Bytes = store.r2Bytes || 0;
     payload.s3Bytes = s3Bytes;
@@ -3068,7 +3133,9 @@ async function handleStorageUsage(env) {
     // percent 给进度条用（封顶 100），rawPercent 给文案/调试用（可能超过 100）
     percent: Math.min(100, Math.round(rawPercent * 100) / 100),
     rawPercent: Math.round(rawPercent * 100) / 100,
-    warning: warning || undefined
+    warning: warning || undefined,
+    current: 'r2',
+    sources: sources
   }));
 }
 
@@ -3873,6 +3940,12 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .storage-track{flex:1;min-width:0;background:#2a2a2a;border-radius:3px;height:6px;overflow:hidden;}
 #storageBarFill{background:var(--accent);height:100%;width:0;border-radius:3px;transition:width 420ms var(--ease-out),background-color var(--dur-2);}
 .storage-bar.uploading #storageBarFill{background:var(--accent-2);}
+/* 存储源选择器（只有接了 S3 才出现） */
+.storage-src-wrap{flex:none;display:inline-flex;align-items:center;}
+.storage-src-wrap .nsel{min-width:0;}
+.storage-src-wrap .nsel-btn{padding:1px 7px;font-size:11px;line-height:1.6;border-radius:5px;gap:6px;background:#141414;}
+.storage-src-wrap .nsel-chev{width:10px;height:10px;}
+.storage-src-wrap .nsel-list{left:auto;right:0;min-width:110px;font-size:12px;}
 .rolltext{display:inline-block;position:relative;overflow:hidden;height:1.5em;line-height:1.5em;vertical-align:middle;white-space:nowrap;}
 .rolltext .rt-cur,.rolltext .rt-next{display:block;white-space:nowrap;transition:transform 260ms var(--ease-out);}
 .rolltext .rt-next{position:absolute;left:0;top:100%;}
@@ -4415,6 +4488,9 @@ function buildBodyHtml() {
     <span class="rolltext" id="storageLabel"><span class="rt-cur">存储</span><span class="rt-next"></span></span>
     <div class="storage-track"><div id="storageBarFill"></div></div>
     <span class="rolltext" id="storageText" title="正在读取存储用量"><span class="rt-cur">—</span><span class="rt-next"></span></span>
+    <span id="storageSrcWrap" class="storage-src-wrap hidden">
+      <select id="storageSrcSel" aria-label="存储源"></select>
+    </span>
   </div>
 </div>
   `);
@@ -5891,7 +5967,8 @@ function setupEventListeners() {
   js += block(String.raw`
   document.getElementById("refreshBtn").addEventListener("click", function() {
     loadFiles(currentPrefix);
-    loadStorage();
+    // fresh：绕过服务端 5 分钟缓存；restart：数字从 0 再滚一遍
+    loadStorage({ fresh: true, restart: true });
   });
   `);
 
@@ -6100,6 +6177,8 @@ function saveStorageSettings() {
       var sk = document.getElementById("s3SecretKey");
       if (sk) sk.value = "";
       loadSettings();
+      // 刚接入/改动了 S3：主页面用量条要重新拉一次，选择器才会跟着出现或消失
+      loadStorage({ fresh: true, restart: true });
     })
     .catch(function(e) { settingsMsg(e.message || "保存失败", "bad"); });
 }
@@ -6995,28 +7074,39 @@ function loadFiles(prefix) {
   `);
 
   js += block(String.raw`
-function loadStorage(fromUpload) {
-  apiFetch("/api/storage")
+function loadStorage(opts) {
+  if (opts === true) opts = { fromUpload: true };   // 兼容旧调用 loadStorage(true)
+  opts = opts || {};
+  var url = "/api/storage?src=" + encodeURIComponent(storageSrc) + (opts.fresh ? "&fresh=1" : "");
+  apiFetch(url)
     .then(function(r) { return r.json(); })
     .then(function(data) {
-      var pct = typeof data.percent === "number" ? data.percent : 0;
-      var txt = document.getElementById("storageText");
+      if (data.sources) renderStorageSources(data.sources, data.current || storageSrc);
       // 上传期间进度条归上传用，这里不抢
       if (barMode === "upload") return;
+      var pct = typeof data.percent === "number" ? data.percent : 0;
+      var txt = document.getElementById("storageText");
       document.getElementById("storageBarFill").style.width = Math.min(100, pct) + "%";
-      if (fromUpload) {
+      if (opts.fromUpload) {
         // 从「42%」滚回存储用量（整块滑一次，不做数字滚动）
         var used = typeof data.usedBytes === "number" ? data.usedBytes : null;
         storageShownBytes = used === null ? 0 : used;
         rollText(txt, used === null ? (data.usedFormatted + " / " + data.limitFormatted)
                                     : (formatSize(used) + " / " + data.limitFormatted));
       } else if (typeof data.usedBytes === "number") {
-        animateStorageCount(data.usedBytes, data.limitFormatted);
+        // restart=1：手动刷新/切源时从 0 重新滚一遍，看得见「变了」
+        animateStorageCount(data.usedBytes, data.limitFormatted, !!opts.restart);
       } else {
         rollText(txt, data.usedFormatted + " / " + data.limitFormatted);
       }
-      // title 说明这个数字的来源：CF 统计（有延迟）还是本地累计计数
-      if (data.source === "cloudflare") {
+      // title 说明这个数字的来源
+      if (data.source === "s3") {
+        var s3Tip = "S3 用量：按对象列表累加" + (data.s3Objects ? "（" + data.s3Objects + " 个对象）" : "");
+        if (data.cached) s3Tip += "；5 分钟内缓存";
+        if (data.truncated) s3Tip += "；对象过多，统计已截断";
+        if (data.warning) s3Tip += "；" + data.warning;
+        txt.title = s3Tip;
+      } else if (data.source === "cloudflare") {
         var tip = "Cloudflare R2 存储统计" + (data.asOf ? "（截至 " + formatDate(data.asOf) + "）" : "");
         tip += "；按小时聚合，可能与刚传入的文件有出入";
         if (data.objectCount) tip += "；对象 " + data.objectCount + " 个";
@@ -7030,6 +7120,53 @@ function loadStorage(fromUpload) {
       }
     })
     .catch(function() {});
+}
+
+// 存储源切换：只有接了 S3 才会显示；选择记在 localStorage
+var storageSrc = "r2";
+try { storageSrc = localStorage.getItem("storageSrc") === "s3" ? "s3" : "r2"; } catch (e) {}
+
+function setStorageSource(id) {
+  storageSrc = id === "s3" ? "s3" : "r2";
+  try { localStorage.setItem("storageSrc", storageSrc); } catch (e) {}
+}
+
+function renderStorageSources(sources, current) {
+  var wrap = document.getElementById("storageSrcWrap");
+  var sel = document.getElementById("storageSrcSel");
+  if (!wrap || !sel) return;
+  var list = sources || [];
+  var multi = list.length > 1;
+  wrap.classList.toggle("hidden", !multi);
+  if (!multi) return;
+  var sig = list.map(function(s) { return s.id + ":" + s.label; }).join("|");
+  if (sel.dataset.sig !== sig) {
+    // 选项变了才重建；重建前把旧的自定义下拉壳摘掉，避免叠两层
+    if (sel._nsel && sel._nsel.wrap && sel._nsel.wrap.parentNode) sel._nsel.wrap.parentNode.removeChild(sel._nsel.wrap);
+    sel._nsel = null;
+    sel.removeAttribute("data-nsel");
+    sel.classList.remove("nsel-native");
+    sel.innerHTML = "";
+    for (var i = 0; i < list.length; i++) {
+      var o = document.createElement("option");
+      o.value = list[i].id;
+      o.textContent = list[i].label;
+      sel.appendChild(o);
+    }
+    sel.dataset.sig = sig;
+    if (!sel._srcBound) {
+      sel._srcBound = true;
+      // 自定义下拉选完会派发 change，这里统一收口
+      sel.addEventListener("change", function() {
+        setStorageSource(this.value);
+        loadStorage({ restart: true });
+      });
+    }
+    enhanceSelects(wrap);
+  }
+  var want = current === "s3" ? "s3" : "r2";
+  if (sel.value !== want) sel.value = want;
+  syncNsel(sel);
 }
 
 // ===== 用量条：平时显示存储，上传时切成进度，结束后滚回去 =====
@@ -7834,14 +7971,15 @@ function playPageEnter(el) {
 }
 
 // 存储用量的数字滚动：0 → 4.9 KB，或上次值 → 新值
-function animateStorageCount(toBytes, limitText) {
+function animateStorageCount(toBytes, limitText, restart) {
   var txt = document.getElementById("storageText");
   if (!txt || barMode === "upload") return;
   var cur = txt.querySelector(".rt-cur") || txt;
   var to = Number(toBytes) || 0;
-  var from = storageShownBytes < 0 ? 0 : storageShownBytes;
+  // restart：手动刷新 / 切换存储源时从 0 重新滚一遍（否则数值没变就一动不动）
+  var from = restart ? 0 : (storageShownBytes < 0 ? 0 : storageShownBytes);
   var label = function(v) { return formatSize(v) + " / " + limitText; };
-  if (reducedMotion() || from === to) {
+  if (reducedMotion() || (from === to && !restart)) {
     storageShownBytes = to;
     cur.textContent = label(to);
     txt._rollText = label(to);

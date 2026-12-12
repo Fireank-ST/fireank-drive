@@ -1268,6 +1268,18 @@ try {
   const metaNow = dbq('SELECT src FROM files WHERE key = ?', 'cloud/s3file.txt');
   ok(metaNow && metaNow.src === 's3', '元数据记录 src=s3');
 
+  // 用量：S3 没有统一统计接口，按对象列表累加；R2 只看自己的桶
+  r = await api('GET', '/api/storage?src=s3', { cookie: adminCookie });
+  ok(r.status === 200 && r.data.current === 's3', '★ src=s3 返回 S3 视角', JSON.stringify({ current: r.data.current }));
+  ok(Array.isArray(r.data.sources) && r.data.sources.length === 2, '★ 接了 S3 时返回两个可选源', JSON.stringify(r.data.sources));
+  ok(r.data.usedBytes === 8, '★ S3 用量按对象大小累加（hello s3 = 8 字节）', r.data.usedBytes);
+  ok(r.data.s3Objects === 1, 'S3 对象计数正确', r.data.s3Objects);
+  ok(String(r.resp.headers.get('cache-control') || '').includes('no-store'), 'S3 用量响应不缓存', r.resp.headers.get('cache-control'));
+
+  r = await api('GET', '/api/storage', { cookie: adminCookie });
+  ok(r.data.current === 'r2', '默认返回 R2 视角', r.data.current);
+  ok(typeof r.data.usedBytes === 'number', 'R2 视角仍有 usedBytes', r.data.usedBytes);
+
   // 列表是两边合并的
   r = await api('GET', '/api/files?prefix=cloud', { cookie: adminCookie });
   ok(r.status === 200 && (r.data.files || []).some(f => f.key === 'cloud/s3file.txt'), '列表合并显示 S3 文件', r.data);
