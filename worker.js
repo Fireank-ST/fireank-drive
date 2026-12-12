@@ -71,7 +71,7 @@ export default {
 
       // 返回前端页面（无需登录——前端自己处理鉴权 UI）
       if (method === 'GET' && !path.startsWith('/api/')) {
-        return servePage(env);
+        return await servePage(env);
       }
 
       // === 以下路由需要登录 ===
@@ -111,6 +111,10 @@ export default {
       if (path === '/api/admin/users' && method === 'DELETE') {
         if (session.role !== 'admin') return jsonResponse({ error: '需要管理员权限' }, 403);
         return await handleDeleteUser(request, env);
+      }
+      if (path === '/api/admin/appearance' && method === 'POST') {
+        if (session.role !== 'admin') return jsonResponse({ error: '需要管理员权限' }, 403);
+        return await handleSaveAppearance(request, env);
       }
       if (path === '/api/admin/hash-password' && method === 'POST') {
         if (session.role !== 'admin') return jsonResponse({ error: '需要管理员权限' }, 403);
@@ -220,7 +224,7 @@ export default {
       }
 
       // === 默认：返回前端页面 ===
-      return servePage(env);
+      return await servePage(env);
     } catch (err) {
       return jsonResponse({ error: err.message || 'Internal error' }, 500);
     }
@@ -234,7 +238,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.5';
+const BUILD = '2026-12-13.6';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -473,6 +477,24 @@ async function handleGenerateAdminHash(env, request) {
     applied = true;
   }
   return jsonResponse({ hash: combined, applied }, 200, { 'Cache-Control': 'no-store' });
+}
+
+// 保存外观（主题色 / 标题）：只接受合法的 #rrggbb 与受控长度的文本
+async function handleSaveAppearance(request, env) {
+  let body = {};
+  try { body = (await request.json()) || {}; } catch (e) {
+    return jsonResponse({ error: '请求格式错误' }, 400);
+  }
+  const accent = normalizeAccent(body.accent);
+  if (!accent) return jsonResponse({ error: '主题色必须是 #RRGGBB 格式' }, 400);
+  const title = String(body.title == null ? '' : body.title).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  const subtitle = String(body.subtitle == null ? '' : body.subtitle).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (!title) return jsonResponse({ error: '标题不能为空' }, 400);
+  if (title.length > 40) return jsonResponse({ error: '标题最多 40 个字符' }, 400);
+  if (subtitle.length > 80) return jsonResponse({ error: '副标题最多 80 个字符' }, 400);
+  const next = { accent: accent, title: title, subtitle: subtitle };
+  await saveAppearance(env, next);
+  return jsonResponse({ success: true, appearance: next }, 200, { 'Cache-Control': 'no-store' });
 }
 
 // ============ 会话管理 ============
@@ -1725,6 +1747,7 @@ async function handleGetSettings(env) {
       s3Bytes: store.s3Bytes || 0,
       totalBytes: store.totalBytes || 0
     },
+    appearance: await loadAppearance(env),
     security: await adminSecurityInfo(env)
   });
 }
@@ -3662,14 +3685,75 @@ function block(text) {
   return s + '\n';
 }
 
-let cachedPageHtml = null;
+// ===== 外观（主题色 / 标题）：存 D1 settings 的 appearance 行 =====
+// 这些值要出现在未登录的登录页上，所以直接烘进服务端渲染的 HTML；
+// 缓存按外观内容做 key，改了外观自然失效，不用手工清缓存。
+const DEFAULT_APPEARANCE = { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank' };
 
-function servePage(env) {
-  if (!cachedPageHtml) {
-    cachedPageHtml = buildHtml();
+// 服务端转义：外观标题会嵌进 <title> 与文本节点，转 & < > 就够
+function escapeHtmlServer(str) {
+  return String(str == null ? '' : str).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function normalizeAccent(v) {
+  const s = String(v || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : '';
+}
+
+// 提亮主色（hover / 上传态用），自己算比 color-mix 兼容性好
+function lightenHex(hex, pct) {
+  const n = parseInt(hex.slice(1), 16);
+  const mix = (c) => Math.round(c + (255 - c) * pct);
+  return '#' + [mix((n >> 16) & 255), mix((n >> 8) & 255), mix(n & 255)]
+    .map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+function accentRgb(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255].join(',');
+}
+
+async function loadAppearance(env) {
+  const def = Object.assign({}, DEFAULT_APPEARANCE);
+  try {
+    const database = await db(env);
+    const row = await database.prepare("SELECT value FROM settings WHERE key = 'appearance'").first();
+    if (!row || !row.value) return def;
+    const raw = JSON.parse(row.value) || {};
+    const title = typeof raw.title === 'string' ? raw.title.trim().slice(0, 40) : '';
+    const subtitle = typeof raw.subtitle === 'string' ? raw.subtitle.trim().slice(0, 80) : null;
+    return {
+      accent: normalizeAccent(raw.accent) || def.accent,
+      title: title || def.title,
+      subtitle: subtitle === null ? def.subtitle : subtitle
+    };
+  } catch (e) {
+    return def;
   }
-  // Turnstile 站点密钥在响应时注入；未配置则整块移除（不影响其余功能）
-  let html = cachedPageHtml;
+}
+
+async function saveAppearance(env, next) {
+  const database = await db(env);
+  await database.prepare(
+    "INSERT INTO settings (key, value) VALUES ('appearance', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  ).bind(JSON.stringify(next)).run();
+}
+
+let cachedPage = { key: '', html: '' };
+
+async function servePage(env) {
+  const site = await loadAppearance(env);
+  const key = [site.accent, site.title, site.subtitle].join('\u0000');
+  if (!cachedPage.html || cachedPage.key !== key) {
+    cachedPage = { key: key, html: buildHtml() };
+  }
+  // 外观变量在响应时注入（和 Turnstile 同一个套路），这样 HTML 本身仍可缓存
+  let html = cachedPage.html
+    .split('__SITE_ACCENT_2__').join(lightenHex(site.accent, 0.18))
+    .split('__SITE_ACCENT_RGB__').join(accentRgb(site.accent))
+    .split('__SITE_ACCENT__').join(site.accent)
+    .split('__SITE_TITLE__').join(escapeHtmlServer(site.title))
+    .split('__SITE_SUBTITLE__').join(escapeHtmlServer(site.subtitle));
   const siteKey = (env && env.TURNSTILE_SITE_KEY) || '';
   if (siteKey) {
     html = html.split('__TURNSTILE_SITE_KEY__').join(siteKey);
@@ -3694,7 +3778,7 @@ function buildHtml() {
   h += '<head>\n';
   h += '<meta charset="UTF-8">\n';
   h += '<meta name="viewport" content="width=device-width, initial-scale=1.0">\n';
-  h += '<title>Fireank Drive</title>\n';
+  h += '<title>__SITE_TITLE__</title>\n';
   h += '<style>\n';
   h += buildCss();
   h += '</style>\n';
@@ -3716,8 +3800,8 @@ function buildCss() {
   c += block(String.raw`
 *{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
 body{font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#131313;color:#e6e6e6;min-height:100vh;}
-a{color:#f5923e;text-decoration:none;}
-a:hover{color:#f7a85c;text-decoration:underline;}
+a{color:var(--accent);text-decoration:none;}
+a:hover{color:var(--accent-2);text-decoration:underline;}
   `);
   // 交互控件禁用文本选中与系统长按菜单（-webkit-touch-callout），保证长按不选中文字
   c += '.file-row,.context-menu,.action-menu,.breadcrumb,.btn,.admin-tab{-webkit-user-select:none;-moz-user-select:none;user-select:none;-webkit-touch-callout:none;}\n';
@@ -3736,11 +3820,11 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 @keyframes lsFade{from{opacity:0;}to{opacity:1;}}
 @keyframes lsPop{0%{transform:scale(.5);opacity:0;}60%{transform:scale(1.08);}100%{transform:scale(1);opacity:1;}}
 .login-card .logo{font-size:22px;font-weight:600;color:#e6e6e6;margin-bottom:6px;display:flex;align-items:center;justify-content:center;gap:10px;}
-.login-card .logo svg{width:28px;height:28px;fill:#f5923e;}
+.login-card .logo svg{width:28px;height:28px;fill:var(--accent);}
 .login-card .subtitle{color:#8c8c8c;font-size:14px;margin-bottom:32px;}
 .login-card input{width:100%;padding:10px 12px;background:#1c1c1c;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:14px;margin-bottom:16px;outline:none;transition:border-color .1s,box-shadow .1s;}
 .login-card input::placeholder{color:#666;}
-.login-card input:focus{border-color:#f5923e;box-shadow:0 0 0 1px #f5923e;}
+.login-card input:focus{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
 .login-card .btn{width:100%;padding:10px;font-size:15px;margin-top:8px;border-radius:4px;justify-content:center;}
 .login-error{color:#f85149;font-size:13px;margin-top:14px;min-height:20px;}
   `);
@@ -3749,11 +3833,11 @@ a:hover{color:#f7a85c;text-decoration:underline;}
   c += block(String.raw`
 .header{background:#181818;border-bottom:1px solid #2a2a2a;padding:0 24px;height:48px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:100;box-shadow:0 1px 2px rgba(0,0,0,.2);}
 .header-logo{font-size:16px;font-weight:600;color:#e6e6e6;display:flex;align-items:center;gap:10px;}
-.header-logo svg{width:22px;height:22px;fill:#f5923e;}
+.header-logo svg{width:22px;height:22px;fill:var(--accent);}
 .header-actions{display:flex;align-items:center;gap:12px;}
 .header-user{font-size:13px;color:#8c8c8c;display:flex;align-items:center;gap:6px;}
 .header-user .badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;white-space:nowrap;}
-.badge-admin{background:#f5923e;color:#fff;}
+.badge-admin{background:var(--accent);color:#fff;}
 .badge-user{background:#2a2a2a;color:#8c8c8c;}
   `);
 
@@ -3761,8 +3845,8 @@ a:hover{color:#f7a85c;text-decoration:underline;}
   c += block(String.raw`
 .breadcrumb{display:flex;align-items:center;gap:4px;flex-wrap:wrap;font-size:14px;}
 .breadcrumb a{display:inline-flex;align-items:center;gap:5px;}
-.breadcrumb a{color:#f5923e;padding:2px 6px;border-radius:4px;transition:all .1s;}
-.breadcrumb a:hover{color:#f7a85c;background:#252525;text-decoration:none;}
+.breadcrumb a{color:var(--accent);padding:2px 6px;border-radius:4px;transition:all .1s;}
+.breadcrumb a:hover{color:var(--accent-2);background:#252525;text-decoration:none;}
 .breadcrumb .sep{color:#555;user-select:none;}
 .breadcrumb .current{color:#e6e6e6;font-weight:600;}
   `);
@@ -3778,13 +3862,13 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 .storage-bar{padding:8px 24px 10px;background:#181818;border-top:1px solid #2a2a2a;}
 .storage-row{display:flex;align-items:center;gap:10px;font-size:12px;color:#8c8c8c;}
 .storage-track{flex:1;min-width:0;background:#2a2a2a;border-radius:3px;height:6px;overflow:hidden;}
-#storageBarFill{background:#f5923e;height:100%;width:0;border-radius:3px;transition:width 420ms var(--ease-out),background-color var(--dur-2);}
-.storage-bar.uploading #storageBarFill{background:#f7a85c;}
+#storageBarFill{background:var(--accent);height:100%;width:0;border-radius:3px;transition:width 420ms var(--ease-out),background-color var(--dur-2);}
+.storage-bar.uploading #storageBarFill{background:var(--accent-2);}
 .rolltext{display:inline-block;position:relative;overflow:hidden;height:1.5em;line-height:1.5em;vertical-align:middle;white-space:nowrap;}
 .rolltext .rt-cur,.rolltext .rt-next{display:block;white-space:nowrap;transition:transform 260ms var(--ease-out);}
 .rolltext .rt-next{position:absolute;left:0;top:100%;}
 .search-box{display:flex;align-items:center;gap:6px;background:#131313;border:1px solid #3a3a3a;border-radius:6px;padding:5px 8px;width:210px;transition:border-color .15s;}
-.search-box:focus-within{border-color:#f5923e;}
+.search-box:focus-within{border-color:var(--accent);}
 .search-box>svg{flex-shrink:0;color:#8c8c8c;}
 .search-box input{flex:1;min-width:0;background:transparent;border:none;outline:none;color:#e6e6e6;font-size:13px;padding:0;}
 .search-box input::placeholder{color:#5f5f5f;}
@@ -3800,7 +3884,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
   c += block(String.raw`
 .btn{display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border-radius:4px;font-size:14px;font-weight:400;cursor:pointer;border:1px solid transparent;transition:all .1s;white-space:nowrap;line-height:1.5;}
 .btn:disabled{opacity:.5;cursor:not-allowed;}
-.btn-primary{background:#f5923e;color:#fff;border-color:#f5923e;}
+.btn-primary{background:var(--accent);color:#fff;border-color:var(--accent);}
 .btn-primary:hover:not(:disabled){background:#e07b28;border-color:#e07b28;}
 .btn-danger{background:#da3633;color:#fff;border-color:#da3633;}
 .btn-danger:hover:not(:disabled){background:#c53030;}
@@ -3817,15 +3901,15 @@ a:hover{color:#f7a85c;text-decoration:underline;}
   // Drag & drop zone
   c += block(String.raw`
 .drop-zone{border:2px dashed #4a4a4a;border-radius:8px;padding:32px;text-align:center;margin:0 24px 16px;transition:all .2s;display:none;background:#1c1c1c;position:relative;z-index:95;}
-.drop-zone.active{border-color:#f5923e;background:rgba(245,146,62,.04);display:block;}
-.drop-zone.dragover{border-color:#f7a85c;background:rgba(245,146,62,.08);}
+.drop-zone.active{border-color:var(--accent);background:rgba(var(--accent-rgb),.04);display:block;}
+.drop-zone.dragover{border-color:var(--accent-2);background:rgba(var(--accent-rgb),.08);}
 .drop-zone-text{color:#8c8c8c;font-size:14px;}
-.drop-zone-text strong{color:#f5923e;}
+.drop-zone-text strong{color:var(--accent);}
   `);
 
   // Progress bar
   c += '.progress-bar{background:#2a2a2a;border-radius:2px;height:4px;margin-top:8px;overflow:hidden;}\n';
-  c += '.progress-bar-fill{background:#f5923e;height:100%;width:0;transition:width .3s;border-radius:2px;}\n';
+  c += '.progress-bar-fill{background:var(--accent);height:100%;width:0;transition:width .3s;border-radius:2px;}\n';
   c += '.upload-status{padding:12px 24px;font-size:13px;color:#8c8c8c;}\n';
 
   // File list
@@ -3843,7 +3927,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 .file-row:hover .file-name .icon{color:#c9d1d9;}
 .file-name .name-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .file-name a.name-text{color:#e6e6e6;cursor:pointer;}
-.file-name a.name-text:hover{color:#f5923e;text-decoration:none;}
+.file-name a.name-text:hover{color:var(--accent);text-decoration:none;}
 .file-size{font-size:13px;color:#8c8c8c;text-align:right;}
 .file-type{font-size:12px;color:#8c8c8c;}
 .file-date{font-size:13px;color:#8c8c8c;}
@@ -3863,7 +3947,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 
   // Loading
   c += '.loading{text-align:center;padding:60px 20px;color:#8c8c8c;}\n';
-  c += '.spinner{display:inline-block;width:28px;height:28px;border:2px solid #2a2a2a;border-top-color:#f5923e;border-radius:50%;animation:spin .7s linear infinite;}\n';
+  c += '.spinner{display:inline-block;width:28px;height:28px;border:2px solid #2a2a2a;border-top-color:var(--accent);border-radius:50%;animation:spin .7s linear infinite;}\n';
   c += '@keyframes spin{to{transform:rotate(360deg);}}\n';
 
   // Toast
@@ -3872,7 +3956,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 .toast{padding:12px 20px;border-radius:4px;font-size:14px;color:#fff;animation:slideIn .3s ease;box-shadow:0 4px 12px rgba(0,0,0,.3);max-width:380px;word-break:break-word;}
 .toast.success{background:#2ea043;}
 .toast.error{background:#da3633;}
-.toast.info{background:#f5923e;}
+.toast.info{background:var(--accent);}
 @keyframes slideIn{from{transform:translateX(100%);opacity:0;}to{transform:translateX(0);opacity:1;}}
   `);
 
@@ -3881,7 +3965,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 .nsel{position:relative;display:inline-block;min-width:120px;max-width:100%;vertical-align:middle;}
 .nsel-btn{width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;background:#131313;border:1px solid #4a4a4a;border-radius:6px;color:#e6e6e6;font-size:13px;font-family:inherit;line-height:1.4;cursor:pointer;text-align:left;transition:border-color var(--dur-2) var(--ease-out),background var(--dur-1),box-shadow var(--dur-2);}
 .nsel-btn:hover{border-color:#5d5d5d;background:#161616;}
-.nsel.open .nsel-btn{border-color:#f5923e;box-shadow:0 0 0 2px rgba(245,146,62,.16);}
+.nsel.open .nsel-btn{border-color:var(--accent);box-shadow:0 0 0 2px rgba(var(--accent-rgb),.16);}
 .nsel-text{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .nsel-chev{width:13px;height:13px;flex:none;color:#8b949e;transition:transform var(--dur-2) var(--ease-out);}
 .nsel.open .nsel-chev{transform:rotate(180deg);}
@@ -3892,7 +3976,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 .nsel-item{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:6px;font-size:13px;color:#c9c9c9;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
 .nsel-item:hover,.nsel-item.hl{background:#262626;color:#e6e6e6;}
 .nsel-item[aria-selected="true"]{color:#e6e6e6;font-weight:500;}
-.nsel-item[aria-selected="true"]::after{content:"✓";margin-left:auto;color:#f5923e;font-size:12px;flex:none;}
+.nsel-item[aria-selected="true"]::after{content:"✓";margin-left:auto;color:var(--accent);font-size:12px;flex:none;}
 .field .nsel{width:100%;}
 .nsel-native{position:absolute !important;width:1px !important;height:1px !important;opacity:0 !important;pointer-events:none !important;margin:0 !important;}
   `);
@@ -3909,7 +3993,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 .modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:20px;}
 .modal input{width:100%;padding:8px 10px;background:#131313;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:14px;outline:none;}
 .modal input::placeholder{color:#555;}
-.modal input:focus{border-color:#f5923e;box-shadow:0 0 0 1px #f5923e;}
+.modal input:focus{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
   `);
 
   // Admin user table
@@ -3975,7 +4059,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
   // Admin tabs
   c += '.admin-tab{background:transparent;border:none;color:#8c8c8c;padding:8px 16px;font-size:14px;cursor:pointer;border-bottom:2px solid transparent;transition:all .1s;font-weight:400;}\n';
   c += '.admin-tab:hover{color:#e6e6e6;}\n';
-  c += '.admin-tab.active{color:#f5923e;border-bottom-color:#f5923e;font-weight:600;}\n';
+  c += '.admin-tab.active{color:var(--accent);border-bottom-color:var(--accent);font-weight:600;}\n';
 
   // 设置面板（左分栏 + 卡片）
   c += block(String.raw`
@@ -4000,7 +4084,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 .field label{font-size:12px;color:#8b949e;}
 .field-row{display:flex;gap:10px;}
 .check-row{display:flex;align-items:center;gap:6px;font-size:12px;color:#9d9d9d;margin:4px 0 12px;cursor:pointer;}
-.check-row input[type="checkbox"]{width:auto;flex:none;margin:0;padding:0;accent-color:#f5923e;}
+.check-row input[type="checkbox"]{width:auto;flex:none;margin:0;padding:0;accent-color:var(--accent);}
 .field select{width:100%;padding:8px 10px;background:#131313;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:14px;outline:none;box-sizing:border-box;}
 .btn-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
 .form-msg{font-size:12px;color:#8b949e;line-height:1.6;}
@@ -4045,7 +4129,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
   c += block(String.raw`
 .html-preview-modes{display:flex;gap:16px;margin-bottom:10px;font-size:13px;color:#c9c9c9;}
 .html-preview-modes .pv-opt{display:inline-flex;align-items:center;gap:6px;cursor:pointer;user-select:none;}
-.html-preview-modes input[type=radio]{accent-color:#f5923e;cursor:pointer;margin:0;}
+.html-preview-modes input[type=radio]{accent-color:var(--accent);cursor:pointer;margin:0;}
 .html-src{margin:0;padding:12px 14px;background:#0d1117;color:#c9d1d9;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.6;white-space:pre;overflow:auto;border-radius:4px;}
 .html-run-frame{width:100%;height:480px;border:0;background:#fff;border-radius:4px;}
 .detail-info{display:grid;grid-template-columns:auto 1fr;gap:8px 20px;font-size:14px;margin-bottom:20px;}
@@ -4054,14 +4138,14 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 .share-section{border-top:1px solid #2a2a2a;padding-top:16px;margin-top:8px;}
 .share-link-box{display:flex;gap:8px;align-items:center;margin-top:8px;}
 .share-link-box input{flex:1;padding:8px 10px;background:#131313;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:13px;outline:none;}
-.share-link-box input:focus{border-color:#f5923e;}
+.share-link-box input:focus{border-color:var(--accent);}
   `);
 
   // 移动文件：文件夹选择器
   c += block(String.raw`
 .move-modal{max-width:520px;width:92vw;}
 .move-path{display:flex;align-items:center;flex-wrap:wrap;gap:2px;font-size:12px;color:#8b949e;background:#131313;border:1px solid #2a2a2a;border-radius:6px;padding:7px 10px;margin-bottom:10px;max-height:76px;overflow-y:auto;}
-.move-path a{color:#f5923e;text-decoration:none;padding:1px 3px;border-radius:3px;cursor:pointer;}
+.move-path a{color:var(--accent);text-decoration:none;padding:1px 3px;border-radius:3px;cursor:pointer;}
 .move-path a:hover{background:#242424;}
 .move-path a.current{color:#e6e6e6;pointer-events:none;}
 .move-path .sep{color:#4a4a4a;}
@@ -4080,6 +4164,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
   // 原则（HIG motion.md）：动效只用来表达「状态变了 / 层级变了 / 谁引起的」，
   // 时长 120–340ms，只动 transform 与 opacity，并且整段尊重 prefers-reduced-motion。
   c += block(String.raw`
+:root{--accent:__SITE_ACCENT__;--accent-2:__SITE_ACCENT_2__;--accent-rgb:__SITE_ACCENT_RGB__;}
 :root{--ease-out:cubic-bezier(.22,1,.36,1);--ease-spring:cubic-bezier(.34,1.28,.64,1);--dur-1:120ms;--dur-2:200ms;--dur-3:340ms;}
 @keyframes fadeIn{from{opacity:0;}to{opacity:1;}}
 @keyframes fadeOut{to{opacity:0;}}
@@ -4090,7 +4175,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 @keyframes toastIn{from{opacity:0;transform:translateY(-10px) scale(.96);}to{opacity:1;transform:none;}}
 @keyframes toastOut{to{opacity:0;transform:translateY(-6px) scale(.98);}}
 @keyframes shimmer{from{transform:translateX(-100%);}to{transform:translateX(100%);}}
-@keyframes dropPulse{0%,100%{box-shadow:0 0 0 0 rgba(245,146,62,.30);}50%{box-shadow:0 0 0 7px rgba(245,146,62,0);}}
+@keyframes dropPulse{0%,100%{box-shadow:0 0 0 0 rgba(var(--accent-rgb),.30);}50%{box-shadow:0 0 0 7px rgba(var(--accent-rgb),0);}}
 
 /* 弹窗：遮罩淡入 + 面板带回弹的升起 */
 .modal-overlay{animation:fadeIn var(--dur-2) var(--ease-out) both;}
@@ -4103,7 +4188,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 .card{animation:fadeUp 320ms var(--ease-out) both;animation-delay:calc(var(--i,0) * 45ms);}
 .settings-nav-btn{transition:background var(--dur-2) var(--ease-out),color var(--dur-2),box-shadow var(--dur-2) var(--ease-out),transform var(--dur-1);}
 .settings-nav-btn:active{transform:scale(.98);}
-.settings-nav-btn.active{box-shadow:inset 2px 0 0 #f5923e;}
+.settings-nav-btn.active{box-shadow:inset 2px 0 0 var(--accent);}
 
 /* 文件列表：错峰淡入（只做透明度，不做位移——文件名/状态那一列不跟着滑动） */
 .file-row{animation:rowIn 280ms var(--ease-out) both;animation-delay:calc(var(--i,0) * 16ms);transition:background-color 160ms var(--ease-out);position:relative;}
@@ -4117,7 +4202,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 /* 按钮：按下有回弹，主按钮悬停浮起一点阴影 */
 .btn{transition:transform var(--dur-1) var(--ease-out),background var(--dur-1),border-color var(--dur-1),color var(--dur-1),box-shadow var(--dur-2);}
 .btn:active:not(:disabled){transform:scale(.97);}
-.btn-primary:hover:not(:disabled){box-shadow:0 4px 14px rgba(245,146,62,.28);}
+.btn-primary:hover:not(:disabled){box-shadow:0 4px 14px rgba(var(--accent-rgb),.28);}
 .btn-outline:hover:not(:disabled){box-shadow:0 2px 10px rgba(0,0,0,.35);}
 
 /* 上传进度：条本身的宽度补间 + 一道流动高光 */
@@ -4148,24 +4233,31 @@ a:hover{color:#f7a85c;text-decoration:underline;}
   background:rgba(0,0,0,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);
   opacity:0;visibility:hidden;transition:opacity var(--dur-2) var(--ease-out);pointer-events:none;}
 .drop-hint.show{opacity:1;visibility:visible;}
-.drop-hint-inner{min-width:340px;max-width:80vw;padding:28px 32px;border:2px dashed #f5923e;border-radius:14px;
+.drop-hint-inner{min-width:340px;max-width:80vw;padding:28px 32px;border:2px dashed var(--accent);border-radius:14px;
   background:rgba(28,28,28,.92);text-align:center;box-shadow:0 18px 60px rgba(0,0,0,.55);
   animation:dropSnap 320ms var(--ease-spring) both;}
 @keyframes dropSnap{from{transform:scale(.94);}60%{transform:scale(1.015);}to{transform:scale(1);}}
-.drop-hint-icon{color:#f5923e;margin-bottom:10px;}
+.drop-hint-icon{color:var(--accent);margin-bottom:10px;}
 .drop-hint-title{font-size:15px;color:#e6e6e6;font-weight:600;}
 .drop-hint-path{margin-top:6px;font-size:12px;color:#8b949e;font-family:ui-monospace,Consolas,monospace;word-break:break-all;}
-.drop-hint-path b{color:#f5923e;font-weight:500;}
+.drop-hint-path b{color:var(--accent);font-weight:500;}
 
 /* 登录成功后扩张的边框：跟着首页的裁剪窗口一起长大 */
 .reveal-frame{position:fixed;z-index:3;pointer-events:none;display:none;box-sizing:border-box;
-  border:1.5px solid rgba(245,146,62,.9);border-radius:10px;
-  box-shadow:0 0 0 1px rgba(245,146,62,.25),0 0 28px rgba(245,146,62,.28);}
+  border:1.5px solid rgba(var(--accent-rgb),.9);border-radius:10px;
+  box-shadow:0 0 0 1px rgba(var(--accent-rgb),.25),0 0 28px rgba(var(--accent-rgb),.28);}
 
 /* 设置面板：分栏内容高度不同时，面板高度过渡而不是跳变 */
 .settings-panel{transition:height 280ms var(--ease-out);}
 /* 把重排/重绘限制在各自的滚动容器里：切分栏时不让整块面板连带重排一遍 */
 .settings-content,.settings-nav{contain:layout paint;}
+/* 外观：主题色色块 */
+.accent-swatches{display:flex;flex-wrap:wrap;gap:10px;}
+.accent-dot{width:30px;height:30px;border-radius:50%;border:2px solid transparent;background:var(--dot);cursor:pointer;padding:0;
+  transition:transform var(--dur-1) var(--ease-out),box-shadow var(--dur-2) var(--ease-out),border-color var(--dur-2);}
+.accent-dot:hover{transform:scale(1.1);}
+.accent-dot:active{transform:scale(.94);}
+.accent-dot.on{border-color:#e6e6e6;box-shadow:0 0 0 2px rgba(255,255,255,.16);}
 /* 高度动画期间临时关掉遮罩的 backdrop-filter：模糊底图会随面板尺寸每帧重新栅格化，
    在手机 GPU 上很贵。只在桌面（有高度动画时）生效，动画结束自动恢复磨砂。 */
 @media (min-width:601px){.modal-overlay.resizing{backdrop-filter:none;-webkit-backdrop-filter:none;}}
@@ -4173,7 +4265,7 @@ a:hover{color:#f7a85c;text-decoration:underline;}
 @media (max-width:600px){.settings-panel{transition:none;}}
 
 /* 键盘焦点：统一可见的焦点环（鼠标点击不显示） */
-:focus-visible{outline:2px solid #f5923e;outline-offset:2px;}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
 
 /* 对比度微调：原先的 #555 / #5f5f5f 在深色底上低于 4.5:1 */
 .modal input::placeholder{color:#808080;}
@@ -4216,9 +4308,9 @@ function buildBodyHtml() {
   <div class="login-card">
     <div class="logo">
       <svg viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z"/></svg>
-      Fireank Drive
+      __SITE_TITLE__
     </div>
-    <div class="subtitle">powered by Fireank</div>
+    <div class="subtitle">__SITE_SUBTITLE__</div>
     <input type="text" id="loginUsername" placeholder="用户名" autocomplete="username">
     <input type="password" id="loginPassword" placeholder="密码" autocomplete="current-password">
     <!--TSBEGIN-->
@@ -4255,7 +4347,7 @@ function buildBodyHtml() {
 <div class="header">
   <div class="header-logo">
     <svg viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z"/></svg>
-    <span id="headerTitle">Fireank Drive</span>
+    <span id="headerTitle">__SITE_TITLE__</span>
   </div>
   <div class="header-actions">
     <span class="header-user" id="headerUser"></span>
@@ -4423,6 +4515,7 @@ function buildBodyHtml() {
         <button class="settings-nav-btn active" data-pane="users" onclick="switchSettingsPane('users')">用户</button>
         <button class="settings-nav-btn" data-pane="files" onclick="switchSettingsPane('files')">文件</button>
         <button class="settings-nav-btn" data-pane="storage" onclick="switchSettingsPane('storage')">存储</button>
+        <button class="settings-nav-btn" data-pane="appearance" onclick="switchSettingsPane('appearance')">外观</button>
         <button class="settings-nav-btn" data-pane="security" onclick="switchSettingsPane('security')">安全</button>
         <button class="settings-nav-btn" data-pane="passkeys" onclick="switchSettingsPane('passkeys')">通行密钥</button>
       </nav>
@@ -4496,6 +4589,39 @@ function buildBodyHtml() {
 
   // —— 安全 ——
   b += block(String.raw`
+        <section class="settings-pane hidden" id="paneAppearance">
+          <div class="card">
+            <h4>主题色</h4>
+            <p class="hint">影响按钮、链接、选中态、进度条等所有强调色。</p>
+            <div class="accent-swatches" id="accentSwatches">
+              <button class="accent-dot" type="button" data-color="#f5923e" style="--dot:#f5923e" title="默认橙"></button>
+              <button class="accent-dot" type="button" data-color="#3b82f6" style="--dot:#3b82f6" title="蓝"></button>
+              <button class="accent-dot" type="button" data-color="#2ea043" style="--dot:#2ea043" title="绿"></button>
+              <button class="accent-dot" type="button" data-color="#a371f7" style="--dot:#a371f7" title="紫"></button>
+              <button class="accent-dot" type="button" data-color="#e5534b" style="--dot:#e5534b" title="红"></button>
+              <button class="accent-dot" type="button" data-color="#1db4a3" style="--dot:#1db4a3" title="青"></button>
+            </div>
+            <div class="field" style="margin-top:14px;">
+              <label>自定义（#RRGGBB）</label>
+              <input type="text" id="accentHex" maxlength="7" spellcheck="false" placeholder="#f5923e">
+            </div>
+          </div>
+          <div class="card">
+            <h4>标题</h4>
+            <p class="hint">站点标题同时用于浏览器标签、顶栏与登录页；副标题只出现在登录页，可留空。</p>
+            <div class="field"><label>站点标题</label><input type="text" id="siteTitle" maxlength="40" placeholder="Fireank Drive"></div>
+            <div class="field"><label>副标题（可留空）</label><input type="text" id="siteSubtitle" maxlength="80" placeholder="powered by Fireank"></div>
+          </div>
+          <div class="card">
+            <div class="btn-row">
+              <button class="btn btn-primary btn-sm" id="appearanceSaveBtn">保存</button>
+              <button class="btn btn-outline btn-sm" id="appearanceResetBtn">恢复默认</button>
+              <span id="appearanceMsg" class="form-msg"></span>
+            </div>
+            <p class="hint" style="margin-top:10px;">保存后当前页面立即生效；其它已打开的标签页刷新后同步。</p>
+          </div>
+        </section>
+
         <section class="settings-pane hidden" id="paneSecurity">
           <div class="card">
             <h4>安全状态</h4>
@@ -5569,7 +5695,7 @@ function renderDetailView(info, key, isShared) {
     html += '<option value="1">1 小时</option><option value="24" selected>1 天</option>';
     html += '<option value="168">7 天</option><option value="720">30 天</option><option value="0">永久有效</option>';
     html += '</select>';
-    html += '<label style="display:inline-flex;align-items:center;gap:5px;font-size:13px;color:#c9c9c9;cursor:pointer;white-space:nowrap;user-select:none;"><input type="checkbox" id="sharePasscodeChk" style="width:14px;height:14px;accent-color:#f5923e;cursor:pointer;margin:0;">需提取码</label>';
+    html += '<label style="display:inline-flex;align-items:center;gap:5px;font-size:13px;color:#c9c9c9;cursor:pointer;white-space:nowrap;user-select:none;"><input type="checkbox" id="sharePasscodeChk" style="width:14px;height:14px;accent-color:var(--accent);cursor:pointer;margin:0;">需提取码</label>';
     html += '<button class="btn btn-outline btn-sm" id="genShareBtn" data-key="' + escapeAttr(fileKey) + '">生成分享链接</button>';
     html += '</div>';
     html += '<div id="shareResult" style="margin-top:8px;"></div>';
@@ -5626,7 +5752,7 @@ function createShareLink(fileKey) {
         } else {
           expiryText = "（永久有效）";
         }
-        var pcText = data.hasPasscode ? '<div style="font-size:12px;color:#f5923e;margin-top:4px;">提取码：<b>' + escapeHtml(data.passcode) + '</b>（请一并告知对方）</div>' : "";
+        var pcText = data.hasPasscode ? '<div style="font-size:12px;color:var(--accent);margin-top:4px;">提取码：<b>' + escapeHtml(data.passcode) + '</b>（请一并告知对方）</div>' : "";
         document.getElementById("shareResult").innerHTML = '<div class="share-link-box"><input type="text" value="' + fullUrl + '" readonly id="shareLinkInput"><button class="btn btn-primary btn-sm" onclick="copyShareLink()">复制</button></div><div style="font-size:12px;color:#8c8c8c;margin-top:4px;">' + expiryText + '</div>' + pcText;
         showToast("分享链接已生成", "success");
       } else {
@@ -5702,7 +5828,21 @@ function setupEventListeners() {
   js += block(String.raw`
   document.getElementById("adminBtn").addEventListener("click", showAdminModal);
   document.getElementById("hashGenBtn").addEventListener("click", onGenerateAdminHash);
-document.getElementById("hashRevertBtn").addEventListener("click", revertAdminHash);
+  document.getElementById("hashRevertBtn").addEventListener("click", revertAdminHash);
+  document.getElementById("appearanceSaveBtn").addEventListener("click", saveAppearanceSettings);
+  document.getElementById("appearanceResetBtn").addEventListener("click", resetAppearanceSettings);
+  document.getElementById("accentSwatches").addEventListener("click", function(e) {
+    var dot = e.target.closest(".accent-dot");
+    if (!dot) return;
+    var hexEl = document.getElementById("accentHex");
+    if (hexEl) hexEl.value = dot.getAttribute("data-color");
+    applyAppearance({ accent: dot.getAttribute("data-color") });
+  });
+  document.getElementById("accentHex").addEventListener("input", function() {
+    var v = (this.value || "").trim().toLowerCase();
+    if (!/^#[0-9a-f]{6}$/.test(v)) return;
+    applyAppearance({ accent: v });
+  });
   document.getElementById("hashGenCopyBtn").addEventListener("click", copyGeneratedHash);
   document.getElementById("adminCloseBtn").addEventListener("click", hideAdminModal);
   document.addEventListener("keydown", function(e) {
@@ -5839,7 +5979,7 @@ function hideAdminModal() {
   // ===== 设置面板：分栏切换 =====
   js += block(String.raw`
 function switchSettingsPane(name) {
-  var panes = { users: "paneUsers", files: "paneFiles", storage: "paneStorage", security: "paneSecurity", passkeys: "panePasskeys" };
+  var panes = { users: "paneUsers", files: "paneFiles", storage: "paneStorage", appearance: "paneAppearance", security: "paneSecurity", passkeys: "panePasskeys" };
   // 不同分栏内容高度不同：先量旧高度、换完再补给目标高度，让面板平滑长/缩而不是跳
   var panel = document.querySelector(".settings-panel");
   var fromH = 0;
@@ -5882,6 +6022,7 @@ function switchSettingsPane(name) {
   if (name === "files") loadAdminFileList();
   if (name === "security") renderHashGenerator();
   if (name === "passkeys") loadPasskeyList();
+  if (name === "appearance") renderAppearancePane();
 }
 
   `);
@@ -5990,6 +6131,103 @@ function renderSecurityStatus(sec) {
       ? "未设置（走明文比对）"
       : (sec.adminHashSource === "env" ? "已设置（环境变量 ADMIN_PASSWORD_HASH）" : "已设置（面板内，存在 D1）")) + "</b><br>" +
     "Turnstile 人机验证：<b>" + (sec.turnstileOn ? "已启用" : "未配置（登录时跳过）") + "</b>";
+}
+
+// ===== 外观：主题色 + 标题 =====
+// 服务端已经把值烘进 HTML（登录页要能显示），这里只负责改完即时预览与保存
+var APPEARANCE_DEFAULT = { accent: "#f5923e", title: "Fireank Drive", subtitle: "powered by Fireank" };
+
+function lightenHex(hex, pct) {
+  var n = parseInt(hex.slice(1), 16);
+  function mix(c) { return Math.round(c + (255 - c) * pct); }
+  return "#" + [mix((n >> 16) & 255), mix((n >> 8) & 255), mix(n & 255)]
+    .map(function(x) { return x.toString(16).padStart(2, "0"); }).join("");
+}
+
+function applyAppearance(a) {
+  var root = document.documentElement;
+  if (a.accent) {
+    var rgb = [1, 3, 5].map(function(i) { return parseInt(a.accent.slice(i, i + 2), 16); }).join(",");
+    root.style.setProperty("--accent", a.accent);
+    root.style.setProperty("--accent-2", lightenHex(a.accent, 0.18));
+    root.style.setProperty("--accent-rgb", rgb);
+  }
+  if (typeof a.title === "string") {
+    document.title = a.title;
+    var ht = document.getElementById("headerTitle"); if (ht) ht.textContent = a.title;
+    var lt = document.querySelector("#loginPage .login-card .logo");
+    if (lt) {
+      // logo 里第一个节点是 svg，文字是后面的 text 节点
+      var svg = lt.querySelector("svg");
+      lt.textContent = "";
+      if (svg) lt.appendChild(svg);
+      lt.appendChild(document.createTextNode(a.title));
+    }
+  }
+  if (typeof a.subtitle === "string") {
+    var sub = document.querySelector("#loginPage .login-card .subtitle");
+    if (sub) sub.textContent = a.subtitle;
+  }
+}
+
+function renderAppearancePane() {
+  var a = (settingsCache && settingsCache.appearance) || APPEARANCE_DEFAULT;
+  var hex = document.getElementById("accentHex");
+  if (hex) hex.value = a.accent || APPEARANCE_DEFAULT.accent;
+  var t = document.getElementById("siteTitle");
+  if (t) t.value = a.title || APPEARANCE_DEFAULT.title;
+  var sub = document.getElementById("siteSubtitle");
+  if (sub) sub.value = a.subtitle == null ? "" : a.subtitle;
+  var dots = document.querySelectorAll("#accentSwatches .accent-dot");
+  for (var i = 0; i < dots.length; i++) {
+    dots[i].classList.toggle("on", (dots[i].getAttribute("data-color") || "").toLowerCase() === String(a.accent || "").toLowerCase());
+  }
+  var msg = document.getElementById("appearanceMsg");
+  if (msg) msg.textContent = "";
+}
+
+function readAppearanceInputs() {
+  var hex = (document.getElementById("accentHex").value || "").trim().toLowerCase();
+  return {
+    accent: hex,
+    title: (document.getElementById("siteTitle").value || "").trim(),
+    subtitle: (document.getElementById("siteSubtitle").value || "").trim()
+  };
+}
+
+function saveAppearanceSettings() {
+  var msg = document.getElementById("appearanceMsg");
+  var btn = document.getElementById("appearanceSaveBtn");
+  var body = readAppearanceInputs();
+  if (!/^#[0-9a-f]{6}$/.test(body.accent)) { msg.textContent = "颜色要写成 #RRGGBB"; return; }
+  if (!body.title) { msg.textContent = "标题不能为空"; return; }
+  msg.textContent = "";
+  btn.disabled = true; btn.textContent = "保存中...";
+  fetch("/api/admin/appearance", {
+    method: "POST", credentials: "same-origin", cache: "no-store",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      if (!data.success) throw new Error(data.error || "保存失败");
+      if (!settingsCache) settingsCache = {};
+      settingsCache.appearance = data.appearance;
+      applyAppearance(data.appearance);
+      showToast("外观已保存", "success");
+    })
+    .catch(function(err) { msg.textContent = err.message || "保存失败"; })
+    .then(function() { btn.disabled = false; btn.textContent = "保存"; });
+}
+
+function resetAppearanceSettings() {
+  var hex = document.getElementById("accentHex");
+  var t = document.getElementById("siteTitle");
+  var sub = document.getElementById("siteSubtitle");
+  if (hex) hex.value = APPEARANCE_DEFAULT.accent;
+  if (t) t.value = APPEARANCE_DEFAULT.title;
+  if (sub) sub.value = APPEARANCE_DEFAULT.subtitle;
+  saveAppearanceSettings();
 }
 
   `);

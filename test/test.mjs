@@ -820,6 +820,30 @@ const envOnlySigning = { MY_BUCKET: env.MY_BUCKET, DB: env.DB, TOKEN_SECRET: 'un
 r = await api('POST', '/api/admin/hash-password', { cookie: secretCookie, env: envOnlySigning });
 ok(r.status === 400 && /ADMIN_PASSWORD/.test((r.data && r.data.error) || ''), '未配置 ADMIN_PASSWORD 时拒绝并提示(400)', r.status + ' ' + JSON.stringify(r.data));
 
+console.log('== 外观：主题色与标题 ==');
+r = await api('POST', '/api/admin/appearance', { json: { accent: '#a371f7', title: 'X', subtitle: 'Y' } });
+ok(r.status === 401, '未登录保存外观被拒(401)', r.status);
+r = await api('POST', '/api/admin/appearance', { cookie: bobCookie, json: { accent: '#a371f7', title: 'X', subtitle: 'Y' } });
+ok(r.status === 403, '★ 普通用户保存外观被拒(403)', r.status);
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: 'purple', title: 'X', subtitle: '' } });
+ok(r.status === 400, '非法颜色被拒(400)', r.status + ' ' + JSON.stringify(r.data));
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#a371f7', title: '   ', subtitle: '' } });
+ok(r.status === 400, '空标题被拒(400)', r.status);
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#A371F7', title: '我的云盘', subtitle: '副标题测试' } });
+ok(r.status === 200 && r.data.success && r.data.appearance.accent === '#a371f7', '★ 保存外观成功且颜色归一化为小写', JSON.stringify(r.data));
+const htmlAppearance = await (await worker.fetch(new Request(BASE + '/'), env)).text();
+ok(htmlAppearance.includes('--accent:#a371f7'), '★ 首页 HTML 注入主题色变量', '--accent:#a371f7');
+ok(htmlAppearance.includes('我的云盘'), '★ 首页 HTML 注入自定义标题', '我的云盘');
+ok(htmlAppearance.includes('副标题测试'), '★ 登录页副标题可自定义', '副标题测试');
+ok(!htmlAppearance.includes('Fireank Drive</title>'), '★ 自定义标题后默认标题被替换', 'title');
+r = await api('GET', '/api/admin/settings', { cookie: adminCookie });
+ok(r.data.appearance && r.data.appearance.title === '我的云盘', '★ 设置接口回传外观配置', JSON.stringify(r.data.appearance));
+// 复位，避免影响后续断言
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank' } });
+ok(r.status === 200, '外观可恢复默认', r.status);
+const htmlReset = await (await worker.fetch(new Request(BASE + '/'), env)).text();
+ok(htmlReset.includes('--accent:#f5923e') && htmlReset.includes('<title>Fireank Drive</title>'), '★ 恢复默认后首页回到默认主题', '--accent:#f5923e');
+
 console.log('== 文件请求：单链接上传总量上限（750MB） ==');
 const LIMIT = 750 * 1024 * 1024;
 // 直接改 mock 桶里的请求记录来预置用量（避免真传 750MB）

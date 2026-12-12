@@ -74,12 +74,13 @@
 - 桌面右键菜单 / 移动端 ⋯ 菜单，窄屏下弹窗与菜单自动适配
 
 **设置面板**
-- 右上角「设置」打开分栏面板：**用户 / 文件 / 存储 / 安全 / 通行密钥** 五类（关闭按钮在标题栏右上角，`Esc` 也能关）
+- 右上角「设置」打开分栏面板：**用户 / 文件 / 存储 / 外观 / 安全 / 通行密钥** 六类（关闭按钮在标题栏右上角，`Esc` 也能关）
 - 用户：增删普通用户；文件：全站文件列表 + 公开/私有切换
 - **存储源**：新上传可写入 R2 或任意 **S3 兼容存储**（AWS S3 / R2 的 S3 端点 / MinIO / B2…）
   - 已有文件按各自的来源读取，**切换存储源不会丢文件**（双源共存）
   - S3 的 Secret 用 AES-GCM 加密后存进 R2，页面只回显打码后的 Access Key
   - 带「测试连接」，保存前就能验证 Endpoint / 桶名 / 密钥是否可用
+- **外观**：主题色（6 个预设 + 任意 #RRGGBB）与标题（站点标题 + 登录页副标题）；保存后立即生效，主题色同时作用于登录页
 - 安全：会话签名来源、密码哈希状态、Turnstile 状态，以及一键生成管理员密码哈希
 - 通行密钥：注册 / 删除本机凭据（原来在顶栏单独开弹窗，现在并进设置里）
 - 关闭后下次打开会回到上次停留的分栏
@@ -352,9 +353,10 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 | GET | `/api/admin/files` | 全部文件元数据（所有者 / 公开状态） |
 | POST | `/api/admin/files/publish` | 公开 / 取消公开，body `{key, published}` |
 | POST | `/api/admin/hash-password` | 一键生成 `ADMIN_PASSWORD` 的哈希并写进 D1（已设环境变量哈希时拒绝；body `{clear:true}` 可回退） |
-| GET | `/api/admin/settings` | 设置面板数据（存储源状态 + 安全状态，**不含任何密钥**） |
+| GET | `/api/admin/settings` | 设置面板数据（存储源状态 + 外观 + 安全状态，**不含任何密钥**） |
 | POST | `/api/admin/settings/storage` | 保存存储源，body `{source, endpoint?, region?, bucket?, accessKeyId?, secretAccessKey?, pathStyle?}` |
 | POST | `/api/admin/settings/storage/test` | 用请求里的配置（或已保存配置）试连一次 S3 |
+| POST | `/api/admin/appearance` | 保存外观，body `{accent, title, subtitle}`（accent 必须 #RRGGBB，title 1–40 字，subtitle 0–80 字） |
 | POST | `/api/mkdir` | 新建文件夹，body `{name, prefix}` |
 
 > 路径里的 `<...>` 是参数；文件名 / key 含特殊字符时必须 `encodeURIComponent`。

@@ -205,6 +205,14 @@ console.log((fileBlock.slice(0, fileFnEnd > 0 ? fileFnEnd : 2000).includes('requ
 // 分享记录只存哈希，绝不存明文提取码字段
 console.log((!wsrc.includes('passcode: rawPasscode') && wsrc.includes('passcodeHash: pcHashed') ? 'OK   ' : 'FAIL ') + '★ 分享记录只存哈希（无明文 passcode 字段）');
 
+// 外观设置：主题色 + 标题（登录页也要显示）
+for (const m of ['data-pane="appearance"', 'id="paneAppearance"', 'id="accentSwatches"', 'id="siteTitle"', 'id="siteSubtitle"',
+                 '/api/admin/appearance', 'function applyAppearance', 'function saveAppearanceSettings',
+                 '--accent:#f5923e', '<title>Fireank Drive</title>', 'powered by Fireank']) {
+  console.log((clientJs.includes(m) || html.includes(m) ? 'OK   ' : 'MISS ') + 'client has ' + m);
+}
+console.log((html.includes('background:var(--accent)') && html.includes(':root{--accent:#f5923e') ? 'OK   ' : 'FAIL ') + '★ 主色统一走 var(--accent)，由服务端注入');
+
 // 内嵌管理员密码哈希生成器（一键：后端算、前端只展示）
 for (const marker of ['id="hashGenSection"', 'function renderHashGenerator', 'function onGenerateAdminHash', 'function revertAdminHash', 'adminHashSource', '/api/admin/hash-password', 'hashGenBtn").addEventListener', 'hashRevertBtn").addEventListener', 'hashGenCopyBtn").addEventListener']) {
   console.log((clientJs.includes(marker) || html.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
