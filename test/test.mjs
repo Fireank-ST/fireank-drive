@@ -1326,6 +1326,92 @@ try {
   globalThis.fetch = realSettingsFetch;
 }
 
+// ============ WebDAV ============
+console.log('== WebDAV ==');
+const davReq = async (method, p, opts = {}) => {
+  const headers = Object.assign({}, opts.headers || {});
+  if (opts.auth) headers.Authorization = 'Basic ' + Buffer.from(opts.auth).toString('base64');
+  const resp = await worker.fetch(new Request(BASE + p, { method, headers, body: opts.body }), env);
+  const text = await resp.text();
+  return { status: resp.status, headers: resp.headers, text };
+};
+const ADMIN_AUTH = 'admin:test-admin-pw';
+const BOB_AUTH = 'bob:bobpw';
+
+let d = await davReq('OPTIONS', '/dav');
+ok(d.status === 200 && /1, ?2/.test(d.headers.get('dav') || ''), '★ WebDAV OPTIONS 声明 DAV: 1,2', d.status + ' dav=' + d.headers.get('dav'));
+
+d = await davReq('PROPFIND', '/dav');
+ok(d.status === 401 && /Basic/.test(d.headers.get('www-authenticate') || ''), '★ 未认证 PROPFIND → 401 + Basic 挑战', d.status);
+d = await davReq('PROPFIND', '/dav', { auth: 'admin:wrong' });
+ok(d.status === 401, '错误密码 → 401', d.status);
+
+d = await davReq('PROPFIND', '/dav', { auth: ADMIN_AUTH, headers: { Depth: '1' } });
+ok(d.status === 207 && d.text.includes('<D:multistatus'), '★ 管理员 PROPFIND 根目录 → 207 multistatus', d.status);
+ok(d.text.includes('<D:collection/>'), '根目录响应里含 collection', d.text.includes('<D:collection/>'));
+
+d = await davReq('MKCOL', '/dav/davdir', { auth: BOB_AUTH });
+ok(d.status === 201, '★ MKCOL 建目录 → 201', d.status);
+
+d = await davReq('PUT', '/dav/davdir/hello.txt', { auth: BOB_AUTH, body: 'hello dav', headers: { 'Content-Type': 'text/plain' } });
+ok(d.status === 201, '★ PUT 上传 → 201', d.status);
+const davRow = dbq('SELECT owner, size, src FROM files WHERE key = ?', 'davdir/hello.txt');
+ok(davRow && davRow.owner === 'bob' && davRow.size === 9 && davRow.src === 'r2', '★ PUT 写入 D1 元数据（owner/size/src）', JSON.stringify(davRow));
+
+d = await davReq('GET', '/dav/davdir/hello.txt', { auth: BOB_AUTH });
+ok(d.status === 200 && d.text === 'hello dav', '★ GET 内容正确', d.status + ' ' + JSON.stringify(d.text));
+d = await davReq('HEAD', '/dav/davdir/hello.txt', { auth: BOB_AUTH });
+ok(d.status === 200 && d.headers.get('content-length') === '9', 'HEAD 带 Content-Length', d.status + ' ' + d.headers.get('content-length'));
+d = await davReq('GET', '/dav/davdir/hello.txt', { auth: BOB_AUTH, headers: { Range: 'bytes=0-4' } });
+ok(d.status === 206 && d.text === 'hello', '★ GET 支持 Range（206 部分内容）', d.status + ' ' + JSON.stringify(d.text));
+
+d = await davReq('PROPFIND', '/dav/davdir/', { auth: BOB_AUTH, headers: { Depth: '1' } });
+ok(d.status === 207 && d.text.includes('hello.txt'), '★ PROPFIND 能列出目录内容', d.status);
+
+// 权限：carol 看不到 bob 的私有文件
+d = await davReq('PROPFIND', '/dav/davdir/', { auth: 'carol:carolpw', headers: { Depth: '1' } });
+ok(d.status === 207 && !d.text.includes('hello.txt'), '★ 他人 PROPFIND 看不到私有文件', d.status);
+d = await davReq('GET', '/dav/davdir/hello.txt', { auth: 'carol:carolpw' });
+ok(d.status === 404, '★ 他人 GET 私有文件 → 404（不泄露存在性）', d.status);
+
+// 系统文件 / 路径穿越
+d = await davReq('PUT', '/dav/_users/x.json', { auth: ADMIN_AUTH, body: 'x' });
+ok(d.status === 403, '★ 内部路径被拒（不能碰系统文件）', d.status);
+// 带 .. 的路径会被 URL 规范化提前吃掉，根本到不了 WebDAV 处理器
+d = await davReq('PROPFIND', '/dav/%2e%2e/etc', { auth: ADMIN_AUTH, headers: { Depth: '0' } });
+ok(d.status === 401 && !d.headers.get('dav'), '★ 路径穿越被 URL 规范化挡在 WebDAV 之外', d.status + ' dav=' + d.headers.get('dav'));
+
+// MOVE / COPY
+d = await davReq('MOVE', '/dav/davdir/hello.txt', { auth: BOB_AUTH, headers: { Destination: BASE + '/dav/davdir/renamed.txt' } });
+ok(d.status === 201, '★ MOVE 重命名 → 201', d.status);
+ok(!env.MY_BUCKET.store.has('davdir/hello.txt') && env.MY_BUCKET.store.has('davdir/renamed.txt'), 'MOVE 后对象真的搬了');
+ok(!!dbq('SELECT key FROM files WHERE key = ?', 'davdir/renamed.txt') && !dbq('SELECT key FROM files WHERE key = ?', 'davdir/hello.txt'), '★ MOVE 同步了元数据', 'files 表');
+d = await davReq('COPY', '/dav/davdir/renamed.txt', { auth: BOB_AUTH, headers: { Destination: BASE + '/dav/davdir/copy.txt' } });
+ok(d.status === 201 && env.MY_BUCKET.store.has('davdir/copy.txt'), '★ COPY → 201 且对象存在', d.status);
+
+// LOCK / UNLOCK + 写保护
+d = await davReq('LOCK', '/dav/davdir/copy.txt', { auth: BOB_AUTH, body: '<?xml version="1.0"?><D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockinfo>' });
+const lockToken = d.headers.get('lock-token') || '';
+ok(d.status === 200 && lockToken.indexOf('opaquelocktoken:') >= 0, '★ LOCK 返回 lock token', d.status + ' ' + lockToken);
+d = await davReq('PUT', '/dav/davdir/copy.txt', { auth: ADMIN_AUTH, body: 'blocked' });
+ok(d.status === 423, '★ 被锁定后无 token 写入 → 423', d.status);
+d = await davReq('PUT', '/dav/davdir/copy.txt', { auth: BOB_AUTH, body: 'unlocked', headers: { 'If': '(' + lockToken + ')' } });
+ok(d.status === 204, '★ 带上 If token 可以写（覆盖已有文件 → 204）', d.status);
+d = await davReq('UNLOCK', '/dav/davdir/copy.txt', { auth: BOB_AUTH, headers: { 'Lock-Token': lockToken } });
+ok(d.status === 204, 'UNLOCK → 204', d.status);
+
+// 删除权限
+d = await davReq('DELETE', '/dav/davdir/renamed.txt', { auth: 'carol:carolpw' });
+ok(d.status === 403, '★ 非所有者删除 → 403', d.status);
+d = await davReq('DELETE', '/dav/davdir/', { auth: BOB_AUTH });
+ok(d.status === 403, '★ 普通用户删文件夹 → 403（与网页端一致）', d.status);
+d = await davReq('DELETE', '/dav/davdir/', { auth: ADMIN_AUTH });
+ok(d.status === 204, '★ 管理员删文件夹 → 204 递归删除', d.status);
+ok(!env.MY_BUCKET.store.has('davdir/copy.txt') && !dbq('SELECT key FROM files WHERE key = ?', 'davdir/copy.txt'), '删文件夹后对象与元数据都清掉', 'davdir/');
+
+d = await davReq('PROPFIND', '/dav/nope/', { auth: ADMIN_AUTH, headers: { Depth: '0' } });
+ok(d.status === 404, '不存在的目录 PROPFIND → 404', d.status);
+
 // ============ D1 元数据层 ============
 console.log('== D1: 元数据迁移与绑定 ==');
 ok(!env.MY_BUCKET.store.has('_files_meta.json'), '元数据不再写回 R2 的 _files_meta.json');

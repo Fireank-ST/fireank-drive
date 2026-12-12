@@ -75,6 +75,7 @@
 - 桌面右键菜单 / 移动端 ⋯ 菜单，窄屏下弹窗与菜单自动适配
 
 **设置面板**
+- **WebDAV**：Windows 资源管理器 / macOS Finder / rclone 可以直接挂载成网络驱动器（见 [WebDAV](#webdav挂载成网络驱动器)）
 - 右上角「设置」打开分栏面板：**用户 / 文件 / 存储 / 外观 / 安全 / 通行密钥** 六类（关闭按钮在标题栏右上角，`Esc` 也能关）
 - 用户：增删普通用户；文件：全站文件列表 + 公开/私有切换
 - **存储源**：新上传可写入 R2 或任意 **S3 兼容存储**（AWS S3 / R2 的 S3 端点 / MinIO / B2…）
@@ -323,6 +324,26 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 
 ---
 
+## WebDAV（挂载成网络驱动器）
+
+地址是 **站点域名 + `/dav`**，用户名密码与网页端完全一致（管理员或任一授权用户）。
+
+| 平台 | 怎么连 |
+|---|---|
+| **Windows 资源管理器** | 「映射网络驱动器」→ `https://你的域名/dav` → 填账号密码（需要系统 `WebClient` 服务在跑；默认单文件上限 3 GB） |
+| **macOS Finder** | 前往 → 连接服务器 → `https://你的域名/dav` |
+| **rclone** | `rclone config` → WebDAV → url 填 `https://你的域名/dav`，vendor 选 `other` |
+| **RaiDrive / 手机端文件管理器** | 同上，WebDAV 类型 + URL + 账号密码 |
+
+支持的方法：`PROPFIND` / `GET`（含 Range，可拖视频进度条）/ `HEAD` / `PUT` / `DELETE` / `MKCOL` / `MOVE` / `COPY` / `LOCK` / `UNLOCK` / `PROPPATCH`。
+
+- **权限和网页端一致**：管理员看全部；普通用户只看自己上传的和已公开的文件，看不到别人的私有文件（连存在性都不暴露）
+- 文件夹的删除 / 重命名仍**仅管理员**（和网页端同一个策略）
+- 上传的文件**立刻**出现在网页里，反过来也一样——元数据只有一套（D1）
+- 鉴权是 HTTP Basic，**必须走 HTTPS**（Cloudflare 域名本身就有 TLS；本地 `http` 仅用于调试）
+
+> Windows 自带客户端对大文件不友好（3 GB 上限、超时短）。传大文件建议用 rclone，它支持断点与并发。
+
 ## API
 
 全部接口在 `worker.js` 里，没有单独的 API 文档。登录态靠 `r2_session` cookie（HttpOnly、SameSite=Lax、7 天）。
@@ -383,6 +404,8 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 | POST | `/api/admin/settings/storage/test` | 用请求里的配置（或已保存配置）试连一次 S3 |
 | POST | `/api/admin/appearance` | 保存外观，body `{accent, title, subtitle}`（accent 必须 #RRGGBB，title 1–40 字，subtitle 0–80 字） |
 | POST | `/api/mkdir` | 新建文件夹，body `{name, prefix}` |
+
+> WebDAV 是单独挂载点：`/dav/<路径>`，用 Basic 认证，方法和语义见上面的 [WebDAV](#webdav挂载成网络驱动器)。
 
 > 路径里的 `<...>` 是参数；文件名 / key 含特殊字符时必须 `encodeURIComponent`。
 > 路由是一条手写 if 链，`/api/` 之外的 GET 一律返回前端页面。

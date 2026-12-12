@@ -263,7 +263,17 @@ S3 侧的硬限制（都已处理，改的时候别改回去）：
 
 本地/测试用的是 `test/d1.mjs`（node:sqlite 之上的 D1 适配层），跑的是真 SQL。
 
-## 13. 开源仓库（两个副本）
+## 13. WebDAV
+
+挂载点 `/dav`，实现在 `handleWebdav` 附近（搜索 `davAuthenticate` 就能定位）。三条容易踩的：
+
+1. **路由必须排在页面兜底之前**：`if (method === 'GET' && !path.startsWith('/api/')) return await servePage(env);` 会把 `GET /dav/...` 当成前端页面。同时全局的 `if (method === 'OPTIONS') return corsResponse(null);` 要显式排除 `/dav`，否则 WebDAV 客户端拿不到 `DAV:` / `Allow:` 头。
+2. **204 不能带 body**：`new Response('', { status: 204 })` 会直接抛 `Invalid response status code`，`davEmpty()` 里对 204/205/304 用 `null`。
+3. **写操作必须复用网页端那套底层函数**（`uploadTarget` / `upsertFileMeta` / `deleteFileMeta` / `renameFileMeta` / `fixupSharesForMove`），否则 WebDAV 传的文件网页里看不见、分享链接也会断。锁只用 D1 的 `dav_locks` 表记录，够满足 Windows/Office 的 LOCK 往返，不做精细互斥。
+
+测试在 `test/test.mjs` 的「WebDAV」段：覆盖 401/权限隔离/内部 key 拦截/MKCOL/PUT+元数据/GET+Range/MOVE/COPY/LOCK 写保护/递归删除。
+
+## 14. 开源仓库（两个副本）
 
 GitHub 上的公开仓库在 `../fireank-drive`（独立 git 仓库），**本目录仍是开发副本**。两者差异只有一处：
 
@@ -284,7 +294,7 @@ git add -A && git commit -m "chore: sync from dev" && git push
 - `tools/sync-public.mjs` 自己不进公开仓库（同步清单里没有它）
 - `备份代码.txt`、`node_modules/`、`dist/`、`.wrangler/`、`test/client.js`、`test/worker.mjs` 都不公开
 
-## 14. 相关文档
+## 15. 相关文档
 
 - `README.md` —— 面向用户的功能与部署说明（含 API 路由表），改接口时同步更新。
 - `docs/audit-2026-11-14.md` —— 接手时的全量代码审计：安全、功能缺陷、死代码、测试缺口，含行号与修复建议。

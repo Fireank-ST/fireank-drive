@@ -15,8 +15,8 @@ export default {
     const path = url.pathname;
     const method = request.method;
 
-    // CORS 预检请求
-    if (method === 'OPTIONS') {
+    // CORS 预检请求（/dav 除外：WebDAV 的 OPTIONS 要回 DAV / Allow 头，不能被这里吞掉）
+    if (method === 'OPTIONS' && !(path === '/dav' || path.startsWith('/dav/'))) {
       return corsResponse(null);
     }
 
@@ -67,6 +67,11 @@ export default {
       }
       if (path.startsWith('/api/public/file/') && method === 'GET') {
         return await handlePublicDownload(request, env, path);
+      }
+
+      // === WebDAV：自带 Basic 鉴权，必须排在页面兜底之前 ===
+      if (path === '/dav' || path.startsWith('/dav/')) {
+        return await handleWebdav(request, env, path);
       }
 
       // 返回前端页面（无需登录——前端自己处理鉴权 UI）
@@ -238,7 +243,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.9';
+const BUILD = '2026-12-13.10';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -497,6 +502,583 @@ async function handleSaveAppearance(request, env) {
   return jsonResponse({ success: true, appearance: next }, 200, { 'Cache-Control': 'no-store' });
 }
 
+// ============ WebDAV ============
+// 挂载点 /dav。鉴权用 HTTP Basic（Windows 资源管理器 / macOS Finder / rclone / RaiDrive 都认），
+// 也接受浏览器里已有的会话 Cookie。路径空间和网盘完全一致，文件夹以 / 结尾。
+// 写操作刻意走网页端同一套底层函数（uploadTarget / upsertFileMeta / dataBucketFor / deleteFileMeta），
+// 所以 WebDAV 传上来的文件在网页里立刻可见，反过来也一样——不存在第二套元数据。
+
+const DAV_ALLOW = 'OPTIONS, GET, HEAD, PUT, DELETE, PROPFIND, PROPPATCH, MKCOL, MOVE, COPY, LOCK, UNLOCK';
+const DAV_MAX_CHILDREN = 2000; // 单次 PROPFIND 最多返回的条目，避免大目录把响应撑爆
+
+function davHeaders(extra) {
+  const h = new Headers(extra || {});
+  h.set('DAV', '1, 2');
+  h.set('MS-Author-Via', 'DAV');
+  return h;
+}
+
+function davEmpty(status, extra) {
+  const h = davHeaders(extra);
+  if (!h.has('Content-Type')) h.set('Content-Type', 'text/plain; charset=utf-8');
+  // 204/205/304 必须是 null body，否则 Response 构造直接抛
+  const nullBody = status === 204 || status === 205 || status === 304;
+  return new Response(nullBody ? null : '', { status: status, headers: h });
+}
+
+function davXmlResponse(body, status) {
+  return new Response(body, {
+    status: status || 200,
+    headers: davHeaders({ 'Content-Type': 'application/xml; charset=utf-8' })
+  });
+}
+
+function davHttpDate(value) {
+  const d = value instanceof Date ? value : new Date(value || Date.now());
+  return isNaN(d.getTime()) ? new Date().toUTCString() : d.toUTCString();
+}
+
+// /dav/a%20b/c → "a b/c"；含 .. / . / NUL 的一律拒绝
+function davKeyOf(pathname) {
+  const raw = String(pathname || '').replace(/^\/dav\/?/, '/');
+  let key = '';
+  try { key = decodeURIComponent(raw); } catch (e) { return null; }
+  key = key.replace(/^\/+/, '');
+  const parts = key.split('/');
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!p) continue;
+    if (p === '.' || p === '..') return null;
+    if (p.indexOf('\u0000') >= 0) return null;
+  }
+  return key;
+}
+
+function davHref(key) {
+  const segs = String(key || '').split('/').map(function(s) { return encodeURIComponent(s); });
+  return '/dav/' + segs.join('/');
+}
+
+const DAV_MIME = {
+  txt: 'text/plain', md: 'text/markdown', json: 'application/json', html: 'text/html', css: 'text/css',
+  js: 'text/javascript', csv: 'text/csv', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
+  gif: 'image/gif', webp: 'image/webp', svg: 'image/svg+xml', ico: 'image/x-icon', pdf: 'application/pdf',
+  zip: 'application/zip', gz: 'application/gzip', tar: 'application/x-tar', '7z': 'application/x-7z-compressed',
+  mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mp3: 'audio/mpeg', wav: 'audio/wav',
+  m4a: 'audio/mp4', ogg: 'audio/ogg', doc: 'application/msword', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+};
+
+function davMime(key) {
+  const m = String(key).toLowerCase().match(/\.([a-z0-9]+)$/);
+  return (m && DAV_MIME[m[1]]) || 'application/octet-stream';
+}
+
+// Basic 鉴权：admin 走密码/哈希，普通用户走 users 表；失败按主体 + IP 计数限速
+async function davAuthenticate(request, env) {
+  const header = request.headers.get('Authorization') || '';
+  if (header.slice(0, 6).toLowerCase() === 'basic ') {
+    let decoded = '';
+    try { decoded = atob(header.slice(6).trim()); } catch (e) { return null; }
+    const sep = decoded.indexOf(':');
+    if (sep < 0) return null;
+    const username = decoded.slice(0, sep);
+    const password = decoded.slice(sep + 1);
+    if (!username) return null;
+
+    const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+    const lockKeys = ['_attempts/dav-user-' + username, '_attempts/dav-ip-' + ip];
+    const locked = await checkLocked(env, lockKeys);
+    if (locked && locked.locked) return { limited: true };
+
+    let role = '';
+    let ok = false;
+    if (username === 'admin') {
+      ok = await verifyAdminPassword(env, password);
+      role = 'admin';
+    } else {
+      const users = await loadUsers(env);
+      for (let i = 0; i < users.length; i++) {
+        if (users[i].username === username) {
+          ok = await verifyPassword(password, users[i].passwordHash, users[i].passwordSalt);
+          role = users[i].role || 'user';
+          break;
+        }
+      }
+    }
+    if (!ok) {
+      await recordFail(env, lockKeys, 8, 15 * 60 * 1000);
+      return null;
+    }
+    return { username: username, role: role || 'user' };
+  }
+
+  const session = await getSession(request, env);
+  if (session) return { username: session.username, role: session.role };
+  return null;
+}
+
+// 锁：只用来满足 Windows / Office 的 LOCK 往返，不做精细互斥
+async function davActiveLockFor(env, key) {
+  const database = await db(env);
+  const rows = await database.prepare('SELECT token, path, owner, expires FROM dav_locks WHERE expires > ?').bind(Date.now()).all();
+  const list = rows.results || [];
+  for (let i = 0; i < list.length; i++) {
+    const p = list[i].path;
+    if (p === key) return list[i];
+    if (p.endsWith('/') && key.indexOf(p) === 0) return list[i];
+  }
+  return null;
+}
+
+function davTokenFromIf(request) {
+  const h = request.headers.get('If') || '';
+  const m = h.match(/<(opaquelocktoken:[^>]+)>/) || h.match(/\(<([^>]+)>\)/);
+  return m ? m[1] : '';
+}
+
+// 写操作前检查：有别人的锁且请求没带对应 token → 423
+async function davLockGuard(env, key, request) {
+  const lock = await davActiveLockFor(env, key);
+  if (!lock) return null;
+  const token = davTokenFromIf(request);
+  if (token && token === lock.token) return null;
+  return davEmpty(423);
+}
+
+async function davStatFile(env, key) {
+  const bucket = await bucketForKey(env, key);
+  let info = null;
+  try { info = await bucket.head(key); } catch (e) { info = null; }
+  if (!info) {
+    try {
+      const obj = await bucket.get(key);
+      if (obj) info = { size: obj.size, uploaded: obj.uploaded, httpMetadata: obj.httpMetadata };
+    } catch (e) { info = null; }
+  }
+  return info;
+}
+
+async function davExists(env, key) {
+  if (!key) return true; // 根
+  if (key.endsWith('/')) {
+    const res = await listData(env, { prefix: key, delimiter: '/', limit: 1 });
+    if ((res.objects || []).length > 0 || (res.delimitedPrefixes || []).length > 0) return true;
+    const bucket = await bucketForKey(env, key);
+    let obj = null;
+    try { obj = await bucket.head(key); } catch (e) { obj = null; }
+    return !!obj;
+  }
+  return !!(await davStatFile(env, key));
+}
+
+function davLockDiscovery(lock) {
+  if (!lock) return '<D:lockdiscovery/>';
+  return '<D:lockdiscovery><D:activelock>' +
+    '<D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope>' +
+    '<D:depth>infinity</D:depth>' +
+    '<D:owner><D:href>' + xmlEscape(lock.owner || '') + '</D:href></D:owner>' +
+    '<D:timeout>Second-' + Math.max(0, Math.floor((lock.expires - Date.now()) / 1000)) + '</D:timeout>' +
+    '<D:locktoken><D:href>' + xmlEscape(lock.token) + '</D:href></D:locktoken>' +
+    '<D:lockroot><D:href>' + xmlEscape(davHref(lock.path || '')) + '</D:href></D:lockroot>' +
+    '</D:activelock></D:lockdiscovery>';
+}
+
+function davPropResponse(key, info, lock) {
+  const isFolder = !key || key.endsWith('/');
+  const name = key ? key.replace(/\/$/, '').split('/').pop() : '';
+  let p = '<D:response><D:href>' + xmlEscape(davHref(key)) + '</D:href><D:propstat><D:prop>';
+  p += '<D:displayname>' + xmlEscape(name) + '</D:displayname>';
+  if (isFolder) {
+    p += '<D:resourcetype><D:collection/></D:resourcetype>';
+    p += '<D:getcontentlength>0</D:getcontentlength>';
+  } else {
+    const size = info && typeof info.size === 'number' ? info.size : 0;
+    p += '<D:resourcetype/>';
+    p += '<D:getcontentlength>' + size + '</D:getcontentlength>';
+    p += '<D:getcontenttype>' + xmlEscape(davMime(key)) + '</D:getcontenttype>';
+    p += '<D:getetag>"' + size.toString(16) + '-' + Math.abs(hashCode(key)).toString(16) + '"</D:getetag>';
+  }
+  p += '<D:getlastmodified>' + davHttpDate(info && info.uploaded) + '</D:getlastmodified>';
+  p += '<D:creationdate>' + (info && info.uploaded ? new Date(info.uploaded).toISOString() : new Date().toISOString()) + '</D:creationdate>';
+  p += '<D:supportedlock><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>';
+  p += davLockDiscovery(lock);
+  p += '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>';
+  return p;
+}
+
+function hashCode(str) {
+  let h = 0;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i++) { h = ((h << 5) - h + s.charCodeAt(i)) | 0; }
+  return h;
+}
+
+async function davListChildren(env, prefix, session, meta) {
+  const out = [];
+  let cursor = undefined;
+  while (out.length < DAV_MAX_CHILDREN) {
+    const opts = { prefix: prefix, delimiter: '/', limit: 1000 };
+    if (cursor) opts.cursor = cursor;
+    const res = await listData(env, opts);
+    const prefixes = res.delimitedPrefixes || [];
+    for (let i = 0; i < prefixes.length; i++) {
+      const p = prefixes[i];
+      if (isInternalKey(p)) continue;
+      out.push({ key: p, info: { folder: true } });
+      if (out.length >= DAV_MAX_CHILDREN) break;
+    }
+    const objects = res.objects || [];
+    for (let i = 0; i < objects.length; i++) {
+      const o = objects[i];
+      if (o.key.endsWith('/')) continue;          // 目录占位对象，已由 CommonPrefixes 表示
+      if (isInternalKey(o.key)) continue;
+      if (!canAccessFile(meta, o.key, session.username, session.role)) continue;
+      out.push({ key: o.key, info: { size: o.size, uploaded: o.uploaded } });
+      if (out.length >= DAV_MAX_CHILDREN) break;
+    }
+    if (!res.truncated || !res.cursor || out.length >= DAV_MAX_CHILDREN) break;
+    cursor = res.cursor;
+  }
+  return out;
+}
+
+async function davPropfind(request, env, key, session) {
+  const depth = String(request.headers.get('Depth') || '1').toLowerCase();
+  const meta = await loadFileMeta(env);
+  let body = '<?xml version="1.0" encoding="utf-8"?>\n<D:multistatus xmlns:D="DAV:">';
+
+  if (key && !key.endsWith('/')) {
+    const info = await davStatFile(env, key);
+    if (!info) return davEmpty(404);
+    if (!canAccessFile(meta, key, session.username, session.role)) return davEmpty(403);
+    body += davPropResponse(key, info, await davActiveLockFor(env, key));
+  } else {
+    if (!(await davExists(env, key))) return davEmpty(404);
+    body += davPropResponse(key, null, await davActiveLockFor(env, key));
+    if (depth !== '0') {
+      const children = await davListChildren(env, key, session, meta);
+      for (let i = 0; i < children.length; i++) {
+        body += davPropResponse(children[i].key, children[i].info, await davActiveLockFor(env, children[i].key));
+      }
+    }
+  }
+
+  body += '</D:multistatus>';
+  return davXmlResponse(body, 207);
+}
+
+async function davGet(request, env, key, session, headOnly) {
+  if (!key || key.endsWith('/')) return davEmpty(404);
+  const meta = await loadFileMeta(env);
+  if (!canAccessFile(meta, key, session.username, session.role)) return davEmpty(404);
+  if (headOnly) {
+    const info = await davStatFile(env, key);
+    if (!info) return davEmpty(404);
+    return new Response(null, {
+      status: 200,
+      headers: davHeaders({
+        'Content-Type': davMime(key),
+        'Content-Length': String(info.size || 0),
+        'Last-Modified': davHttpDate(info.uploaded)
+      })
+    });
+  }
+  return await serveR2Object(request, env, key);
+}
+
+async function davPut(request, env, key, session) {
+  if (!key || key.endsWith('/')) return davEmpty(409);
+  if (isInternalKey(key)) return davEmpty(403);
+  const guard = await davLockGuard(env, key, request);
+  if (guard) return guard;
+
+  const meta = await loadFileMeta(env);
+  const existing = (meta.files || {})[key];
+  if (existing && session.role !== 'admin' && existing.owner !== session.username) return davEmpty(403);
+
+  const target = await uploadTarget(env);
+  const contentType = request.headers.get('Content-Type') || davMime(key);
+  const declared = parseInt(request.headers.get('Content-Length') || '0', 10) || 0;
+  let size = declared;
+  try {
+    const obj = await target.bucket.put(key, request.body, { httpMetadata: { contentType: contentType } });
+    if (obj && typeof obj.size === 'number') size = obj.size;
+  } catch (e) {
+    return davEmpty(507);
+  }
+  // 有些实现 put 不回 size（测试用的内存桶就是），补一次 head，别把元数据记成 0
+  if (!size) {
+    const info = await davStatFile(env, key);
+    if (info && typeof info.size === 'number') size = info.size;
+  }
+
+  await upsertFileMeta(env, key, {
+    owner: existing && existing.owner ? existing.owner : session.username,
+    uploaded: new Date().toISOString(),
+    src: target.src,
+    published: existing ? existing.published : 0
+  }, size);
+
+  return davEmpty(existing ? 204 : 201);
+}
+
+async function davDelete(env, key, session) {
+  if (!key) return davEmpty(403);           // 不能删根
+  if (isInternalKey(key)) return davEmpty(403);
+
+  const meta = await loadFileMeta(env);
+
+  if (key.endsWith('/')) {
+    // 文件夹递归删除：仅管理员（和网页端一致）
+    if (session.role !== 'admin') return davEmpty(403);
+    if (!(await davExists(env, key))) return davEmpty(404);
+    for (let round = 0; round < 200; round++) {
+      const listed = await listData(env, { prefix: key, limit: 1000 });
+      const objects = listed.objects || [];
+      if (!objects.length) break;
+      const bySrc = { r2: [], s3: [] };
+      for (let i = 0; i < objects.length; i++) {
+        const k = objects[i].key;
+        const fm = (meta.files || {})[k];
+        bySrc[fm && fm.src === 's3' ? 's3' : 'r2'].push(k);
+      }
+      const keys = [];
+      for (const src of ['r2', 's3']) {
+        if (!bySrc[src].length) continue;
+        const bucket = await dataBucketFor(env, src);
+        await bucket.delete(bySrc[src]);
+        keys.push.apply(keys, bySrc[src]);
+      }
+      await deleteFileMeta(env, keys);
+      if (objects.length < 1000) break;
+    }
+    const ownBucket = await bucketForKey(env, key);
+    await ownBucket.delete(key);
+    return davEmpty(204);
+  }
+
+  const existing = (meta.files || {})[key];
+  if (!existing) {
+    if (!(await davStatFile(env, key))) return davEmpty(404);
+    if (session.role !== 'admin') return davEmpty(403);
+  } else if (session.role !== 'admin' && existing.owner !== session.username) {
+    return davEmpty(403);
+  }
+  const bucket = await bucketForKey(env, key);
+  await bucket.delete(key);
+  await deleteFileMeta(env, [key]);
+  return davEmpty(204);
+}
+
+async function davMkcol(env, key, session) {
+  if (!key) return davEmpty(405);
+  if (!key.endsWith('/')) key += '/';
+  if (isInternalKey(key)) return davEmpty(403);
+  if (await davExists(env, key)) return davEmpty(405);
+  const target = await uploadTarget(env);
+  await target.bucket.put(key, new Uint8Array(0), { httpMetadata: { contentType: 'application/x-directory' } });
+  return davEmpty(201);
+}
+
+async function davMoveCopy(request, env, key, session, isCopy) {
+  if (!key) return davEmpty(403);
+  if (isInternalKey(key)) return davEmpty(403);
+
+  const destHeader = request.headers.get('Destination');
+  if (!destHeader) return davEmpty(400);
+  let destKey = null;
+  try {
+    destKey = davKeyOf(new URL(destHeader, request.url).pathname);
+  } catch (e) { destKey = null; }
+  if (!destKey) return davEmpty(400);
+  if (isInternalKey(destKey)) return davEmpty(403);
+  if (destKey === key) return davEmpty(204);
+
+  const isFolder = key.endsWith('/');
+  if (isFolder && !destKey.endsWith('/')) destKey += '/';
+  if (!isFolder && destKey.endsWith('/')) return davEmpty(400);
+  if (isFolder && destKey.indexOf(key) === 0) return davEmpty(409);
+
+  const overwrite = String(request.headers.get('Overwrite') || 'T').toUpperCase() !== 'F';
+  if (!overwrite && (await davExists(env, destKey))) return davEmpty(412);
+
+  const guard = await davLockGuard(env, key, request);
+  if (guard) return guard;
+
+  const meta = await loadFileMeta(env);
+  const created = !(await davExists(env, key));
+
+  if (isFolder) {
+    if (session.role !== 'admin') return davEmpty(403);
+    if (created) return davEmpty(404);
+    const destGuard = await davLockGuard(env, destKey, request);
+    if (destGuard) return destGuard;
+
+    let moved = 0;
+    for (let round = 0; round < 200; round++) {
+      const listed = await listData(env, { prefix: key, limit: 1000 });
+      const objects = listed.objects || [];
+      if (!objects.length) break;
+      for (let i = 0; i < objects.length; i++) {
+        const srcKey = objects[i].key;
+        const nextKey = destKey + srcKey.slice(key.length);
+        const fm = (meta.files || {})[srcKey];
+        const src = fm && fm.src === 's3' ? 's3' : 'r2';
+        const bucket = await dataBucketFor(env, src);
+        const obj = await bucket.get(srcKey);
+        if (!obj) continue;
+        await bucket.put(nextKey, obj.body, { httpMetadata: obj.httpMetadata });
+        if (fm) await renameFileMeta(env, srcKey, nextKey);
+        if (!isCopy) await bucket.delete(srcKey);
+        moved++;
+      }
+      if (objects.length < 1000) break;
+    }
+    if (!isCopy) {
+      const oldBucket = await bucketForKey(env, key);
+      await oldBucket.delete(key);
+      await fixupSharesForMove(env, key, destKey, true);
+    }
+    const target = await uploadTarget(env);
+    await target.bucket.put(destKey, new Uint8Array(0), { httpMetadata: { contentType: 'application/x-directory' } });
+    return davEmpty(isCopy ? 201 : (moved ? 201 : 204));
+  }
+
+  const info = await davStatFile(env, key);
+  if (!info) return davEmpty(404);
+  const fm = (meta.files || {})[key];
+  if (session.role !== 'admin' && (!fm || fm.owner !== session.username)) {
+    if (!(fm && fm.published)) return davEmpty(403);
+  }
+
+  const src = fm && fm.src === 's3' ? 's3' : 'r2';
+  const bucket = await dataBucketFor(env, src);
+  const obj = await bucket.get(key);
+  if (!obj) return davEmpty(404);
+
+  // 复制留在原存储源；移动写当前上传源
+  let putter = bucket;
+  let putSrc = src;
+  if (!isCopy) {
+    const target = await uploadTarget(env);
+    putter = target.bucket;
+    putSrc = target.src;
+  }
+  const putResult = await putter.put(destKey, obj.body, { httpMetadata: obj.httpMetadata });
+  const size = putResult && typeof putResult.size === 'number' ? putResult.size : (info.size || 0);
+  await upsertFileMeta(env, destKey, {
+    owner: fm && fm.owner ? fm.owner : session.username,
+    uploaded: new Date().toISOString(),
+    src: putSrc,
+    published: fm ? fm.published : 0
+  }, size);
+
+  if (!isCopy) {
+    await bucket.delete(key);
+    await deleteFileMeta(env, [key]);
+    await fixupSharesForMove(env, key, destKey, false);
+  }
+  return davEmpty(201);
+}
+
+async function davLock(request, env, key, session) {
+  const timeoutHeader = request.headers.get('Timeout') || 'Second-3600';
+  const m = /Second-(\d+)/i.exec(timeoutHeader);
+  let seconds = m ? parseInt(m[1], 10) : 3600;
+  if (!seconds || seconds < 30) seconds = 3600;
+  if (seconds > 604800) seconds = 604800;
+  const expires = Date.now() + seconds * 1000;
+
+  const token = davTokenFromIf(request);
+  if (token) {
+    const database = await db(env);
+    const row = await database.prepare('SELECT token, path FROM dav_locks WHERE token = ?').bind(token).first();
+    if (row) {
+      await database.prepare('UPDATE dav_locks SET expires = ? WHERE token = ?').bind(expires, token).run();
+      return davXmlResponse('<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:">' +
+        davLockDiscovery({ token: token, path: row.path, owner: session.username, expires: expires }) + '</D:prop>', 200);
+    }
+  }
+
+  const database = await db(env);
+  const newToken = 'opaquelocktoken:' + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
+  await database.prepare('DELETE FROM dav_locks WHERE expires <= ?').bind(Date.now()).run();
+  await database.prepare('DELETE FROM dav_locks WHERE path = ?').bind(key).run();
+  await database.prepare('INSERT INTO dav_locks (token, path, owner, created, expires) VALUES (?, ?, ?, ?, ?)')
+    .bind(newToken, key, session.username, new Date().toISOString(), expires).run();
+
+  const lock = { token: newToken, path: key, owner: session.username, expires: expires };
+  return new Response('<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:">' + davLockDiscovery(lock) + '</D:prop>', {
+    status: 200,
+    headers: davHeaders({ 'Content-Type': 'application/xml; charset=utf-8', 'Lock-Token': '<' + newToken + '>' })
+  });
+}
+
+async function davUnlock(request, env, key) {
+  const token = (String(request.headers.get('Lock-Token') || '').match(/<([^>]+)>/) || [])[1] || davTokenFromIf(request);
+  if (!token) return davEmpty(400);
+  const database = await db(env);
+  const row = await database.prepare('SELECT token, path FROM dav_locks WHERE token = ?').bind(token).first();
+  if (!row) return davEmpty(409);
+  await database.prepare('DELETE FROM dav_locks WHERE token = ?').bind(token).run();
+  return davEmpty(204);
+}
+
+async function davProppatch(env, key, request) {
+  const text = await request.text().catch(function() { return ''; });
+  const props = [];
+  const re = /<([A-Za-z0-9]+:)?([A-Za-z0-9_:-]+)[^>]*\/?>/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const name = m[2];
+    if (!name || name === 'propertyupdate' || name === 'set' || name === 'prop') continue;
+    if (props.indexOf(name) < 0) props.push(name);
+  }
+  if (!props.length) props.push('Win32LastModifiedTime');
+  let body = '<?xml version="1.0" encoding="utf-8"?>\n<D:multistatus xmlns:D="DAV:"><D:response><D:href>' +
+    xmlEscape(davHref(key)) + '</D:href><D:propstat><D:prop>';
+  for (let i = 0; i < props.length; i++) body += '<D:' + props[i] + '/>';
+  body += '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>';
+  return davXmlResponse(body, 207);
+}
+
+async function handleWebdav(request, env, path) {
+  if (request.method === 'OPTIONS') {
+    return davEmpty(200, { 'Allow': DAV_ALLOW, 'Content-Length': '0' });
+  }
+
+  const auth = await davAuthenticate(request, env);
+  if (!auth) {
+    return new Response('需要登录：请用网盘的账号密码做 Basic 认证', {
+      status: 401,
+      headers: davHeaders({ 'WWW-Authenticate': 'Basic realm="Fireank Drive", charset="UTF-8"' })
+    });
+  }
+  if (auth.limited) return davEmpty(429);
+
+  const key = davKeyOf(new URL(request.url).pathname);
+  if (key === null) return davEmpty(400);
+  if (key && isInternalKey(key)) return davEmpty(403);
+
+  const method = request.method;
+
+  if (method === 'PROPFIND') return await davPropfind(request, env, key, auth);
+  if (method === 'PROPPATCH') return await davProppatch(env, key, request);
+  if (method === 'GET') return await davGet(request, env, key, auth, false);
+  if (method === 'HEAD') return await davGet(request, env, key, auth, true);
+  if (method === 'PUT') return await davPut(request, env, key, auth);
+  if (method === 'DELETE') return await davDelete(env, key, auth);
+  if (method === 'MKCOL') return await davMkcol(env, key, auth);
+  if (method === 'MOVE') return await davMoveCopy(request, env, key, auth, false);
+  if (method === 'COPY') return await davMoveCopy(request, env, key, auth, true);
+  if (method === 'LOCK') return await davLock(request, env, key, auth);
+  if (method === 'UNLOCK') return await davUnlock(request, env, key);
+
+  return davEmpty(405, { 'Allow': DAV_ALLOW });
+}
+
 // ============ 会话管理 ============
 
 async function getTokenSecret(env) {
@@ -635,6 +1217,14 @@ CREATE TABLE IF NOT EXISTS storage (
   r2_bytes INTEGER NOT NULL DEFAULT 0,
   s3_bytes INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS dav_locks (
+  token TEXT PRIMARY KEY,
+  path TEXT NOT NULL,
+  owner TEXT,
+  created TEXT,
+  expires INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_dav_locks_path ON dav_locks(path);
 CREATE TABLE IF NOT EXISTS mpu (
   upload_id TEXT PRIMARY KEY,
   src TEXT NOT NULL,
