@@ -129,11 +129,19 @@ npx wrangler d1 create my-drive-db          # 输出里记下 database_id
 
 3. 用**你 fork 的地址**拼按钮链接：`https://deploy.workers.cloudflare.com/?url=https://github.com/<你>/<仓库>`，点它。
 
-4. 部署完成后补上密钥（按钮不处理密钥）：
+   接着是 Cloudflare 的「Create application」页面，会按你仓库里的配置**自动预填**：
 
-```bash
-npx wrangler secret put ADMIN_PASSWORD --name <你的 Worker 名>
-```
+   | 表单字段 | 来自哪里 |
+   |---|---|
+   | R2 存储桶名 | `wrangler.jsonc` 的 `bucket_name` |
+   | 部署命令 `npm run deploy` | `package.json` 的 `deploy` 脚本 |
+   | **`ADMIN_PASSWORD`** | `.dev.vars.example` 里的变量模板（本仓库留空） |
+
+4. **就在这个页面把 `ADMIN_PASSWORD` 填成你自己的密码**（≥12 位，务必记牢）。Cloudflare 会把它写成 Worker 的加密 Secret——**部署完不需要再 `wrangler secret put`**。
+
+   > 密码框有可能被预填成旧值（浏览器密码管理器，或仓库旧快照里的示例值）。**看到有内容就全选删掉重填**，别直接点部署。
+
+   > 这个密码同时承担三件事：`admin` 登录、会话签名（没单独设 `TOKEN_SECRET` 时由它派生）、存储设置里 S3 Secret 的 AES-GCM 密钥。所以**改密码 = 已登录会话全部失效 + 已保存的 S3 凭证要重填**。以后真要改：`npx wrangler secret put ADMIN_PASSWORD --name <你的 Worker 名>`。
 
 > 从零开始的话，**方式 A 其实更省事**——它把建库、改配置、部署串成一条命令流，按钮的优势主要在「已经配好资源、只想要 push 即部署」。
 
