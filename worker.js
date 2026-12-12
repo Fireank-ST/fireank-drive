@@ -238,7 +238,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.6';
+const BUILD = '2026-12-13.7';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -3708,6 +3708,14 @@ function lightenHex(hex, pct) {
     .map((x) => x.toString(16).padStart(2, '0')).join('');
 }
 
+// 压暗一档（主按钮 hover / active 用）
+function darkenHex(hex, pct) {
+  const n = parseInt(hex.slice(1), 16);
+  const mix = (c) => Math.round(c * (1 - pct));
+  return '#' + [mix((n >> 16) & 255), mix((n >> 8) & 255), mix(n & 255)]
+    .map((x) => x.toString(16).padStart(2, '0')).join('');
+}
+
 function accentRgb(hex) {
   const n = parseInt(hex.slice(1), 16);
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255].join(',');
@@ -3750,6 +3758,7 @@ async function servePage(env) {
   // 外观变量在响应时注入（和 Turnstile 同一个套路），这样 HTML 本身仍可缓存
   let html = cachedPage.html
     .split('__SITE_ACCENT_2__').join(lightenHex(site.accent, 0.18))
+    .split('__SITE_ACCENT_DARK__').join(darkenHex(site.accent, 0.14))
     .split('__SITE_ACCENT_RGB__').join(accentRgb(site.accent))
     .split('__SITE_ACCENT__').join(site.accent)
     .split('__SITE_TITLE__').join(escapeHtmlServer(site.title))
@@ -3885,7 +3894,7 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .btn{display:inline-flex;align-items:center;gap:6px;padding:6px 14px;border-radius:4px;font-size:14px;font-weight:400;cursor:pointer;border:1px solid transparent;transition:all .1s;white-space:nowrap;line-height:1.5;}
 .btn:disabled{opacity:.5;cursor:not-allowed;}
 .btn-primary{background:var(--accent);color:#fff;border-color:var(--accent);}
-.btn-primary:hover:not(:disabled){background:#e07b28;border-color:#e07b28;}
+.btn-primary:hover:not(:disabled){background:var(--accent-dark);border-color:var(--accent-dark);}
 .btn-danger{background:#da3633;color:#fff;border-color:#da3633;}
 .btn-danger:hover:not(:disabled){background:#c53030;}
 .btn-outline{background:transparent;color:#c9c9c9;border-color:#4a4a4a;}
@@ -4164,7 +4173,7 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
   // 原则（HIG motion.md）：动效只用来表达「状态变了 / 层级变了 / 谁引起的」，
   // 时长 120–340ms，只动 transform 与 opacity，并且整段尊重 prefers-reduced-motion。
   c += block(String.raw`
-:root{--accent:__SITE_ACCENT__;--accent-2:__SITE_ACCENT_2__;--accent-rgb:__SITE_ACCENT_RGB__;}
+:root{--accent:__SITE_ACCENT__;--accent-2:__SITE_ACCENT_2__;--accent-dark:__SITE_ACCENT_DARK__;--accent-rgb:__SITE_ACCENT_RGB__;}
 :root{--ease-out:cubic-bezier(.22,1,.36,1);--ease-spring:cubic-bezier(.34,1.28,.64,1);--dur-1:120ms;--dur-2:200ms;--dur-3:340ms;}
 @keyframes fadeIn{from{opacity:0;}to{opacity:1;}}
 @keyframes fadeOut{to{opacity:0;}}
@@ -6144,13 +6153,31 @@ function lightenHex(hex, pct) {
     .map(function(x) { return x.toString(16).padStart(2, "0"); }).join("");
 }
 
+function darkenHex(hex, pct) {
+  var n = parseInt(hex.slice(1), 16);
+  function mix(c) { return Math.round(c * (1 - pct)); }
+  return "#" + [mix((n >> 16) & 255), mix((n >> 8) & 255), mix(n & 255)]
+    .map(function(x) { return x.toString(16).padStart(2, "0"); }).join("");
+}
+
+// 选中圈跟着当前颜色走（否则换了蓝色，圈还留在橙色上）
+function markAccentDots(accent) {
+  var want = String(accent || "").toLowerCase();
+  var dots = document.querySelectorAll("#accentSwatches .accent-dot");
+  for (var i = 0; i < dots.length; i++) {
+    dots[i].classList.toggle("on", (dots[i].getAttribute("data-color") || "").toLowerCase() === want);
+  }
+}
+
 function applyAppearance(a) {
   var root = document.documentElement;
   if (a.accent) {
     var rgb = [1, 3, 5].map(function(i) { return parseInt(a.accent.slice(i, i + 2), 16); }).join(",");
     root.style.setProperty("--accent", a.accent);
     root.style.setProperty("--accent-2", lightenHex(a.accent, 0.18));
+    root.style.setProperty("--accent-dark", darkenHex(a.accent, 0.14));
     root.style.setProperty("--accent-rgb", rgb);
+    markAccentDots(a.accent);
   }
   if (typeof a.title === "string") {
     document.title = a.title;
@@ -6178,10 +6205,7 @@ function renderAppearancePane() {
   if (t) t.value = a.title || APPEARANCE_DEFAULT.title;
   var sub = document.getElementById("siteSubtitle");
   if (sub) sub.value = a.subtitle == null ? "" : a.subtitle;
-  var dots = document.querySelectorAll("#accentSwatches .accent-dot");
-  for (var i = 0; i < dots.length; i++) {
-    dots[i].classList.toggle("on", (dots[i].getAttribute("data-color") || "").toLowerCase() === String(a.accent || "").toLowerCase());
-  }
+  markAccentDots(a.accent);
   var msg = document.getElementById("appearanceMsg");
   if (msg) msg.textContent = "";
 }
