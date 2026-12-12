@@ -238,7 +238,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.7';
+const BUILD = '2026-12-13.8';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -4078,7 +4078,6 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .settings-head-right{display:flex;align-items:center;gap:10px;}
 .settings-close{width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;background:none;border:none;border-radius:6px;color:#8b949e;font-size:15px;line-height:1;cursor:pointer;font-family:inherit;transition:background var(--dur-1) var(--ease-out),color var(--dur-1);}
 .settings-close:hover{background:#262626;color:#e6e6e6;}
-.settings-build{font-size:11px;color:#6e7681;font-family:ui-monospace,Consolas,monospace;}
 .settings-body{display:flex;flex:1;min-height:0;}
 .settings-nav{width:122px;flex:none;border-right:1px solid #21262d;background:#141414;padding:10px 8px;display:flex;flex-direction:column;gap:2px;}
 .settings-nav-btn{text-align:left;background:none;border:none;color:#9d9d9d;font-size:13px;padding:8px 10px;border-radius:6px;cursor:pointer;font-family:inherit;transition:background .1s,color .1s;}
@@ -4279,7 +4278,6 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 /* 对比度微调：原先的 #555 / #5f5f5f 在深色底上低于 4.5:1 */
 .modal input::placeholder{color:#808080;}
 .search-box input::placeholder{color:#8a8a8a;}
-.settings-build{color:#8b949e;}
 
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.001ms !important;animation-delay:0ms !important;animation-iteration-count:1 !important;transition-duration:.001ms !important;}
@@ -4515,7 +4513,6 @@ function buildBodyHtml() {
     <div class="settings-head">
       <h3>设置</h3>
       <div class="settings-head-right">
-        <span class="settings-build" id="settingsBuild"></span>
         <button class="settings-close" id="adminCloseBtn" aria-label="关闭设置" title="关闭（Esc）">✕</button>
       </div>
     </div>
@@ -6043,8 +6040,6 @@ function loadSettings() {
     .then(function(r) { return r.json(); })
     .then(function(data) {
       settingsCache = data;
-      var b = document.getElementById("settingsBuild");
-      if (b) b.textContent = data.build ? "build " + data.build : "";
       renderStoragePane(data.storage || {});
       renderSecurityStatus(data.security || {});
       renderHashGenerator();
