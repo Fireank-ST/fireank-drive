@@ -262,7 +262,28 @@ S3 侧的硬限制（都已处理，改的时候别改回去）：
 
 本地/测试用的是 `test/d1.mjs`（node:sqlite 之上的 D1 适配层），跑的是真 SQL。
 
-## 13. 相关文档
+## 13. 开源仓库（两个副本）
+
+GitHub 上的公开仓库在 `../fireank-drive`（独立 git 仓库），**本目录仍是开发副本**。两者差异只有一处：
+
+| 文件 | 本目录（开发副本） | 公开仓库 |
+|---|---|---|
+| `wrangler.jsonc` | 真实的 Worker / 桶 / `database_id` | **占位符**（`my-drive-bucket`、`REPLACE_WITH_YOUR_D1_DATABASE_ID`） |
+
+其余文件一律以本目录为准，改完这样推：
+
+```powershell
+node tools/sync-public.mjs --check   # 先看差异
+node tools/sync-public.mjs           # 同步过去（不会覆盖公开仓库的 wrangler.jsonc）
+cd ../fireank-drive
+git add -A && git commit -m "chore: sync from dev" && git push
+```
+
+- **别直接在 `../fireank-drive` 里改代码**，下次同步会被覆盖
+- `tools/sync-public.mjs` 自己不进公开仓库（同步清单里没有它）
+- `备份代码.txt`、`node_modules/`、`dist/`、`.wrangler/`、`test/client.js`、`test/worker.mjs` 都不公开
+
+## 14. 相关文档
 
 - `README.md` —— 面向用户的功能与部署说明（含 API 路由表），改接口时同步更新。
 - `docs/audit-2026-11-14.md` —— 接手时的全量代码审计：安全、功能缺陷、死代码、测试缺口，含行号与修复建议。
