@@ -3,9 +3,9 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
 [![Storage: R2](https://img.shields.io/badge/Storage-R2-F38020?logo=cloudflare&logoColor=white)](https://www.cloudflare.com/developer-platform/r2/)
-[![test](https://github.com/fireank/fireank-drive/actions/workflows/test.yml/badge.svg)](https://github.com/fireank/fireank-drive/actions/workflows/test.yml)
+[![test](https://github.com/Fireank-ST/fireank-drive/actions/workflows/test.yml/badge.svg)](https://github.com/Fireank-ST/fireank-drive/actions/workflows/test.yml)
 
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/fireank/fireank-drive)
+[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Fireank-ST/fireank-drive)
 
 > 一个 **单文件**的自建网盘：Cloudflare Workers + R2。零依赖、零构建、粘贴即部署。
 

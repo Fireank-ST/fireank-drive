@@ -31,11 +31,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/fireank/fireank-drive.git"
+    "url": "git+https://github.com/Fireank-ST/fireank-drive.git"
   },
-  "homepage": "https://github.com/fireank/fireank-drive#readme",
+  "homepage": "https://github.com/Fireank-ST/fireank-drive#readme",
   "bugs": {
-    "url": "https://github.com/fireank/fireank-drive/issues"
+    "url": "https://github.com/Fireank-ST/fireank-drive/issues"
   },
   "author": "Fireank"
 }
