@@ -1,0 +1,41 @@
+{
+  "name": "fireank-drive",
+  "version": "1.0.0",
+  "description": "A single-file self-hosted cloud drive on Cloudflare Workers + R2",
+  "type": "module",
+  "private": false,
+  "scripts": {
+    "test": "node test/run.mjs",
+    "dev": "node test/serve.mjs",
+    "hash-password": "node tools/hash-admin-password.mjs",
+    "deploy": "wrangler deploy",
+    "deploy:dry": "wrangler deploy --dry-run --outdir dist",
+    "dev:cf": "wrangler dev",
+    "db:create": "wrangler d1 create fireank-drive",
+    "db:shell": "wrangler d1 execute fireank-drive --remote --command"
+  },
+  "devDependencies": {
+    "wrangler": "4.156.0"
+  },
+  "keywords": [
+    "cloudflare",
+    "workers",
+    "r2",
+    "cloud-file-storage",
+    "self-hosted",
+    "serverless"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fireank/fireank-drive.git"
+  },
+  "homepage": "https://github.com/fireank/fireank-drive#readme",
+  "bugs": {
+    "url": "https://github.com/fireank/fireank-drive/issues"
+  },
+  "author": "Fireank"
+}

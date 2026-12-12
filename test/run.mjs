@@ -1,0 +1,27 @@
+// 一键测试入口：node test/run.mjs
+// 1) 把 ../worker.js 拷成 worker.mjs（ESM 后缀，供 import）
+// 2) 跑 e2e 测试（mock R2 + 直调 worker.fetch）
+// 3) 跑前端静态断言 + 生成的客户端 JS 语法检查
+import { copyFileSync } from 'fs';
+import { spawnSync } from 'child_process';
+import { fileURLToPath } from 'url';
+import { dirname, join } from 'path';
+
+const dir = dirname(fileURLToPath(import.meta.url));
+copyFileSync(join(dir, '..', 'worker.js'), join(dir, 'worker.mjs'));
+
+function run(label, args) {
+  console.log('\n========== ' + label + ' ==========');
+  const r = spawnSync(process.execPath, args, { stdio: 'inherit', cwd: dir });
+  // spawnSync 失败时 status 为 null（ENOENT/EINVAL…），不能当成 0 = 成功
+  return r.status === null ? 1 : r.status;
+}
+
+const s1 = run('worker.js 语法检查', ['--check', join(dir, 'worker.mjs')]);
+const s2 = run('e2e 测试 (test.mjs)', [join(dir, 'test.mjs')]);
+const s3 = run('前端静态断言 (extract.mjs)', [join(dir, 'extract.mjs')]);
+const s4 = run('客户端 JS 语法检查', ['--check', join(dir, 'client.js')]);
+
+const failed = s1 || s2 || s3 || s4;
+console.log('\n' + (failed ? '!!! 存在失败项' : '=== 全部通过 ==='));
+process.exit(failed ? 1 : 0);

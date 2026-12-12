@@ -1,0 +1,33 @@
+{
+  // Wrangler 部署配置。改完 `npm run deploy` 即可推上 Cloudflare；
+  // worker.js 仍是单文件，想继续用 Dashboard 粘贴也能用（但必须手工加同样两个绑定）。
+  //
+  // ⚠️ 第一次用之前必须把下面这几处换成你自己的资源（否则 deploy 会报找不到资源）：
+  //   1) `name`               → 你的 Worker 名
+  //   2) `bucket_name`        → 先用 `npx wrangler r2 bucket create <名字>` 建好
+  //   3) `database_name` / `database_id` → `npx wrangler d1 create <名字>`，输出里给的 UUID
+  //
+  // 密钥（ADMIN_PASSWORD / TOKEN_SECRET / TURNSTILE_* / CF_API_TOKEN）不要写在这里，
+  // 用 `npx wrangler secret put ADMIN_PASSWORD` 写进加密存储。
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "fireank-drive",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-14",
+  "preview_urls": false,
+  "observability": {
+    "enabled": true
+  },
+  "r2_buckets": [
+    {
+      "binding": "MY_BUCKET",
+      "bucket_name": "my-drive-bucket"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "my-drive-db",
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+    }
+  ]
+}

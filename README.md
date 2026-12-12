@@ -1,0 +1,513 @@
+# Fireank Drive
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020?logo=cloudflare&logoColor=white)](https://workers.cloudflare.com/)
+[![Storage: R2](https://img.shields.io/badge/Storage-R2-F38020?logo=cloudflare&logoColor=white)](https://www.cloudflare.com/developer-platform/r2/)
+[![test](https://github.com/fireank/fireank-drive/actions/workflows/test.yml/badge.svg)](https://github.com/fireank/fireank-drive/actions/workflows/test.yml)
+
+[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/fireank/fireank-drive)
+
+> 一个 **单文件**的自建网盘：Cloudflare Workers + R2。零依赖、零构建、粘贴即部署。
+
+`worker.js` 一个文件就是整个应用——后端路由、鉴权、R2 读写、以及服务端拼出来的前端单页。把它贴进 Cloudflare Dashboard 就能用：多用户、文件夹、分享链接（带提取码）、文件请求、大文件分片上传、文档预览、通行密钥登录，全在里面。
+
+```
+┌──────────────────────────────────────────────────────────┐
+│  worker.js   6588 行，单文件                              │
+│  ├─ 后端  1–3270     路由 / 鉴权 / 权限 / R2 / WebAuthn    │
+│  └─ 前端  3271–6588  buildHtml → CSS / DOM / 客户端 JS     │
+└──────────────────────────────────────────────────────────┘
+                            ↓ 粘贴
+                Cloudflare Workers + R2 桶
+```
+
+**它是什么**：放在 Cloudflare 上的私人文件站，数据存你自己的 R2 桶里。
+
+**它不是什么**：不是 Dropbox 的替代品。没有客户端同步、没有协作编辑、没有版本历史、没有回收站。
+
+---
+
+## 目录
+
+- [功能](#功能)
+- [快速开始](#快速开始)
+- [部署](#部署)
+- [部署](#部署)
+- [环境变量](#环境变量)
+- [API](#api)
+- [本地开发与测试](#本地开发与测试)
+- [安全设计](#安全设计)
+- [已知限制](#已知限制)
+- [项目结构与维护](#项目结构与维护)
+- [许可证](#许可证)
+
+---
+
+## 功能
+
+**文件管理**
+- 上传 / 下载 / 重命名 / 移动 / 删除，目录层级不限
+- 大文件自动分片：单文件 ≥95MB 走 R2 原生 multipart（每片 50MB、串行上传），绕开 Workers 单请求体 ~100MB 的限制
+- 拖拽上传（桌面端）、批量上传、存储用量条、按文件名搜索（多关键词 AND，结果按权限过滤）
+- 下载支持 HTTP Range（视频/音频拖动、断点续传）
+
+**分享**
+- 分享链接：1 小时 / 1 天 / 7 天 / 30 天 / 永久
+- 提取码：勾选即由**服务端**生成 4 位随机数字；只存 PBKDF2 哈希，`/info` 和 `/file` 两个出口都在服务端校验，直接拿 URL 绕不过去
+- 文件请求（`/r/<id>`）：免登录上传入口，任何人可往指定目录提交文件，单链接累计上限 750MB（只增不减的计数器，删文件不返还额度）
+
+**预览**
+- 图片 / 视频 / 音频：浏览器原生
+- PDF、Markdown、docx：打开时才按需从 CDN 加载解析库，不影响首屏
+- HTML：源码模式（转义展示、不执行）/ 运行模式（`sandbox="allow-scripts"` 的 iframe，**刻意不给 `allow-same-origin`**），默认进源码模式
+
+**登录与权限**
+- 账号密码：PBKDF2-SHA256 / 10 万次迭代 / 每用户独立 16 字节随机盐
+- 通行密钥（Passkey / WebAuthn）：支持免用户名登录；只接受 ES256（平台认证器默认算法）
+- Turnstile 人机验证：不配置则自动跳过
+- 失败限速：连续输错 10 次锁 24 小时，按「用户名」与「IP」两个维度各记一份
+- 多用户：admin + 普通用户。管理员看全部文件；普通用户只看自己的 + 已公开的
+
+**界面**
+- 深色主题，图标全是内联 SVG（无 emoji 混排、无图标字体）
+- 吸顶头部：面包屑 + 操作栏 + 用量条常驻
+- 桌面右键菜单 / 移动端 ⋯ 菜单，窄屏下弹窗与菜单自动适配
+
+**设置面板**
+- 右上角「设置」打开分栏面板：**用户 / 文件 / 存储 / 安全 / 通行密钥** 五类（关闭按钮在标题栏右上角，`Esc` 也能关）
+- 用户：增删普通用户；文件：全站文件列表 + 公开/私有切换
+- **存储源**：新上传可写入 R2 或任意 **S3 兼容存储**（AWS S3 / R2 的 S3 端点 / MinIO / B2…）
+  - 已有文件按各自的来源读取，**切换存储源不会丢文件**（双源共存）
+  - S3 的 Secret 用 AES-GCM 加密后存进 R2，页面只回显打码后的 Access Key
+  - 带「测试连接」，保存前就能验证 Endpoint / 桶名 / 密钥是否可用
+- 安全：会话签名来源、密码哈希状态、Turnstile 状态，以及一键生成管理员密码哈希
+- 通行密钥：注册 / 删除本机凭据（原来在顶栏单独开弹窗，现在并进设置里）
+- 关闭后下次打开会回到上次停留的分栏
+
+---
+
+## 快速开始
+
+三步：
+
+1. 在 Cloudflare 建一个 R2 桶
+2. 建一个 Worker，把 `worker.js` 全文粘进去
+3. 绑定桶（变量名 `MY_BUCKET`），加环境变量 `ADMIN_PASSWORD`
+
+完成后访问 Worker 的 `*.workers.dev` 域名，用 `admin` + 你设的密码登录。
+
+---
+
+## 部署
+
+三种方式，选一种为准。**别混着用**：Dashboard 里改的代码会被下一次 `wrangler deploy` 覆盖，反之亦然。
+
+### 方式 0：一键部署按钮
+
+点上面那个 **Deploy to Cloudflare Workers** 按钮，会把本仓库接到你的 Cloudflare 账户，按仓库里的 `wrangler.jsonc` 构建并部署，之后每次 push 自动重新部署。
+
+**它能做的**：建 Worker、跑构建、连自定义域名、后续自动部署。
+**它做不到的**：**R2 桶和 D1 数据库不会被自动创建**，而 `wrangler.jsonc` 里写的是示例资源名与占位 ID——直接点会在首次构建时报「找不到资源」。
+
+所以按钮的正确用法是**先备好资源、再改配置、最后点**：
+
+1. **先在你自己的账户里建好两样东西**：
+
+```bash
+npx wrangler r2 bucket create my-drive-bucket
+npx wrangler d1 create my-drive-db          # 输出里记下 database_id
+```
+
+2. **Fork 本仓库**，把 `wrangler.jsonc` 里这几处换成你自己的：
+
+| 字段 | 改成 |
+|---|---|
+| `name` | 你的 Worker 名，如 `my-drive` |
+| `r2_buckets[0].bucket_name` | 你的桶名，如 `my-drive-bucket` |
+| `d1_databases[0].database_name` / `database_id` | 你的库名与上一步拿到的 ID |
+
+3. 用**你 fork 的地址**拼按钮链接：`https://deploy.workers.cloudflare.com/?url=https://github.com/<你>/<仓库>`，点它。
+
+4. 部署完成后补上密钥（按钮不处理密钥）：
+
+```bash
+npx wrangler secret put ADMIN_PASSWORD --name <你的 Worker 名>
+```
+
+> 从零开始的话，**方式 A 其实更省事**——它把建库、改配置、部署串成一条命令流，按钮的优势主要在「已经配好资源、只想要 push 即部署」。
+
+### 方式 A：Wrangler（推荐，适合持续改动）
+
+改完这条命令，线上几秒后就生效，不用再手工粘贴：
+
+```bash
+npm install                              # 首次：只装 wrangler（devDependency）
+npx wrangler login                       # 首次：浏览器授权
+npx wrangler d1 create fireank-drive     # 首次：建 D1，记下输出的 database_id
+# 把 wrangler.jsonc 里的 bucket_name 和 database_id 换成自己的
+npx wrangler secret put ADMIN_PASSWORD   # 密钥走 secret，不写进配置文件
+npm run deploy                           # = npx wrangler deploy
+```
+
+- 本地调试：`npm run dev:cf`（读 `.dev.vars`，模板见 `.dev.vars.example`）
+- 只验证打包、不真部署：`npm run deploy:dry`
+- R2 桶与 D1 的绑定都在 `wrangler.jsonc` 里，不用去后台点
+
+### 方式 B：Dashboard 粘贴
+
+不想碰命令行就用老办法：把 `worker.js` 全文粘进 Quick Edit。代价是每次改都要手工重贴，而且**必须自己加两个绑定**：
+
+| 类型 | 变量名 | 说明 |
+|---|---|---|
+| R2 存储桶 | `MY_BUCKET` | 文件字节 |
+| D1 数据库 | `DB` | 元数据（用户/分享/文件索引）——**不绑就登录不了** |
+
+> 从旧版升级（元数据还在 R2 的 JSON 里）不用手动迁移：第一次请求会自动把旧 JSON 导入 D1，导入完写 `settings.legacy_imported` 标记，只跑一次。
+
+
+### 1. 创建 R2 桶
+
+Dashboard → **R2 对象存储** → **创建存储桶**。名字随意（例如 `my-drive`）。
+
+> 免费额度：10GB 存储、每月 100 万次 A 类 + 1000 万次 B 类操作。
+
+### 2. 创建 Worker
+
+**Workers 和 Pages** → **创建** → **创建 Worker**，起个名字（例如 `my-drive`），保存。
+
+### 3. 粘贴代码
+
+进入 Worker → **编辑代码** → 清空模板 → 粘贴 `worker.js` 全文 → **部署**。
+
+> 页面源码里有一行 `<!-- build: 2026-11-14.1 -->`，浏览器控制台还有 `R2 Drive build: ...`。**这是确认「线上跑的是哪一版」的唯一手段**，更新后对上版本号才算部署成功（注意浏览器/Cloudflare 可能缓存，硬刷新或等 isolate 轮换）。
+
+### 4. 绑定 R2 / D1 + 设置管理员密码
+
+**设置** → **绑定**：
+
+| 类型 | 变量名 | 值 |
+|---|---|---|
+| R2 存储桶 | `MY_BUCKET` | 你创建的桶 |
+| D1 数据库 | `DB` | 你创建的数据库 |
+
+**设置** → **变量和机密**：
+
+| 变量名 | 值 | 必填 |
+|---|---|---|
+| `ADMIN_PASSWORD` | 一个足够长的密码 | ✅ |
+
+保存后重新部署一次，访问域名，用 `admin` 登录。
+
+### 5. （可选）让管理员密码走哈希
+
+默认 `ADMIN_PASSWORD` 是明文比对。想升级：
+
+**方式 A —— 面板内生成并直接启用（推荐）**：登录后右上角 **设置** → **安全** → 「**管理员密码哈希**」卡片 → 点「**生成并启用**」。服务器读出 `ADMIN_PASSWORD` 的当前值算出哈希，**写进 D1 并立即生效**，不需要再手工填环境变量、也不用重新部署。同一张卡片上有「回退为明文校验」，一键清掉。
+
+> 面板只能改自己数据库里的那份哈希——**Worker 没法在运行时修改自己的环境变量**（`env` 是只读快照，改密文只能靠带 `Workers Scripts:Edit` 权限的 API token 去调 Cloudflare API，那等于把"能改登录凭据"的能力塞进 Worker，不做）。
+> 环境变量 `ADMIN_PASSWORD_HASH` 一旦设置就**优先于**面板里的那份，此时卡片会自动隐藏。
+
+**方式 B —— 命令行生成，填环境变量**：
+
+```bash
+node tools/hash-admin-password.mjs '你的管理员密码'
+# 或避免密码进 shell 历史：
+printf %s '你的管理员密码' | node tools/hash-admin-password.mjs
+```
+
+输出形如 `pbkdf2-sha256$100000$<盐>$<哈希>`，填进 `ADMIN_PASSWORD_HASH` 后重新部署。
+
+> ⚠️ 设了哈希后**登录密码仍以 `ADMIN_PASSWORD` 的值为准**（哈希是它的派生）。要换密码：改 `ADMIN_PASSWORD` → 重新生成哈希。
+> ⚠️ 现阶段别删 `ADMIN_PASSWORD`——它同时是会话签名密钥的来源（除非你另配了 `TOKEN_SECRET`）。
+
+### 6. （可选）Turnstile 人机验证
+
+Dashboard → **Turnstile** → 添加站点，拿到两个密钥：
+
+| 变量名 | 值 |
+|---|---|
+| `TURNSTILE_SITE_KEY` | 站点密钥 |
+| `TURNSTILE_SECRET` | 密钥 |
+
+不配置则自动跳过，老部署不受影响。Turnstile 只在**账号密码登录**时校验，通行密钥登录不走它。
+
+### 7. （可选）绑定自定义域名
+
+Worker → **设置** → **域和路由** → 添加自定义域（域名需已托管在 Cloudflare）。
+
+好处：`.workers.dev` 在中国内地不可达；且 WebAuthn 在移动端要求 HTTPS。
+
+### 部署后验证清单
+
+- [ ] 打开域名能看到登录页，`view-source` 里版本号与仓库一致
+- [ ] `admin` + `ADMIN_PASSWORD` 能登录，登录后有 2 秒「登录成功」过渡
+- [ ] 上传一个小文件 → 列表出现 → 下载内容正确
+- [ ] 新建文件夹，把文件移进去
+- [ ] 生成分享链接，用**无痕窗口**打开可访问；勾选提取码后再试一次
+- [ ] 生成文件请求链接，无痕窗口能提交文件
+- [ ] （可选）通行密钥注册 + 免用户名登录
+- [ ] （可选）Turnstile 在输入用户名后出现
+
+---
+
+## 环境变量
+
+| 变量名 | 必填 | 说明 |
+|---|---|---|
+| `ADMIN_PASSWORD` | ✅ | 管理员密码；**同时是会话签名密钥的来源**（除非另配 `TOKEN_SECRET`） |
+| `MY_BUCKET` | ✅ | R2 桶绑定（是「绑定」，不是环境变量） |
+| `DB` | ✅ | D1 数据库绑定，存用户/分享/文件索引/计数/设置（不绑则所有登录与文件接口报错） |
+| `ADMIN_PASSWORD_HASH` | | 管理员密码的 PBKDF2 哈希。设了则**哈希优先**；格式非法时**一律拒绝登录**（fail closed，绝不静默退回明文） |
+| `TOKEN_SECRET` | | 会话 / 挑战令牌的独立签名密钥；不设则从 `ADMIN_PASSWORD` 派生。换它 = 所有已签发会话立即失效 |
+| `TURNSTILE_SITE_KEY` | | Turnstile 站点密钥；不配则整块从页面移除 |
+| `TURNSTILE_SECRET` | | Turnstile 服务端密钥 |
+| `CF_ACCOUNT_ID` | | Cloudflare 账户 ID。和下面两个一起配齐，用量条才显示**真实桶用量** |
+| `CF_API_TOKEN` | | 只读 API Token，权限 **Account Analytics: Read** |
+| `R2_BUCKET_NAME` | | `MY_BUCKET` 绑定的那个桶的名字（如 `my-drive`）；有区域限制的桶写成 `eu_my-drive` |
+| `STORAGE_LIMIT_BYTES` | | 进度条的分母，默认 `10737418240`（10 GiB，R2 免费额度）。按你的套餐改 |
+
+> S3 存储源的 Endpoint / 桶名 / 密钥**不用环境变量**，在网盘里的「设置 → 存储」填写即可（密钥加密后存在 R2 的 `_settings/storage.json`）。
+
+### 用量条的数据从哪来
+
+R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的是 GraphQL Analytics（`r2StorageAdaptiveGroups`）。所以本项目也走这条路：
+
+```
+浏览器 → /api/storage → [配了 CF_ACCOUNT_ID + CF_API_TOKEN + R2_BUCKET_NAME]
+                          ├─ 有：GraphQL 查 bucket 的 payloadSize（缓存 5 分钟）
+                          └─ 无 / 失败 / 暂无数据：回退本地累计计数（_storage_meta.json）
+```
+
+怎么开（三步）：
+
+1. Dashboard → **Manage Account → Account API Tokens → Create Token → Custom token**
+   - 权限：**Account → Account Analytics → Read**（只需要这一条）
+   - Account Resources：只勾你这个账户
+2. 复制 Token，连同 **Account ID**（账户概览右侧）和桶名，加进 Worker 的变量/机密
+3. 重新部署 → 刷新页面 → 鼠标悬停用量数字
+
+需要注意的两点：
+
+- **统计是按小时聚合的，有延迟**（新桶可能要几小时才出第一条数据），不是逐字节实时值。刚传完大文件就看到数字没变是正常的——悬停会显示「截至」时间。
+- 没配齐三个变量时用量条用**本地计数**，它是「只增不减的历史累计」，删除/移动后不会减少；悬停提示会说明当前是哪种来源。
+
+**推荐的生产配置**：`ADMIN_PASSWORD` 设一个长随机值（纯作密钥材料），登录密码走 `ADMIN_PASSWORD_HASH`，再单独设一个长随机 `TOKEN_SECRET`。
+
+> `TOKEN_SECRET` 或 `ADMIN_PASSWORD` **至少要有一个**。两者都空时拒绝签发任何会话，而不是退化成可预测的固定密钥。
+
+---
+
+## API
+
+全部接口在 `worker.js` 里，没有单独的 API 文档。登录态靠 `r2_session` cookie（HttpOnly、SameSite=Lax、7 天）。
+
+### 公开（无需登录）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/auth/login` | 登录，body `{username, password, turnstileToken?}` |
+| POST | `/api/auth/logout` | 登出 |
+| GET | `/api/auth/check` | 当前会话，返回 `{username, role, security?}`（`security` 仅管理员） |
+| POST | `/api/passkey/login/begin` | 通行密钥登录第一步，body `{username?}`（可省，免用户名） |
+| POST | `/api/passkey/login/finish` | 通行密钥登录第二步 |
+| GET | `/api/share/<id>/info` | 分享元信息；设了提取码且未校验返回 401 `needPasscode` |
+| POST | `/api/share/<id>/unlock` | 提交提取码，成功后种 12 小时通行证 cookie |
+| GET | `/api/share/<id>/file` | 下载分享文件（支持 Range）；**同样受提取码保护** |
+| GET | `/api/request/<id>/info` | 文件请求信息 + `usedBytes` / `limitBytes` |
+| POST | `/api/request/<id>/upload` | 向文件请求提交文件（multipart） |
+| GET | `/api/public/info?key=` | 已公开文件的元信息 |
+| GET | `/api/public/file/<key>` | 下载已公开文件（支持 Range） |
+
+### 需登录
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/files?prefix=&limit=` | 列出目录（`folders` + `files`） |
+| GET | `/api/info?key=` | 单文件元信息 |
+| GET | `/api/storage` | 存储用量（`source` 为 `cloudflare` 或 `local`，见上文「用量条的数据从哪来」） |
+| GET | `/api/search?q=` | 按文件名搜索（权限过滤，最多 200 条 / 扫 5000 个对象） |
+| POST | `/api/upload` | 普通上传（multipart，可多文件） |
+| POST | `/api/upload/multipart/init` | 分片上传：初始化 |
+| POST | `/api/upload/multipart/part?key=&uploadId=&partNumber=` | 分片上传：传分片（body 为原始二进制） |
+| POST | `/api/upload/multipart/complete` | 分片上传：完成 |
+| POST | `/api/upload/multipart/abort` | 分片上传：中止 |
+| GET | `/api/file/<key>` | 下载（`?inline=1` 改为内联预览） |
+| DELETE | `/api/file/<key>` | 删除文件或文件夹（文件夹仅管理员） |
+| POST | `/api/move` | 重命名 / 移动，body `{oldKey, newKey, cont?}`；文件夹分批，返回 `done:false` 时带 `cont:true` 续调 |
+| POST | `/api/share` | 创建分享，body `{key, expireHours, autoPasscode?, passcode?}` |
+| GET | `/api/shares` | 我创建的分享（管理员看全部） |
+| DELETE | `/api/share/<id>` | 删除分享 |
+| POST | `/api/request` | 创建文件请求，body `{title, targetPrefix, expireHours}` |
+| GET | `/api/requests` | 我创建的文件请求 |
+| DELETE | `/api/request/<id>` | 删除文件请求 |
+| POST | `/api/passkey/register/begin` \| `finish` | 注册通行密钥 |
+| GET | `/api/passkeys` | 我的通行密钥列表 |
+| DELETE | `/api/passkey/<id>` | 删除通行密钥 |
+
+### 仅管理员
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET / POST / DELETE | `/api/admin/users` | 用户列表 / 添加 / 删除（body 含 `username`） |
+| GET | `/api/admin/files` | 全部文件元数据（所有者 / 公开状态） |
+| POST | `/api/admin/files/publish` | 公开 / 取消公开，body `{key, published}` |
+| POST | `/api/admin/hash-password` | 一键生成 `ADMIN_PASSWORD` 的哈希并写进 D1（已设环境变量哈希时拒绝；body `{clear:true}` 可回退） |
+| GET | `/api/admin/settings` | 设置面板数据（存储源状态 + 安全状态，**不含任何密钥**） |
+| POST | `/api/admin/settings/storage` | 保存存储源，body `{source, endpoint?, region?, bucket?, accessKeyId?, secretAccessKey?, pathStyle?}` |
+| POST | `/api/admin/settings/storage/test` | 用请求里的配置（或已保存配置）试连一次 S3 |
+| POST | `/api/mkdir` | 新建文件夹，body `{name, prefix}` |
+
+> 路径里的 `<...>` 是参数；文件名 / key 含特殊字符时必须 `encodeURIComponent`。
+> 路由是一条手写 if 链，`/api/` 之外的 GET 一律返回前端页面。
+
+**curl 示例**
+
+```bash
+# 登录（成功后 cookie 落 jar.txt）
+curl -c jar.txt -X POST https://your-drive.example.com/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"your-password"}'
+
+# 上传
+curl -b jar.txt -F 'file=@photo.jpg' https://your-drive.example.com/api/upload
+
+# 列目录 / 下载
+curl -b jar.txt 'https://your-drive.example.com/api/files?prefix='
+curl -b jar.txt -o photo.jpg 'https://your-drive.example.com/api/file/photo.jpg'
+
+# 创建带提取码的分享
+curl -b jar.txt -X POST https://your-drive.example.com/api/share \
+  -H 'Content-Type: application/json' \
+  -d '{"key":"photo.jpg","expireHours":24,"autoPasscode":true}'
+```
+
+---
+
+## 本地开发与测试
+
+```bash
+node test/run.mjs      # 一把跑完：语法检查 + e2e + 前端静态断言
+node test/serve.mjs    # 本地桥接服务器 → http://127.0.0.1:8788
+node tools/hash-admin-password.mjs '密码'
+```
+
+也可以用 npm 别名（等价）：`npm test` / `npm run dev` / `npm run hash-password`。
+
+`test/serve.mjs` 用一个内存版 R2 跑真实的 `worker.js`，可以在浏览器里操作 UI，不需要连 Cloudflare：
+
+- 账号 `admin`，密码 `pw`
+- 数据在进程内存里，**重启即清空**
+- **不支持 multipart**（>95MB 的分片上传本地过不了），也**没有热重载**（改代码要重启）
+
+**测试组成**
+
+| 文件 | 作用 |
+|---|---|
+| `test/run.mjs` | 入口：拷贝 → `node --check` → e2e → 静态断言 → 客户端 JS 语法检查；任一步失败即非零退出 |
+| `test/test.mjs` | e2e：内存 mock R2 + 直调 `worker.fetch`，覆盖鉴权/权限/Range/分片外的上传/分享/提取码/限速/额度/Passkey 真签名 |
+| `test/extract.mjs` | 前端静态断言：从生成的 HTML 里切出客户端 JS，检查 XSS 禁令、sandbox 属性、关键 UI 结构等 |
+| `test/serve.mjs` | 浏览器手测用的桥接服务器 |
+
+`test/worker.mjs`、`test/client.js` 是跑测试时生成的中间产物，已忽略，不要提交。
+
+**CI**：每次 push / PR 都会在 GitHub Actions 上跑 `npm ci && node test/run.mjs && npm run deploy:dry`（见 `.github/workflows/test.yml`）。
+
+---
+
+## 参与贡献
+
+- 改动前先读 [`AGENTS.md`](AGENTS.md)——结构、三层转义约定、`BUILD` 版本号规则、测试与部署流程都在里面
+- 提 PR 前本地跑一遍 `npm test`（CI 跑的是同一条命令）
+- 一次提交一个主题，提交信息中文即可；改行为记得按 AGENTS.md 的规则升 `BUILD`
+- 安全问题请不要开公开 issue，直接邮件联系
+
+---
+
+## 安全设计
+
+已实现的措施：
+
+- **密码存储**：PBKDF2-SHA256 / 100000 次 / 16 字节随机盐，每用户独立盐
+- **会话令牌**：HMAC-SHA256 签名，密钥来自 `TOKEN_SECRET` 或 `ADMIN_PASSWORD`；两者都空时**拒绝签发**
+- **失败限速**：登录与提取码按「主体 + IP」双维度计数，10 次锁 24 小时
+- **提取码**：只存哈希、独立盐、**服务端校验**，`/info` 与 `/file` 两个出口都挡
+- **路径穿越**：上传/请求的文件名经 `sanitizeSegment` 收敛为单段落盘
+- **XSS**：用户数据进 DOM 前过 `escapeHtml`（文本）/ `escapeAttr`（属性）；事件全部走 `data-*` + 事件委托，不用内联 `onclick`
+- **HTML 运行模式**：`<iframe sandbox="allow-scripts">`，不给 `allow-same-origin` → 空源，拿不到 cookie / localStorage / 父页面 DOM
+- **内部 key 隔离**：`_users/`、`_shares/`、`_requests/`、`_attempts/`、`_settings/`、`_files_meta.json`、`_storage_meta.json` 不出现在列表、搜索或任何公开端点
+- **S3 凭证加密**：Access Key / Secret 存 R2 前用 AES-GCM 加密，密钥由 `TOKEN_SECRET`（或 `ADMIN_PASSWORD`）派生；`/api/admin/settings` 只回显打码后的 Access Key，从不回传 Secret
+
+**安全模型与边界**
+
+- 管理员是**虚拟账号**（不在用户表里），凭据在环境变量——空桶时没有管理员就没人能创建第一个用户，环境变量是引导用的 root of trust
+- 会话 cookie 目前**没有 `Secure`**（为兼容本地 HTTP 调试）；生产请绑 HTTPS 域名
+- 没有 CSRF token；依赖 `SameSite=Lax` + 同源
+- 元数据是 R2 上的读-改-写，**无锁无事务**；高并发下可能丢更新（个人/小团队场景可接受）
+
+> 想了解这个版本里**尚未修复**的问题（含一处已实测的存储型 XSS 的修复记录、若干功能缺陷与测试缺口），见 [`docs/audit-2026-11-14.md`](docs/audit-2026-11-14.md)。
+> 发现安全问题时请私下联系，不要公开披露。
+
+---
+
+## 已知限制
+
+- **无回收站**：删除即永久删除
+- **无版本历史**：覆盖即丢失
+- **无客户端同步**：只有网页 + API
+- **并发写竞态**：R2 上的元数据读-改-写不是原子的
+- **文档预览依赖 CDN**：首次预览需联网加载 pdf.js / marked / mammoth / jszip
+- **中国内地访问**：`.workers.dev` 域名不通，需绑自定义域名
+- **单次请求体 ~100MB**：普通上传一次提交的所有文件之和不能超；超过请用分片（登录用户可用）。文件请求的上传**不分片**，实际可用上限受此约束（额度标称 750MB）
+- **用量条不做强制配额**：配了 CF 凭据就是真实桶用量（Analytics，有小时级延迟），没配则是本地累计计数；两种情况都只是显示，超了不会阻止上传
+- **桶用量查询要走 GraphQL**：需要额外配 `CF_ACCOUNT_ID` / `CF_API_TOKEN` / `R2_BUCKET_NAME`，且数据最多保留 31 天、按小时聚合
+- **S3 只搬文件字节**：用户、分享、文件索引这些控制面永远在 D1；换掉 `TOKEN_SECRET` 会导致已存的 S3 密钥解不开，需要去面板重新填一次 Secret
+- **元数据在 D1**：R2 桶里只剩文件字节（和旧版遗留的 JSON，不再被读写）。删库 = 丢用户与分享，但不丢文件
+- **S3 批量删除是逐条发的**：Workers 没有 MD5，S3 的 `DeleteObjects` 又要求 `Content-MD5`，所以删大目录会发 N 个子请求（每批 20 并发）
+
+**路线图**：回收站、文本在线编辑、分享管理 UI、文件夹分享、IP 白名单。
+
+---
+
+## 项目结构与维护
+
+```
+.
+├── worker.js                     # 主文件：后端 + 服务端渲染前端（唯一的应用代码）
+├── wrangler.jsonc                # Wrangler 部署配置（R2 + D1 绑定）
+├── tools/
+│   └── hash-admin-password.mjs   # 管理员密码哈希生成器（与 worker.js 的 PBKDF2 参数手工保持一致）
+├── test/
+│   ├── run.mjs                   # 测试入口
+│   ├── d1.mjs                    # D1 的本地等价实现（node:sqlite），测试与本地调试用
+│   ├── test.mjs                  # e2e（mock R2 + 直调 worker.fetch）
+│   ├── extract.mjs               # 前端静态断言
+│   └── serve.mjs                 # 本地桥接服务器
+├── docs/
+│   └── audit-2026-11-14.md       # 接手审计：已知缺陷、测试缺口、修复顺序
+├── AGENTS.md                     # 维护手册：改代码前先读
+├── package.json                  # 只有脚本别名，无运行时依赖
+├── LICENSE                       # MIT
+└── README.md
+```
+
+`worker.js` 内部分区：
+
+| 行号 | 内容 |
+|---|---|
+| 1–214 | 路由分发（手写 if 链，顺序敏感） |
+| 216–3270 | 工具与业务：加密 / 会话 / 限速 / 存储源（R2 或 S3）/ Passkey / 分享 / 文件请求 / 移动删除 |
+| 3271–6588 | 前端生成：`buildHtml` → `buildCss` / `buildBodyHtml` / `buildClientJs` |
+
+**改代码前请先读 [`AGENTS.md`](AGENTS.md)**：里面写了 BUILD 版本号的规矩、三层转义约定、加功能要动哪几处、测试与部署流程。
+
+---
+
+## 许可证
+
+MIT
+
+---
+
+## 致谢
+
+基于 Cloudflare Workers 与 R2 构建。文档预览使用 [pdf.js](https://mozilla.github.io/pdf.js/)、[marked](https://marked.js.org/)、[mammoth.js](https://github.com/mwilliamson/mammoth.js) 与 [JSZip](https://stuk.github.io/jszip/)。

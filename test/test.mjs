@@ -1,0 +1,1335 @@
+// E2E test for R2 Cloud Drive worker — mock R2 bucket, exercise real fetch handler
+import worker from './worker.mjs';
+import { createTestDb } from './d1.mjs';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+// ---------- Mock R2 ----------
+class MockBucket {
+  constructor() { this.store = new Map(); this.deleteCalls = []; }
+  async get(key, opts) {
+    const e = this.store.get(key);
+    if (!e) return null;
+    const full = e.data;
+    let view = full;
+    let rangeInfo;
+    const rng = opts && opts.range;
+    if (rng) {
+      const size = full.byteLength;
+      let start, end; // inclusive
+      if (typeof rng.get === 'function') {
+        // Headers object — parse Range header like real R2 does
+        const hv = rng.get('range');
+        if (hv) {
+          const m = /^bytes=(\d*)-(\d*)$/.exec(hv.trim());
+          if (!m || (m[1] === '' && m[2] === '')) throw new Error('invalid range');
+          if (m[1] === '') {
+            const suffix = parseInt(m[2], 10);
+            if (!suffix) throw new Error('invalid suffix');
+            start = Math.max(0, size - suffix); end = size - 1;
+          } else {
+            start = parseInt(m[1], 10);
+            end = m[2] === '' ? size - 1 : Math.min(parseInt(m[2], 10), size - 1);
+            if (start >= size || start > end) throw new Error('range not satisfiable');
+          }
+          view = full.subarray(start, end + 1);
+          rangeInfo = { offset: start, length: end - start + 1 };
+        }
+      } else {
+        if (typeof rng.suffix === 'number') {
+          start = Math.max(0, size - rng.suffix); end = size - 1;
+        } else {
+          start = rng.offset || 0;
+          end = typeof rng.length === 'number' ? Math.min(start + rng.length - 1, size - 1) : size - 1;
+          if (start >= size) throw new Error('range not satisfiable');
+        }
+        view = full.subarray(start, end + 1);
+        rangeInfo = { offset: start, length: end - start + 1 };
+      }
+    }
+    return {
+      key, size: full.byteLength,
+      // 模拟真实 R2 行为：普通 get()（未传 range 参数）也会填充 range = {offset:0, length:size}
+      // —— 生产事故根源，mock 必须保真，防止"无端 206"回归
+      range: rangeInfo || { offset: 0, length: full.byteLength },
+      httpMetadata: e.httpMetadata, httpEtag: '"mock"', uploaded: e.uploaded,
+      body: new Blob([view]).stream(),
+      async text() { return new TextDecoder().decode(view); },
+      writeHttpMetadata(h) { if (e.httpMetadata && e.httpMetadata.contentType) h.set('content-type', e.httpMetadata.contentType); },
+    };
+  }
+  async head(key) {
+    const e = this.store.get(key);
+    return e ? { key, size: e.data.byteLength, httpMetadata: e.httpMetadata, httpEtag: '"mock"', uploaded: e.uploaded } : null;
+  }
+  async put(key, value, opts) {
+    let data;
+    if (value && typeof value.getReader === 'function') {
+      const chunks = []; const reader = value.getReader();
+      for (;;) { const { done, value: v } = await reader.read(); if (done) break; chunks.push(Buffer.from(v)); }
+      data = Buffer.concat(chunks);
+    } else if (typeof value === 'string') data = Buffer.from(value);
+    else if (value instanceof Uint8Array) data = Buffer.from(value);
+    else if (value instanceof ArrayBuffer) data = Buffer.from(new Uint8Array(value));
+    else data = Buffer.alloc(0);
+    this.store.set(key, { data, httpMetadata: (opts || {}).httpMetadata || {}, uploaded: new Date().toISOString() });
+  }
+  async delete(keys) {
+    const arr = Array.isArray(keys) ? keys : [keys];
+    this.deleteCalls.push({ batch: Array.isArray(keys), count: arr.length });
+    arr.forEach(k => this.store.delete(k));
+  }
+  async list(opts) {
+    opts = opts || {};
+    const prefix = opts.prefix || '';
+    const delimiter = opts.delimiter;
+    const limit = opts.limit || 1000;
+    const keys = [...this.store.keys()].filter(k => k.startsWith(prefix)).sort();
+    let start = opts.cursor ? parseInt(opts.cursor, 10) : 0;
+    const objects = []; const delimitedPrefixes = new Set();
+    let truncated = false, cursor = null, i = start;
+    for (; i < keys.length; i++) {
+      const k = keys[i];
+      if (delimiter) {
+        const rest = k.slice(prefix.length);
+        const di = rest.indexOf(delimiter);
+        if (di !== -1) { delimitedPrefixes.add(prefix + rest.slice(0, di + 1)); continue; }
+      }
+      if (objects.length >= limit) { truncated = true; cursor = String(i); break; }
+      const e = this.store.get(k);
+      objects.push({ key: k, size: e.data.byteLength, uploaded: e.uploaded });
+    }
+    return { objects, delimitedPrefixes: [...delimitedPrefixes], truncated, cursor };
+  }
+}
+
+// ---------- helpers ----------
+const env = { MY_BUCKET: new MockBucket(), DB: createTestDb(), ADMIN_PASSWORD: 'test-admin-pw' };
+// 元数据现在在 D1：测试里直接查库断言（node:sqlite 是同步 API）
+const dbq = (sql, ...args) => env.DB._sqlite.prepare(sql).get(...args);
+const dba = (sql, ...args) => env.DB._sqlite.prepare(sql).all(...args);
+const BASE = 'https://drive.test';
+let passed = 0, failed = 0;
+function ok(cond, name, extra) {
+  if (cond) { passed++; console.log('  PASS ' + name); }
+  else { failed++; console.log('  FAIL ' + name + (extra !== undefined ? ' -> ' + JSON.stringify(extra) : '')); }
+}
+async function api(method, path, { cookie, json, form, headers: extraHeaders, env: envOverride } = {}) {
+  const headers = Object.assign({}, extraHeaders || {});
+  if (cookie) headers['Cookie'] = cookie;
+  let body;
+  if (json !== undefined) { headers['Content-Type'] = 'application/json'; body = JSON.stringify(json); }
+  if (form !== undefined) body = form;
+  const resp = await worker.fetch(new Request(BASE + path, { method, headers, body }), envOverride || env);
+  let data = null;
+  const ct = resp.headers.get('content-type') || '';
+  if (ct.includes('json')) data = await resp.json();
+  return { status: resp.status, data, resp };
+}
+function cookieOf(resp) {
+  const sc = resp.headers.get('set-cookie') || '';
+  return sc.split(';')[0];
+}
+function mkForm(files, prefix) {
+  const fd = new FormData();
+  for (const [name, content] of files) fd.append('file', new File([content], name, { type: 'text/plain' }));
+  if (prefix) fd.append('prefix', prefix);
+  return fd;
+}
+
+// ---------- tests ----------
+console.log('== auth ==');
+const adminLogin = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw' } });
+ok(adminLogin.status === 200 && adminLogin.data.success, 'admin login', adminLogin.data);
+const adminCookie = cookieOf(adminLogin.resp);
+
+let r = await api('POST', '/api/admin/users', { cookie: adminCookie, json: { username: 'bob', password: 'bobpw' } });
+ok(r.status === 200 && r.data.success, 'create user bob', r.data);
+const bobLogin = await api('POST', '/api/auth/login', { json: { username: 'bob', password: 'bobpw' } });
+ok(bobLogin.status === 200 && bobLogin.data.success, 'bob login', bobLogin.data);
+const bobCookie = cookieOf(bobLogin.resp);
+
+console.log('== upload ==');
+r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['a.txt', 'admin file']]) });
+ok(r.status === 200 && r.data.success, 'admin uploads a.txt', r.data);
+r = await api('POST', '/api/upload', { cookie: bobCookie, form: mkForm([['b.txt', 'bob file']]) });
+ok(r.status === 200 && r.data.success, 'bob uploads b.txt', r.data);
+
+// 文件名清洗：文件名会进 _files_meta.json，再被管理端表格拼进 title="..." 属性。
+// 浏览器 FormData 把文件名里的 " 序列化成 %22，multipart 解析时还原成 " —— 这条路真的走得通，
+// 所以必须在落盘前清掉（否则就是一个存储型 XSS 的载体）。
+console.log('== upload: 文件名清洗（属性注入的载体） ==');
+r = await api('POST', '/api/upload', { cookie: bobCookie, form: mkForm([['a%22b.html', 'x']], 'xss') });
+ok(r.status === 200 && r.data.success, '文件名含双引号仍可上传', r.data);
+const dirtyKey = (r.data.uploaded && r.data.uploaded[0] && r.data.uploaded[0].key) || '';
+ok(dirtyKey === 'xss/a_b.html', '落盘 key 把双引号替换为下划线', dirtyKey);
+ok(!env.MY_BUCKET.store.has('xss/a"b.html'), '不存在含双引号的 key');
+r = await api('POST', '/api/mkdir', { cookie: adminCookie, json: { name: 'x"y', prefix: 'xss' } });
+ok(r.status === 200 && r.data.key === 'xss/x_y/', 'mkdir 同样清洗双引号', r.data);
+// 清理，避免影响后续按目录/搜索结果计数的断言
+await api('DELETE', '/api/file/xss/a_b.html', { cookie: adminCookie });
+await api('DELETE', '/api/file/xss/x_y/', { cookie: adminCookie });
+
+// /api/storage：优先取 Cloudflare 的真实桶用量（GraphQL Analytics），取不到回退本地计数
+console.log('== /api/storage: Cloudflare 桶用量 ==');
+r = await api('GET', '/api/storage', { cookie: adminCookie });
+ok(r.status === 200 && r.data.source === 'local', '未配置 CF 凭据时用本地计数', r.data);
+ok(r.data.limitBytes === 10 * 1024 * 1024 * 1024, '默认额度 10 GiB', r.data.limitBytes);
+
+const storageRealFetch = globalThis.fetch;
+let cfCalls = 0;
+let cfShouldFail = false;
+globalThis.fetch = async function (url, opts) {
+  if (String(url).indexOf('api.cloudflare.com/client/v4/graphql') !== -1) {
+    cfCalls++;
+    if (cfShouldFail) {
+      return new Response(JSON.stringify({ errors: [{ message: 'token invalid' }] }), { status: 200, headers: { 'content-type': 'application/json' } });
+    }
+    return new Response(JSON.stringify({
+      data: { viewer: { accounts: [{ r2StorageAdaptiveGroups: [{
+        max: { objectCount: 42, uploadCount: 1, payloadSize: 123456789, metadataSize: 1000 },
+        dimensions: { datetime: '2026-11-14T00:00:00Z' }
+      }] }] } }
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }
+  return storageRealFetch(url, opts);
+};
+
+try {
+  const cfEnv = Object.assign({}, env, { CF_ACCOUNT_ID: 'acc-1', CF_API_TOKEN: 'tok', R2_BUCKET_NAME: 'my-drive' });
+  r = await api('GET', '/api/storage', { cookie: adminCookie, env: cfEnv });
+  ok(r.status === 200 && r.data.source === 'cloudflare', '配置了凭据就走 CF 统计', r.data);
+  ok(r.data.usedBytes === 123456789, 'usedBytes 取 payloadSize', r.data.usedBytes);
+  ok(r.data.asOf === '2026-11-14T00:00:00Z' && r.data.objectCount === 42, '带回 asOf / objectCount', r.data);
+  ok(cfCalls === 1 && r.data.cached === false, '查询了一次 GraphQL', cfCalls);
+
+  r = await api('GET', '/api/storage', { cookie: adminCookie, env: cfEnv });
+  ok(cfCalls === 1 && r.data.cached === true, '5 分钟内复用缓存，不再打 CF', { calls: cfCalls, cached: r.data.cached });
+
+  const smallLimit = Object.assign({}, cfEnv, { STORAGE_LIMIT_BYTES: '1000' });
+  r = await api('GET', '/api/storage', { cookie: adminCookie, env: smallLimit });
+  ok(r.data.limitBytes === 1000 && r.data.percent === 100 && r.data.rawPercent > 100,
+    '超额时进度条封顶 100%，rawPercent 保留真实值', { percent: r.data.percent, raw: r.data.rawPercent });
+
+  cfShouldFail = true;
+  const otherBucket = Object.assign({}, cfEnv, { R2_BUCKET_NAME: 'other' });
+  r = await api('GET', '/api/storage', { cookie: adminCookie, env: otherBucket });
+  ok(r.data.source === 'local' && /token invalid/.test(r.data.warning || ''),
+    'CF 查询失败时回退本地并带回原因', r.data);
+} finally {
+  globalThis.fetch = storageRealFetch;
+}
+
+console.log('== rename (file) ==');
+r = await api('POST', '/api/move', { cookie: bobCookie, json: { oldKey: 'b.txt', newKey: 'b-renamed.txt' } });
+ok(r.status === 200 && r.data.success && r.data.done, 'bob renames own file', r.data);
+ok(env.MY_BUCKET.store.has('b-renamed.txt') && !env.MY_BUCKET.store.has('b.txt'), 'object actually moved');
+const renamedRow = dbq('SELECT owner FROM files WHERE key = ?', 'b-renamed.txt');
+const oldRow = dbq('SELECT key FROM files WHERE key = ?', 'b.txt');
+ok(renamedRow && renamedRow.owner === 'bob' && !oldRow, 'meta entry transferred');
+
+r = await api('POST', '/api/move', { cookie: bobCookie, json: { oldKey: 'a.txt', newKey: 'hijack.txt' } });
+ok(r.status === 403, 'bob cannot move admin file (403)', r.status);
+r = await api('POST', '/api/move', { cookie: bobCookie, json: { oldKey: '_users/users.json', newKey: 'leak.json' } });
+ok(r.status === 403, 'internal key move blocked (403)', r.status);
+r = await api('POST', '/api/move', { cookie: adminCookie, json: { oldKey: 'a.txt', newKey: 'a.txt' } });
+ok(r.status === 400, 'same path rejected (400)', r.status);
+r = await api('POST', '/api/move', { cookie: adminCookie, json: { oldKey: 'a.txt', newKey: 'b-renamed.txt' } });
+ok(r.status === 409, 'dest collision rejected (409)', r.status);
+
+console.log('== share fixup on move ==');
+r = await api('POST', '/api/share', { cookie: bobCookie, json: { key: 'b-renamed.txt', expireHours: 0 } });
+ok(r.status === 200 && r.data.success, 'bob shares his file', r.data);
+const shareId = r.data.shareId;
+r = await api('POST', '/api/move', { cookie: bobCookie, json: { oldKey: 'b-renamed.txt', newKey: 'sub/b-final.txt' } });
+ok(r.status === 200 && r.data.success, 'bob moves file into sub/', r.data);
+r = await api('GET', '/api/share/' + shareId + '/info');
+ok(r.status === 200 && r.data.fileKey === 'sub/b-final.txt', 'share fileKey fixed up after move', r.data);
+r = await api('GET', '/api/share/' + shareId + '/file');
+ok(r.status === 200, 'share download still works after move', r.status);
+
+console.log('== delete permissions ==');
+r = await api('DELETE', '/api/file/' + encodeURIComponent('a.txt'), { cookie: bobCookie });
+ok(r.status === 403, 'bob cannot delete admin file (403)', r.status);
+r = await api('DELETE', '/api/file/' + encodeURIComponent('sub/b-final.txt'), { cookie: bobCookie });
+ok(r.status === 200 && r.data.success, 'bob deletes own file', r.data);
+r = await api('POST', '/api/upload', { cookie: bobCookie, form: mkForm([['c.txt', 'bob c']]) });
+r = await api('DELETE', '/api/file/' + encodeURIComponent('c.txt'), { cookie: adminCookie });
+ok(r.status === 200 && r.data.success, 'admin deletes bob file', r.data);
+r = await api('POST', '/api/mkdir', { cookie: bobCookie, json: { name: 'bobdir' } });
+ok(r.status === 403, 'bob mkdir still forbidden (403)', r.status);
+
+console.log('== folder move with continuation ==');
+r = await api('POST', '/api/mkdir', { cookie: adminCookie, json: { name: 'f' } });
+ok(r.status === 200 && r.data.success, 'admin mkdir f/', r.data);
+const many = []; for (let i = 0; i < 10; i++) many.push(['file' + i + '.txt', 'content ' + i]);
+r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm(many, 'f/') });
+ok(r.status === 200 && r.data.uploaded.length === 10, 'admin uploads 10 files into f/', r.data && r.data.uploaded && r.data.uploaded.length);
+
+r = await api('POST', '/api/move', { cookie: bobCookie, json: { oldKey: 'f/', newKey: 'g/' } });
+ok(r.status === 403, 'bob cannot move folder (403)', r.status);
+r = await api('POST', '/api/move', { cookie: adminCookie, json: { oldKey: 'f/', newKey: 'f/sub/' } });
+ok(r.status === 400, 'folder into itself rejected (400)', r.status);
+
+r = await api('POST', '/api/move', { cookie: adminCookie, json: { oldKey: 'f/', newKey: 'g/' } });
+ok(r.status === 200 && r.data.success && r.data.done === false && r.data.moved === 8, 'folder move batch 1 (8 moved, not done)', r.data);
+r = await api('POST', '/api/move', { cookie: adminCookie, json: { oldKey: 'f/', newKey: 'g/', cont: true } });
+ok(r.status === 200 && r.data.success && r.data.done === true && r.data.moved === 3, 'folder move batch 2 (3 moved, done)', r.data);
+const remainingF = [...env.MY_BUCKET.store.keys()].filter(k => k.startsWith('f/'));
+const movedG = [...env.MY_BUCKET.store.keys()].filter(k => k.startsWith('g/'));
+ok(remainingF.length === 0 && movedG.length === 11, 'all 11 objects relocated f/ -> g/', { remainingF, movedG: movedG.length });
+ok(dba("SELECT key FROM files WHERE key LIKE 'g/%'").length === 10, 'meta entries transferred for folder move');
+r = await api('GET', '/api/file/' + encodeURIComponent('g/file3.txt'), { cookie: adminCookie });
+ok(r.status === 200, 'moved file downloadable', r.status);
+
+console.log('== dest folder collision ==');
+r = await api('POST', '/api/mkdir', { cookie: adminCookie, json: { name: 'h' } });
+r = await api('POST', '/api/move', { cookie: adminCookie, json: { oldKey: 'g/', newKey: 'h/' } });
+ok(r.status === 409, 'move onto existing folder rejected (409)', r.status);
+
+console.log('== unauthenticated ==');
+r = await api('POST', '/api/move', { json: { oldKey: 'a.txt', newKey: 'x.txt' } });
+ok(r.status === 401, 'move without login (401)', r.status);
+r = await api('DELETE', '/api/file/a.txt');
+ok(r.status === 401, 'delete without login (401)', r.status);
+
+console.log('== range support ==');
+const RC = '0123456789ABCDEFGHIJ'; // 20 bytes
+r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['rng.txt', RC]]) });
+ok(r.status === 200 && r.data.success, 'upload range test file');
+
+async function rawGet(path, headers, noCookie) {
+  const h = Object.assign(noCookie ? {} : { Cookie: adminCookie }, headers || {});
+  const resp = await worker.fetch(new Request(BASE + path, { headers: h }), env);
+  return { status: resp.status, text: await resp.text(), h: resp.headers };
+}
+
+let g = await rawGet('/api/file/rng.txt');
+ok(g.status === 200 && g.text === RC && g.h.get('accept-ranges') === 'bytes' && !g.h.get('content-range'), 'full download: 200 + Accept-Ranges + NO Content-Range (gratuitous-206 guard)', { s: g.status, ar: g.h.get('accept-ranges'), cr: g.h.get('content-range') });
+
+g = await rawGet('/api/file/rng.txt', { Range: 'bytes=0-4' });
+ok(g.status === 206 && g.text === '01234' && g.h.get('content-range') === 'bytes 0-4/20', 'Range bytes=0-4 -> 206', { s: g.status, t: g.text, cr: g.h.get('content-range') });
+
+g = await rawGet('/api/file/rng.txt', { Range: 'bytes=5-' });
+ok(g.status === 206 && g.text === RC.slice(5) && g.h.get('content-range') === 'bytes 5-19/20', 'Range bytes=5- -> 206', { s: g.status, cr: g.h.get('content-range') });
+
+g = await rawGet('/api/file/rng.txt', { Range: 'bytes=-4' });
+ok(g.status === 206 && g.text === 'GHIJ' && g.h.get('content-range') === 'bytes 16-19/20', 'Range bytes=-4 (suffix) -> 206', { s: g.status, t: g.text, cr: g.h.get('content-range') });
+
+g = await rawGet('/api/file/rng.txt', { Range: 'bytes=999-' });
+ok(g.status === 200 && g.text === RC, 'unsatisfiable range falls back to 200 full', g.status);
+
+r = await api('POST', '/api/share', { cookie: adminCookie, json: { key: 'rng.txt', expireHours: 0 } });
+const rngShare = r.data.shareId;
+g = await rawGet('/api/share/' + rngShare + '/file', { Range: 'bytes=0-9' }, true);
+ok(g.status === 206 && g.text === RC.slice(0, 10), 'share download supports Range', g.status);
+g = await rawGet('/api/public/file/rng.txt', { Range: 'bytes=10-14' }, true);
+ok(g.status === 206 && g.text === RC.slice(10, 15), 'public download supports Range', g.status);
+
+console.log('== batch folder delete ==');
+r = await api('POST', '/api/mkdir', { cookie: adminCookie, json: { name: 'bd' } });
+const many2 = []; for (let i = 0; i < 12; i++) many2.push(['d' + i + '.txt', 'data-' + i]);
+r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm(many2, 'bd/') });
+ok(r.status === 200 && r.data.uploaded.length === 12, 'upload 12 files into bd/');
+
+env.MY_BUCKET.deleteCalls.length = 0;
+r = await api('DELETE', '/api/file/' + encodeURIComponent('bd/'), { cookie: adminCookie });
+ok(r.status === 200 && r.data.success, 'folder delete succeeds', r.data);
+const leftover = [...env.MY_BUCKET.store.keys()].filter(k => k.startsWith('bd/'));
+ok(leftover.length === 0, 'all bd/ objects gone', leftover);
+const batchCalls = env.MY_BUCKET.deleteCalls.filter(c => c.batch);
+ok(batchCalls.length === 1 && batchCalls[0].count === 13, 'ONE batch delete call covers 13 objects (12 files + marker)', env.MY_BUCKET.deleteCalls);
+ok(env.MY_BUCKET.deleteCalls.length <= 2, 'no per-object delete loop', env.MY_BUCKET.deleteCalls.length);
+
+console.log('== P0: public endpoint gating ==');
+r = await api('POST', '/api/upload', { cookie: bobCookie, form: mkForm([['p.txt', 'private data']]) });
+ok(r.status === 200 && r.data.success, 'bob uploads private p.txt');
+g = await rawGet('/api/public/file/p.txt', {}, true);
+ok(g.status === 404, 'anonymous blocked from private file (404)', g.status);
+r = await api('GET', '/api/public/info?key=p.txt');
+ok(r.status === 404, 'anonymous blocked from private file info (404)', r.status);
+g = await rawGet('/api/public/file/_users/users.json', {}, true);
+ok(g.status === 403, 'internal key blocked on public download (403)', g.status);
+r = await api('GET', '/api/public/info?key=' + encodeURIComponent('_users/users.json'));
+ok(r.status === 403, 'internal key blocked on public info (403)', r.status);
+g = await rawGet('/api/public/file/rng.txt', {}, true);
+ok(g.status === 200 && g.text === RC, 'published file still publicly accessible', g.status);
+r = await api('POST', '/api/admin/files/publish', { cookie: adminCookie, json: { key: 'rng.txt', published: false } });
+g = await rawGet('/api/public/file/rng.txt', {}, true);
+ok(g.status === 404, 'unpublished file now blocked (404)', g.status);
+r = await api('POST', '/api/admin/files/publish', { cookie: adminCookie, json: { key: 'rng.txt', published: true } });
+
+console.log('== P0: share creation permission ==');
+r = await api('POST', '/api/share', { cookie: bobCookie, json: { key: '_users/users.json', expireHours: 0 } });
+ok(r.status === 403, 'bob cannot share internal file (403)', r.status);
+r = await api('POST', '/api/admin/files/publish', { cookie: adminCookie, json: { key: 'a.txt', published: false } });
+r = await api('POST', '/api/share', { cookie: bobCookie, json: { key: 'a.txt', expireHours: 0 } });
+ok(r.status === 403, 'bob cannot share admin private file (403)', r.status);
+r = await api('POST', '/api/share', { cookie: bobCookie, json: { key: 'p.txt', expireHours: 0 } });
+ok(r.status === 200 && r.data.success, 'bob shares own file OK', r.data);
+const bobShare2 = r.data.shareId;
+
+console.log('== P0: share deletion ownership ==');
+r = await api('DELETE', '/api/share/' + rngShare, { cookie: bobCookie });
+ok(r.status === 403, 'bob cannot delete admin share (403)', r.status);
+r = await api('DELETE', '/api/share/' + bobShare2, { cookie: bobCookie });
+ok(r.status === 200 && r.data.success, 'bob deletes own share', r.data);
+r = await api('POST', '/api/share', { cookie: bobCookie, json: { key: 'p.txt', expireHours: 0 } });
+const bobShare3 = r.data.shareId;
+r = await api('DELETE', '/api/share/' + bobShare3, { cookie: adminCookie });
+ok(r.status === 200 && r.data.success, 'admin deletes bob share', r.data);
+
+console.log('== P0: /api/info tightened ==');
+r = await api('GET', '/api/info?key=' + encodeURIComponent('_users/users.json'), { cookie: bobCookie });
+ok(r.status === 403, 'internal key blocked on /api/info (403)', r.status);
+r = await api('GET', '/api/info?key=a.txt', { cookie: bobCookie });
+ok(r.status === 403, 'bob cannot probe admin private file info (403)', r.status);
+r = await api('GET', '/api/info?key=p.txt', { cookie: bobCookie });
+ok(r.status === 200 && r.data.size > 0, 'bob reads own file info', r.data);
+
+console.log('== Content-Disposition (RFC 5987, 中文文件名) ==');
+r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['海屿你 测试.mp3', 'chinese name content']]) });
+ok(r.status === 200 && r.data.success, 'upload Chinese-named file');
+g = await rawGet('/api/file/' + encodeURIComponent('海屿你 测试.mp3'));
+const cd = g.h.get('content-disposition') || '';
+ok(g.status === 200 && /^attachment; filename="[\x20-\x7E]+"; filename\*=UTF-8''%E6%B5%B7/.test(cd), 'dual-format header: ASCII fallback + filename*', cd);
+ok(!/filename="%/.test(cd), 'no percent-encoding inside quoted filename (old broken form gone)', cd);
+g = await rawGet('/api/file/' + encodeURIComponent('海屿你 测试.mp3'), { Range: 'bytes=0-6' });
+ok(g.status === 206 && g.text === 'chinese', 'range download still works on Chinese-named file', g.status);
+
+console.log('== File Request (OneDrive 风格) ==');
+r = await api('POST', '/api/request', { cookie: adminCookie, json: { title: '收集照片', targetPrefix: 'inbox/', expireHours: 0 } });
+ok(r.status === 200 && r.data.success && r.data.url.indexOf('/r/') === 0, 'admin creates file request', r.data);
+const reqId = r.data.id;
+ok(/^[0-9a-f]{32}$/.test(reqId), 'request id is full 128-bit hex', reqId);
+r = await api('POST', '/api/request', { cookie: adminCookie, json: { targetPrefix: '_users/' } });
+ok(r.status === 403, 'internal target prefix rejected (403)', r.status);
+r = await api('POST', '/api/request', { cookie: adminCookie, json: { targetPrefix: 'a/../../b' } });
+ok(r.status === 400, 'path traversal in target rejected (400)', r.status);
+r = await api('POST', '/api/request', { json: { targetPrefix: 'x/' } });
+ok(r.status === 401, 'unauthenticated create rejected (401)', r.status);
+
+r = await api('GET', '/api/request/' + reqId + '/info');
+ok(r.status === 200 && r.data.title === '收集照片' && r.data.createdBy === 'admin', 'public request info works', r.data);
+
+r = await api('POST', '/api/request/' + reqId + '/upload', { form: mkForm([['无姓名提交.txt', 'anon-data']]) });
+ok(r.status === 200 && r.data.success && r.data.uploaded[0].name === '无姓名提交.txt', '★ 不填姓名也能上传，且保持原文件名（不加前缀）', r.data);
+r = await api('POST', '/api/request/' + reqId + '/upload', { json: { name: '张三' } });
+ok(r.status === 400, 'upload without files rejected (400)', r.status);
+
+const reqForm = new FormData();
+reqForm.append('name', '张三');
+reqForm.append('file', new File(['photo-data'], '照片1.jpg', { type: 'image/jpeg' }));
+reqForm.append('file', new File(['doc-data'], '../../evil.txt', { type: 'text/plain' }));
+r = await api('POST', '/api/request/' + reqId + '/upload', { form: reqForm });
+ok(r.status === 200 && r.data.success && r.data.uploaded.length === 2, 'public upload with name works', r.data);
+const reqKeys = [...env.MY_BUCKET.store.keys()].filter(k => k.startsWith('inbox/'));
+const zhangsanKeys = reqKeys.filter(k => k.indexOf('张三_') !== -1);
+ok(reqKeys.length === 3 && zhangsanKeys.length === 2 && zhangsanKeys.every(k => k.slice('inbox/'.length).indexOf('/') === -1), 'files land in target prefix, names sanitized to single segment', reqKeys);
+ok(reqKeys.some(k => k === 'inbox/无姓名提交.txt'), '未填姓名的文件保持原文件名落在目标目录', reqKeys);
+const reqRow = dbq('SELECT owner, published FROM files WHERE key = ?', reqKeys[0]);
+ok(reqRow && reqRow.owner === 'admin' && reqRow.published === 0, 'request files owned by creator, private by default', reqRow);
+
+const reqForm2 = new FormData();
+reqForm2.append('name', '张三');
+reqForm2.append('file', new File(['photo-data-2'], '照片1.jpg', { type: 'image/jpeg' }));
+r = await api('POST', '/api/request/' + reqId + '/upload', { form: reqForm2 });
+ok(r.status === 200 && r.data.uploaded[0].name !== '张三_照片1.jpg' && r.data.uploaded[0].name.indexOf('照片1-') !== -1, 'same-name upload gets suffix, no overwrite', r.data);
+
+// 未填姓名时的重名：同样自动加后缀（前缀为空也要走碰撞检查）
+r = await api('POST', '/api/request/' + reqId + '/upload', { form: mkForm([['无姓名提交.txt', 'anon-data-2']]) });
+ok(r.status === 200 && r.data.uploaded[0].name !== '无姓名提交.txt' && r.data.uploaded[0].name.indexOf('无姓名提交-') === 0, '未填姓名时重名也自动加后缀、不覆盖', r.data);
+
+r = await api('GET', '/api/requests', { cookie: adminCookie });
+ok(r.status === 200 && r.data.requests.some(x => x.id === reqId && x.fileCount === 5), 'request listed with fileCount=5', r.data);
+r = await api('GET', '/api/requests', { cookie: bobCookie });
+ok(r.status === 200 && !r.data.requests.some(x => x.id === reqId), 'non-owner cannot see request in list', r.data);
+
+r = await api('DELETE', '/api/request/' + reqId, { cookie: bobCookie });
+ok(r.status === 403, 'non-owner cannot delete request (403)', r.status);
+r = await api('DELETE', '/api/request/' + reqId, { cookie: adminCookie });
+ok(r.status === 200 && r.data.success, 'owner deletes request', r.data);
+r = await api('GET', '/api/request/' + reqId + '/info');
+ok(r.status === 404, 'deleted request info 404', r.status);
+
+// 过期请求:直接写入过期的 _requests JSON 后上传应 410
+r = await api('POST', '/api/request', { cookie: adminCookie, json: { title: '过期', targetPrefix: 'old/', expireHours: 24 } });
+const expId = r.data.id;
+env.DB._sqlite.prepare('UPDATE requests SET expires_at = ? WHERE id = ?').run('2020-01-01T00:00:00.000Z', expId);
+r = await api('GET', '/api/request/' + expId + '/info');
+ok(r.status === 410, 'expired request info 410', r.status);
+const expForm = new FormData();
+expForm.append('name', '李四');
+expForm.append('file', new File(['x'], 'x.txt', { type: 'text/plain' }));
+r = await api('POST', '/api/request/' + expId + '/upload', { form: expForm });
+ok(r.status === 410, 'expired request upload 410', r.status);
+
+// ===== Turnstile + Passkey 测试基建 =====
+const realFetch = globalThis.fetch;
+let turnstileShouldPass = true;
+let turnstileCalls = 0;
+globalThis.fetch = async function(url, opts) {
+  if (String(url).indexOf('turnstile/v0/siteverify') !== -1) {
+    turnstileCalls++;
+    return new Response(JSON.stringify({ success: turnstileShouldPass }), { headers: { 'content-type': 'application/json' } });
+  }
+  return realFetch(url, opts);
+};
+function b64u(bytes) {
+  return Buffer.from(bytes).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+}
+function cborByteString(bytes) {
+  const len = bytes.length;
+  let header;
+  if (len < 24) header = [0x40 | len];
+  else if (len < 256) header = [0x58, len];
+  else header = [0x59, len >> 8, len & 0xff];
+  return Buffer.concat([Buffer.from(header), Buffer.from(bytes)]);
+}
+function cborText(s) {
+  const b = Buffer.from(s, 'utf8');
+  return Buffer.concat([Buffer.from([0x60 | b.length]), b]);
+}
+function rawToDer(raw, size) {
+  const r = Buffer.from(raw.slice(0, size)), s = Buffer.from(raw.slice(size));
+  function pad(b) {
+    let i = 0;
+    while (i < b.length - 1 && b[i] === 0 && !(b[i + 1] & 0x80)) i++;
+    let out = b.slice(i);
+    if (out[0] & 0x80) out = Buffer.concat([Buffer.from([0]), out]);
+    return out;
+  }
+  const rb = pad(r), sb = pad(s);
+  const body = Buffer.concat([Buffer.from([0x02, rb.length]), rb, Buffer.from([0x02, sb.length]), sb]);
+  return Buffer.concat([Buffer.from([0x30, body.length]), body]);
+}
+async function sha256b(buf) { return Buffer.from(await crypto.subtle.digest('SHA-256', buf)); }
+
+console.log('== Turnstile 人机验证 ==');
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw' } });
+ok(r.status === 200, '未配置 TURNSTILE_SECRET 时登录不受影响（向后兼容）', r.status);
+env.TURNSTILE_SECRET = 'test-secret';
+turnstileCalls = 0;
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw' } });
+ok(r.status === 400 && r.data.code === 'TURNSTILE_FAILED' && turnstileCalls === 0, '配置后缺少 token 直接拒绝(400,不调用验证接口)', { s: r.status, c: r.data.code, calls: turnstileCalls });
+turnstileShouldPass = false;
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw', turnstileToken: 'bad-token' } });
+ok(r.status === 401 && turnstileCalls === 1, 'token 校验失败 → 401', { s: r.status, calls: turnstileCalls });
+turnstileShouldPass = true;
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw', turnstileToken: 'good-token' } });
+ok(r.status === 200 && r.data.success, 'token 校验通过 → 登录成功', r.status);
+const adminCookie2 = cookieOf(r.resp);
+
+console.log('== Passkey 通行密钥（真实 P-256 密钥对） ==');
+const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+const rawPub = Buffer.from(await crypto.subtle.exportKey('raw', kp.publicKey));
+const px = rawPub.slice(1, 33), py = rawPub.slice(33, 65);
+const RPID = 'drive.test', ORIGIN = 'https://drive.test';
+const rpIdHash = await sha256b(Buffer.from(RPID, 'utf8'));
+const credId = Buffer.from('test-credential-0001');
+const coseKey = Buffer.concat([
+  Buffer.from([0xa5]),
+  Buffer.from([0x01, 0x02]),
+  Buffer.from([0x03, 0x26]),
+  Buffer.from([0x20, 0x01]),
+  Buffer.from([0x21]), cborByteString(px),
+  Buffer.from([0x22]), cborByteString(py)
+]);
+const regAuthData = Buffer.concat([
+  rpIdHash, Buffer.from([0x45]), Buffer.from([0, 0, 0, 1]),
+  Buffer.alloc(16), Buffer.from([0, credId.length]), credId, coseKey
+]);
+const attObj = Buffer.concat([
+  Buffer.from([0xa3]),
+  cborText('fmt'), cborText('none'),
+  cborText('attStmt'), Buffer.from([0xa0]),
+  cborText('authData'), cborByteString(regAuthData)
+]);
+
+r = await api('POST', '/api/passkey/register/begin', { json: {} });
+ok(r.status === 401, '未登录不能注册通行密钥(401)', r.status);
+r = await api('POST', '/api/passkey/register/begin', { cookie: adminCookie2, json: {} });
+ok(r.status === 200 && r.data.success && r.data.publicKey.challenge, '注册 begin 返回 challenge', r.status);
+const regBegin = r.data;
+ok(regBegin.publicKey.authenticatorSelection && regBegin.publicKey.authenticatorSelection.residentKey === 'required', '★ 注册要求常驻密钥 residentKey=required（免用户名登录的前提）', regBegin.publicKey.authenticatorSelection);
+const regClientData = JSON.stringify({ type: 'webauthn.create', challenge: regBegin.publicKey.challenge, origin: ORIGIN });
+r = await api('POST', '/api/passkey/register/finish', {
+  cookie: adminCookie2,
+  json: { challengeToken: regBegin.challengeToken, clientDataJSON: b64u(Buffer.from(regClientData, 'utf8')), attestationObject: b64u(attObj), label: '测试设备' }
+});
+ok(r.status === 200 && r.data.success, '注册 finish 校验通过并落库', r.data);
+const credIdB64 = r.data.id;
+ok(credIdB64 === b64u(credId), 'credential ID 与认证器一致', credIdB64);
+
+r = await api('GET', '/api/passkeys', { cookie: adminCookie2 });
+ok(r.status === 200 && r.data.passkeys.length === 1 && r.data.passkeys[0].label === '测试设备' && r.data.passkeys[0].alg === 'ES256', '凭据列表包含新凭据', r.data);
+const storedKey = dbq("SELECT pub_key FROM passkeys WHERE username = 'admin'");
+ok(storedKey && storedKey.pub_key && storedKey.pub_key.length === 87, '公钥以 65 字节未压缩点存储(base64url=87)', storedKey && storedKey.pub_key && storedKey.pub_key.length);
+
+r = await api('POST', '/api/passkey/login/begin', { json: { username: 'nobody-has-no-passkey' } });
+ok(r.status === 404, '指定无凭据账号时 begin 返回 404', r.status);
+r = await api('POST', '/api/passkey/login/begin', { json: { username: 'admin' } });
+ok(r.status === 200 && r.data.publicKey.allowCredentials.length === 1 && r.data.publicKey.userVerification === 'preferred', '带用户名的 begin 返回允许凭据列表（兼容路径）', r.status);
+// 免用户名（可发现凭据）：不传用户名 → 不限制凭据、要求本机验证，由系统弹凭据选择器
+r = await api('POST', '/api/passkey/login/begin', { json: {} });
+ok(r.status === 200 && !r.data.publicKey.allowCredentials && r.data.publicKey.userVerification === 'required', '★ 免用户名 begin：无 allowCredentials + 要求本机验证', r.data.publicKey);
+const logBegin = r.data;
+
+const logClientData = JSON.stringify({ type: 'webauthn.get', challenge: logBegin.publicKey.challenge, origin: ORIGIN });
+const logAuthData = Buffer.concat([rpIdHash, Buffer.from([0x05]), Buffer.from([0, 0, 0, 2])]);
+const clientHash = await sha256b(Buffer.from(logClientData, 'utf8'));
+const sigRaw = Buffer.from(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, kp.privateKey, Buffer.concat([logAuthData, clientHash])));
+const sigDer = rawToDer(sigRaw, 32);
+ok(sigDer[0] === 0x30 && sigDer.length > 64, '签名已转换为 DER（模拟真实认证器）', sigDer.length);
+
+r = await api('POST', '/api/passkey/login/finish', {
+  json: { challengeToken: logBegin.challengeToken, id: credIdB64, userHandle: b64u(Buffer.from('admin', 'utf8')), clientDataJSON: b64u(Buffer.from(logClientData, 'utf8')), authenticatorData: b64u(logAuthData), signature: b64u(sigDer) }
+});
+ok(r.status === 200 && r.data.success && r.data.username === 'admin' && r.data.role === 'admin', '★ 免用户名通行密钥登录成功（服务端凭凭据 ID 反查账号）', r.data);
+const pkCookie = cookieOf(r.resp);
+r = await api('GET', '/api/auth/check', { cookie: pkCookie });
+ok(r.status === 200 && r.data.username === 'admin' && r.data.role === 'admin', '通行密钥登录签发的会话有效', r.data);
+ok(turnstileCalls === 2, '通行密钥登录不触发 Turnstile（仅密码登录需要）', turnstileCalls);
+
+
+// 也验证"不带 userHandle"依然可用（部分认证器不返回）
+r = await api('POST', '/api/passkey/login/finish', {
+  json: { challengeToken: logBegin.challengeToken, id: credIdB64, clientDataJSON: b64u(Buffer.from(logClientData, 'utf8')), authenticatorData: b64u(logAuthData), signature: b64u(sigDer) }
+});
+ok(r.status === 200 && r.data.success, '不返回 userHandle 的认证器也能登录', r.status);
+// userHandle 与凭据归属不符 → 必须拒绝
+r = await api('POST', '/api/passkey/login/finish', {
+  json: { challengeToken: logBegin.challengeToken, id: credIdB64, userHandle: b64u(Buffer.from('bob', 'utf8')), clientDataJSON: b64u(Buffer.from(logClientData, 'utf8')), authenticatorData: b64u(logAuthData), signature: b64u(sigDer) }
+});
+ok(r.status === 401, '★ userHandle 与凭据归属不符被拒绝(401)', r.status);
+
+// 篡改签名 → 必须拒绝
+const badSig = Buffer.from(sigDer);
+badSig[badSig.length - 1] = badSig[badSig.length - 1] ^ 0xff;
+r = await api('POST', '/api/passkey/login/finish', {
+  json: { challengeToken: logBegin.challengeToken, id: credIdB64, clientDataJSON: b64u(Buffer.from(logClientData, 'utf8')), authenticatorData: b64u(logAuthData), signature: b64u(badSig) }
+});
+ok(r.status === 401, '★ 篡改签名被拒绝(401)', r.status);
+// 篡改 challenge → 必须拒绝
+const badClientData = JSON.stringify({ type: 'webauthn.get', challenge: 'AAAA' + logBegin.publicKey.challenge, origin: ORIGIN });
+r = await api('POST', '/api/passkey/login/finish', {
+  json: { challengeToken: logBegin.challengeToken, id: credIdB64, clientDataJSON: b64u(Buffer.from(badClientData, 'utf8')), authenticatorData: b64u(logAuthData), signature: b64u(sigDer) }
+});
+ok(r.status === 400, '★ 挑战值不匹配被拒绝(400)', r.status);
+// 错误 origin → 必须拒绝
+const badOriginData = JSON.stringify({ type: 'webauthn.get', challenge: logBegin.publicKey.challenge, origin: 'https://evil.example.com' });
+r = await api('POST', '/api/passkey/login/finish', {
+  json: { challengeToken: logBegin.challengeToken, id: credIdB64, clientDataJSON: b64u(Buffer.from(badOriginData, 'utf8')), authenticatorData: b64u(logAuthData), signature: b64u(sigDer) }
+});
+ok(r.status === 400, '★ 非法来源(origin)被拒绝(400)', r.status);
+// 伪造/无效签名凭据
+r = await api('POST', '/api/passkey/login/finish', {
+  json: { challengeToken: logBegin.challengeToken, id: 'bm90LWEtcmVhbC1pZA', clientDataJSON: b64u(Buffer.from(logClientData, 'utf8')), authenticatorData: b64u(logAuthData), signature: b64u(sigDer) }
+});
+ok(r.status === 404, '未知凭据 ID 被拒绝(404)', r.status);
+
+r = await api('DELETE', '/api/passkey/' + encodeURIComponent(credIdB64), { cookie: adminCookie2 });
+ok(r.status === 200 && r.data.success, '删除通行密钥', r.data);
+r = await api('GET', '/api/passkeys', { cookie: adminCookie2 });
+ok(r.data.passkeys.length === 0, '删除后列表为空', r.data);
+r = await api('POST', '/api/passkey/login/begin', { json: { username: 'admin' } });
+ok(r.status === 404, '删除后无法再发起通行密钥登录(404)', r.status);
+r = await api('POST', '/api/passkey/login/begin', { json: {} });
+ok(r.status === 200, '免用户名 begin 不依赖账号状态（是否有凭据由浏览器侧决定）', r.status);
+
+delete env.TURNSTILE_SECRET;
+globalThis.fetch = realFetch;
+
+console.log('== 搜索（权限过滤） ==');
+// 注意：admin 上传的文件默认 published=true（公开），普通用户上传默认私有
+r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['searchdata/管理员报告.pdf', 'secret-data']]) });
+ok(r.status === 200, 'admin uploads report (public by default)', r.status);
+r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['searchdata/深层/深层文件.dat', 'nested-data']]) });
+ok(r.status === 200, 'admin uploads nested file', r.status);
+r = await api('POST', '/api/upload', { cookie: bobCookie, form: mkForm([['searchdata/bob作业.docx', 'bob-hw-data']]) });
+ok(r.status === 200, 'bob uploads homework (private by default)', r.status);
+r = await api('POST', '/api/admin/users', { cookie: adminCookie, json: { username: 'carol', password: 'carolpw' } });
+ok(r.status === 200, 'create user carol', r.data);
+const carolLogin = await api('POST', '/api/auth/login', { json: { username: 'carol', password: 'carolpw' } });
+const carolCookie = cookieOf(carolLogin.resp);
+ok(carolLogin.status === 200, 'carol login', carolLogin.status);
+r = await api('POST', '/api/mkdir', { cookie: adminCookie, json: { prefix: '', name: '搜索测试夹' } });
+ok(r.status === 200, 'admin creates folder for search test', r.status);
+
+r = await api('GET', '/api/search?q=' + encodeURIComponent('报告'), { cookie: adminCookie });
+ok(r.status === 200 && r.data.results.length === 1 && r.data.results[0].key === 'searchdata/管理员报告.pdf', '★ 管理员能搜到所有文件', r.data);
+ok(r.data.results[0].parent === 'searchdata/' && r.data.results[0].type === 'file', '结果带所在目录(parent)与类型', r.data.results[0]);
+r = await api('GET', '/api/search?q=' + encodeURIComponent('报告'), { cookie: bobCookie });
+ok(r.status === 200 && r.data.results.length === 1, '公开文件普通用户可搜到', r.data);
+
+// 改为私有后再验证
+r = await api('POST', '/api/admin/files/publish', { cookie: adminCookie, json: { key: 'searchdata/管理员报告.pdf', published: false } });
+ok(r.status === 200, 'admin sets report private', r.data);
+r = await api('GET', '/api/search?q=' + encodeURIComponent('报告'), { cookie: bobCookie });
+ok(r.status === 200 && r.data.results.length === 0, '★ 改私有后普通用户搜不到', r.data);
+r = await api('GET', '/api/search?q=' + encodeURIComponent('报告'), { cookie: adminCookie });
+ok(r.status === 200 && r.data.results.length === 1, '管理员仍能搜到私有文件', r.data);
+
+r = await api('GET', '/api/search?q=' + encodeURIComponent('作业'), { cookie: bobCookie });
+ok(r.status === 200 && r.data.results.length === 1 && r.data.results[0].owner === 'bob', '★ 普通用户能搜到自己的私有文件', r.data);
+r = await api('GET', '/api/search?q=' + encodeURIComponent('作业'), { cookie: carolCookie });
+ok(r.status === 200 && r.data.results.length === 0, '★ 用户之间互相搜不到对方的私有文件', r.data);
+r = await api('GET', '/api/search?q=' + encodeURIComponent('作业'), { cookie: adminCookie });
+ok(r.status === 200 && r.data.results.length === 1, '管理员能搜到普通用户的私有文件', r.data);
+
+r = await api('GET', '/api/search?q=' + encodeURIComponent('深层文件'), { cookie: adminCookie });
+ok(r.status === 200 && r.data.results.some(function(x) { return x.key === 'searchdata/深层/深层文件.dat'; }), '嵌套多层目录的文件可被搜到', r.data);
+r = await api('GET', '/api/search?q=DEEP'.toLowerCase() + '', { cookie: adminCookie });
+ok(r.status === 200, '英文查询可返回(空结果也是 200)', r.data.results.length);
+r = await api('GET', '/api/search?q=' + encodeURIComponent('管理员 报告'), { cookie: adminCookie });
+ok(r.status === 200 && r.data.results.length === 1, '多关键词是 AND 语义', r.data);
+r = await api('GET', '/api/search?q=' + encodeURIComponent('管理员 不存在的词'), { cookie: adminCookie });
+ok(r.status === 200 && r.data.results.length === 0, 'AND 语义：缺一个词就不返回', r.data);
+r = await api('GET', '/api/search?q=' + encodeURIComponent('searchdata 报告'), { cookie: adminCookie });
+ok(r.status === 200 && r.data.results.length === 0, '只匹配文件名（不含目录路径）', r.data);
+
+r = await api('GET', '/api/search?q=a', {});
+ok(r.status === 401, '未登录不能搜索(401)', r.status);
+r = await api('GET', '/api/search?q=users.json', { cookie: adminCookie });
+ok(r.status === 200 && r.data.results.length === 0, '★ 内部文件(_users 等)永不出现', r.data);
+r = await api('GET', '/api/search?q=passkeys', { cookie: adminCookie });
+ok(r.status === 200 && r.data.results.length === 0, '内部凭据文件不可搜到', r.data);
+r = await api('GET', '/api/search?q=', { cookie: adminCookie });
+ok(r.status === 200 && r.data.results.length === 0, '空查询返回空结果', r.data);
+r = await api('GET', '/api/search?q=' + 'x'.repeat(101), { cookie: adminCookie });
+ok(r.status === 400, '超长搜索词被拒(400)', r.status);
+r = await api('GET', '/api/search?q=' + encodeURIComponent('搜索测试夹'), { cookie: adminCookie });
+ok(r.status === 200 && r.data.results.some(function(x) { return x.type === 'folder' && x.key === '搜索测试夹/'; }), '文件夹可被搜到', r.data);
+r = await api('GET', '/api/search?q=' + encodeURIComponent('搜索测试夹'), { cookie: bobCookie });
+ok(r.status === 200 && r.data.results.length === 1 && r.data.results[0].type === 'folder', '目录名对普通用户可见（与列表页口径一致）', r.data);
+
+console.log('== TOKEN_SECRET（会话/挑战令牌签名密钥） ==');
+const envSecret = Object.assign({}, env, { TOKEN_SECRET: 'unit-test-token-secret-0123456789' });
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw' }, env: envSecret });
+const secretCookie = cookieOf(r.resp);
+ok(r.status === 200 && !!secretCookie, '设了 TOKEN_SECRET 也能正常登录', r.status);
+r = await api('GET', '/api/auth/check', { cookie: secretCookie, env: envSecret });
+ok(r.status === 200 && r.data.role === 'admin', 'TOKEN_SECRET 环境下签发的会话可正常校验', r.data);
+r = await api('GET', '/api/auth/check', { cookie: secretCookie });
+ok(r.status === 401, '★ TOKEN_SECRET 真的参与签名：换回 ADMIN_PASSWORD 派生密钥即失效', r.status);
+r = await api('GET', '/api/auth/check', { cookie: adminCookie, env: envSecret });
+ok(r.status === 401, '★ 反向：ADMIN_PASSWORD 派生的旧会话在 TOKEN_SECRET 环境下失效', r.status);
+// 挑战令牌（WebAuthn）走同一个密钥：换环境后用不了
+r = await api('POST', '/api/passkey/register/begin', { cookie: secretCookie, json: {}, env: envSecret });
+const chalToken = r.data && r.data.challengeToken;
+ok(r.status === 200 && !!chalToken, 'TOKEN_SECRET 环境下可签发 WebAuthn 挑战令牌', r.status);
+r = await api('POST', '/api/passkey/register/finish', { cookie: adminCookie, json: { challengeToken: chalToken, clientDataJSON: 'e30', attestationObject: 'e30' } });
+ok(r.status === 400 && !!(r.data && r.data.error), '★ 挑战令牌同源签名：换密钥后校验失败(400，非 500)', r.status + ' ' + JSON.stringify(r.data));
+// TOKEN_SECRET 为空串时回退用 ADMIN_PASSWORD（老部署/空值都不受影响）
+const envSecretEmpty = Object.assign({}, env, { TOKEN_SECRET: '' });
+r = await api('GET', '/api/auth/check', { cookie: adminCookie, env: envSecretEmpty });
+ok(r.status === 200, 'TOKEN_SECRET 为空串时回退 ADMIN_PASSWORD（旧会话仍有效）', r.status);
+
+console.log('== 管理员密码哈希（ADMIN_PASSWORD_HASH） ==');
+// 跨进程调用生成脚本：它的输出必须能被 worker 校验通过（证明脚本与 worker 的格式/参数一致）
+const genOut = spawnSync(process.execPath, [path.join(ROOT, 'tools', 'hash-admin-password.mjs'), 'new-admin-pw-123'], { encoding: 'utf8' });
+const genHash = String(genOut.stdout || '').trim();
+ok(genOut.status === 0 && /^pbkdf2-sha256\$\d+\$[A-Za-z0-9_-]+\$[A-Za-z0-9_-]+$/.test(genHash), '生成脚本输出格式正确', genHash || String(genOut.stderr || ''));
+const envHash = Object.assign({}, env, { ADMIN_PASSWORD_HASH: genHash });
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'new-admin-pw-123' }, env: envHash });
+const hashCookie = cookieOf(r.resp);
+ok(r.status === 200 && !!hashCookie, '★ 脚本产出的哈希被 worker 接受，正确密码可登录', r.status + ' ' + JSON.stringify(r.data));
+r = await api('GET', '/api/auth/check', { cookie: hashCookie, env: envHash });
+ok(r.status === 200 && r.data.role === 'admin', '哈希校验登录后的会话有效', r.data);
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'wrong-pw' }, env: envHash });
+ok(r.status === 401, '哈希校验：错误密码拒绝(401)', r.status);
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw' }, env: envHash });
+ok(r.status === 401, '★ 设了哈希后不再接受明文 ADMIN_PASSWORD（哈希优先于明文）', r.status);
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw' }, env: Object.assign({}, env, { ADMIN_PASSWORD_HASH: '' }) });
+ok(r.status === 200, '哈希为空串时回退明文比较（老部署行为不变）', r.status);
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw' }, env: Object.assign({}, env, { ADMIN_PASSWORD_HASH: 'not-a-valid-hash' }) });
+ok(r.status === 401, '★ 哈希格式非法时 fail closed（绝不静默退回明文比较）', r.status);
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'new-admin-pw-123' }, env: Object.assign({}, env, { ADMIN_PASSWORD_HASH: genHash.replace('$100000$', '$10$') }) });
+ok(r.status === 401, '迭代次数过小(<1000)的哈希被拒绝', r.status);
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'new-admin-pw-123' }, env: Object.assign({}, env, { ADMIN_PASSWORD_HASH: 'pbkdf2-sha256$100000$%%%$' + genHash.split('$')[3] }) });
+ok(r.status === 401, '盐值非法时拒绝且不抛 500', r.status);
+
+// 无密钥材料时不得签发会话（否则签名密钥退化成 sha256('r2-drive-secret:') 这个可预测固定值）
+console.log('-- 无签名密钥材料（既无 ADMIN_PASSWORD 也无 TOKEN_SECRET） --');
+const envNoSecret = { MY_BUCKET: env.MY_BUCKET, DB: env.DB };
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw' }, env: envNoSecret });
+ok(r.status === 500, '★ 无密钥材料：admin 登录被拒绝(500)', r.status + ' ' + JSON.stringify(r.data));
+r = await api('POST', '/api/auth/login', { json: { username: 'bob', password: 'bobpw' }, env: envNoSecret });
+ok(r.status === 500, '★ 无密钥材料：普通用户也拒绝登录（不给攻击者签发令牌的机会）', r.status + ' ' + JSON.stringify(r.data));
+// 直接伪造：用「无密钥材料」下可预测的固定密钥手工签一个 admin 令牌，必须被拒
+const forgedPayload = b64u(Buffer.from(JSON.stringify({ u: 'admin', r: 'admin', e: Math.floor(Date.now() / 1000) + 3600 }), 'utf8'));
+const predictableKey = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('r2-drive-secret:'));
+const forgedSig = b64u(await crypto.subtle.sign('HMAC', await crypto.subtle.importKey('raw', predictableKey, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), new TextEncoder().encode(forgedPayload)));
+r = await api('GET', '/api/auth/check', { cookie: 'r2_session=' + forgedPayload + '.' + forgedSig, env: envNoSecret });
+ok(r.status === 401, '★ 用可预测固定密钥伪造的 admin 令牌被拒绝(401)', r.status);
+
+console.log('== 内嵌哈希生成器（前端）+ 安全状态回传 ==');
+r = await api('GET', '/api/auth/check', { cookie: adminCookie });
+ok(r.status === 200 && r.data.security && r.data.security.adminPasswordHashed === false, '★ admin 会话返回 security.adminPasswordHashed=false（前端据此显示生成器）', r.data.security);
+r = await api('GET', '/api/auth/check', { cookie: adminCookie, env: envHash });
+ok(r.status === 200 && r.data.security && r.data.security.adminPasswordHashed === true, '★ 设了 ADMIN_PASSWORD_HASH 后返回 true（前端据此隐藏生成器）', r.data.security);
+r = await api('GET', '/api/auth/check', { cookie: secretCookie, env: envSecret });
+ok(r.data.security && r.data.security.tokenSecretSet === true, 'security 回报 tokenSecretSet', r.data.security);
+r = await api('GET', '/api/auth/check', { cookie: bobCookie });
+ok(r.status === 200 && r.data.security === undefined, '★ 普通用户拿不到 security（不泄露服务器配置状态）', r.data);
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw' } });
+ok(r.status === 200 && r.data.security && r.data.security.adminPasswordHashed === false, 'admin 登录响应也带 security', r.data.security);
+r = await api('POST', '/api/auth/login', { json: { username: 'bob', password: 'bobpw' } });
+ok(r.status === 200 && r.data.security === undefined, '普通用户登录响应不带 security', r.data);
+
+// 一键生成：后端读出 env.ADMIN_PASSWORD 的当前值算哈希（前端不再含任何哈希算法）
+r = await api('POST', '/api/admin/hash-password', {});
+ok(r.status === 401, '未登录调用一键生成被拒(401)', r.status);
+r = await api('POST', '/api/admin/hash-password', { cookie: bobCookie });
+ok(r.status === 403, '★ 普通用户调用一键生成被拒(403)', r.status);
+r = await api('POST', '/api/admin/hash-password', { cookie: adminCookie });
+const oneClickHash = r.data && r.data.hash;
+ok(r.status === 200 && /^pbkdf2-sha256\$100000\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{43}$/.test(oneClickHash || ''), '★ 一键生成返回格式正确的哈希', oneClickHash || r.data);
+ok(String(r.resp.headers.get('cache-control') || '').includes('no-store'), '响应带 Cache-Control: no-store（不落缓存）', r.resp.headers.get('cache-control'));
+ok(r.data.applied === true, '★ 一键生成默认直接启用（写进 D1，不用手工填环境变量）', r.data.applied);
+const storedHash = env.DB._sqlite.prepare("SELECT value FROM settings WHERE key = 'admin_hash'").get();
+ok(!!storedHash && storedHash.value === oneClickHash, '★ 哈希已写进 D1 settings.admin_hash', storedHash && storedHash.value);
+const envOneClick = Object.assign({}, env, { ADMIN_PASSWORD_HASH: oneClickHash });
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw' }, env: envOneClick });
+ok(r.status === 200 && !!cookieOf(r.resp), '★ 一键生成的哈希可直接用于登录（对应 env.ADMIN_PASSWORD 当前值）', r.status + ' ' + JSON.stringify(r.data));
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'some-other-pw' }, env: envOneClick });
+ok(r.status === 401, '一键生成的哈希同样只认 ADMIN_PASSWORD 的值', r.status);
+// 差一字节的串必须被拒（保证没有"前缀匹配"之类的宽松比较）
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw' }, env: Object.assign({}, env, { ADMIN_PASSWORD_HASH: oneClickHash.slice(0, -1) + 'X' }) });
+ok(r.status === 401, '哈希尾部改动一位即失效', r.status);
+// 随机盐：两次一键生成的串不同（每次新取 16 字节随机盐），但两份都对应同一个密码、都能登录
+const oneClick2 = await api('POST', '/api/admin/hash-password', { cookie: adminCookie });
+ok(oneClick2.data.hash !== oneClickHash, '两次一键生成的串不同', oneClick2.data.hash);
+ok(oneClick2.data.hash.split('$')[2] !== oneClickHash.split('$')[2], '两次生成的盐不同（随机盐）', oneClick2.data.hash.split('$')[2] + ' vs ' + oneClickHash.split('$')[2]);
+ok(oneClick2.data.hash.split('$')[3] !== oneClickHash.split('$')[3], '两次生成的哈希部分也不同', oneClick2.data.hash.split('$')[3]);
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw' }, env: Object.assign({}, env, { ADMIN_PASSWORD_HASH: oneClick2.data.hash }) });
+ok(r.status === 200 && !!cookieOf(r.resp), '★ 第二次生成的串同样能登录（两份都有效，任选其一）', r.status + ' ' + JSON.stringify(r.data));
+// 已设置哈希时拒绝重复生成（也避免把"纯密钥材料"的哈希交出去）
+r = await api('POST', '/api/admin/hash-password', { cookie: adminCookie, env: envHash });
+ok(r.status === 400, '★ 已设置 ADMIN_PASSWORD_HASH 时拒绝再生成(400)', r.status + ' ' + JSON.stringify(r.data));
+// 回退：清掉 D1 里的哈希，恢复明文比对
+r = await api('POST', '/api/admin/hash-password', { cookie: adminCookie, json: { clear: true } });
+ok(r.status === 200 && r.data.success === true, '★ 可一键清除面板内设置的哈希', r.data);
+ok(!env.DB._sqlite.prepare("SELECT value FROM settings WHERE key = 'admin_hash'").get(), '清除后 D1 不再有 admin_hash');
+r = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'test-admin-pw' } });
+ok(r.status === 200 && !!cookieOf(r.resp), '清除后仍可用明文密码登录（回退生效）', r.status);
+// 没有明文可读时给出明确错误（用同一个 TOKEN_SECRET 保证会话有效）
+const envOnlySigning = { MY_BUCKET: env.MY_BUCKET, DB: env.DB, TOKEN_SECRET: 'unit-test-token-secret-0123456789' };
+r = await api('POST', '/api/admin/hash-password', { cookie: secretCookie, env: envOnlySigning });
+ok(r.status === 400 && /ADMIN_PASSWORD/.test((r.data && r.data.error) || ''), '未配置 ADMIN_PASSWORD 时拒绝并提示(400)', r.status + ' ' + JSON.stringify(r.data));
+
+console.log('== 文件请求：单链接上传总量上限（750MB） ==');
+const LIMIT = 750 * 1024 * 1024;
+// 直接改 mock 桶里的请求记录来预置用量（避免真传 750MB）
+function setReqUsage(id, used) {
+  env.DB._sqlite.prepare('UPDATE requests SET bytes_used = ? WHERE id = ?').run(used === undefined ? 0 : used, id);
+}
+const countQuotaFiles = () => [...env.MY_BUCKET.store.keys()].filter((k) => k.startsWith('quota/')).length;
+
+r = await api('POST', '/api/request', { cookie: adminCookie, json: { title: '额度测试', targetPrefix: 'quota/', expireHours: 0 } });
+const qId = r.data.id;
+ok(r.status === 200 && !!qId, '创建额度测试用请求', r.status);
+r = await api('GET', '/api/request/' + qId + '/info');
+ok(r.status === 200 && r.data.usedBytes === 0 && r.data.limitBytes === LIMIT, '★ info 回传 usedBytes=0 / limitBytes=750MB', r.data);
+
+// 正常提交：用量累加，响应里带最新用量
+r = await api('POST', '/api/request/' + qId + '/upload', { form: mkForm([['第一份.txt', 'x'.repeat(100)]]) });
+ok(r.status === 200 && r.data.usedBytes === 100 && r.data.limitBytes === LIMIT, '★ 提交后用量累加（响应回传 usedBytes=100）', r.data);
+r = await api('POST', '/api/request/' + qId + '/upload', { form: mkForm([['第二份.txt', 'y'.repeat(200)]]) });
+ok(r.status === 200 && r.data.usedBytes === 300, '多次提交累计用量（100+200=300）', r.data);
+r = await api('GET', '/api/request/' + qId + '/info');
+ok(r.data.usedBytes === 300, 'info 反映累计用量', r.data.usedBytes);
+r = await api('GET', '/api/requests', { cookie: adminCookie });
+const qRow = r.data.requests.find((x) => x.id === qId);
+ok(qRow && qRow.bytesUsed === 300 && qRow.limitBytes === LIMIT, '请求列表带用量与上限', qRow);
+
+// 边界①：恰好填满上限 → 允许
+setReqUsage(qId, LIMIT - 100);
+const beforeExact = countQuotaFiles();
+r = await api('POST', '/api/request/' + qId + '/upload', { form: mkForm([['刚好填满.txt', 'z'.repeat(100)]]) });
+ok(r.status === 200 && r.data.usedBytes === LIMIT, '★ 恰好达到上限的提交被接受（used == limit）', r.status + ' ' + JSON.stringify(r.data));
+ok(countQuotaFiles() === beforeExact + 1, '这一份确实落盘了', beforeExact + ' -> ' + countQuotaFiles());
+
+// 边界②：已满再传 1 字节 → 413，且一个文件都不落盘
+const beforeReject = countQuotaFiles();
+r = await api('POST', '/api/request/' + qId + '/upload', { form: mkForm([['超一字节.txt', 'a']]) });
+ok(r.status === 413 && r.data.code === 'REQUEST_QUOTA_EXCEEDED', '★ 超出上限被拒(413 REQUEST_QUOTA_EXCEEDED)', r.status + ' ' + JSON.stringify(r.data));
+ok(r.data.limitBytes === LIMIT && r.data.usedBytes === LIMIT, '拒绝响应里带上限与已用量（便于前端提示）', r.data);
+ok(countQuotaFiles() === beforeReject, '★ 超限时一个文件都不落盘（不是"收了一半才失败"）', beforeReject + ' -> ' + countQuotaFiles());
+
+// 多文件整体核算：同一次提交里前面几个能放下、最后一个超限 → 整批都不落盘
+setReqUsage(qId, LIMIT - 150);
+const beforeBatch = countQuotaFiles();
+const batchForm = new FormData();
+batchForm.append('file', new File(['x'.repeat(100)], '批A.txt'));
+batchForm.append('file', new File(['x'.repeat(100)], '批B.txt'));
+r = await api('POST', '/api/request/' + qId + '/upload', { form: batchForm });
+ok(r.status === 413 && countQuotaFiles() === beforeBatch, '★ 批量提交里超限则整批不落盘（含本可放下的那几个）', beforeBatch + ' -> ' + countQuotaFiles());
+
+// 兼容旧记录：没有 bytesUsed 字段时按 0 处理
+setReqUsage(qId, undefined);
+r = await api('POST', '/api/request/' + qId + '/upload', { form: mkForm([['旧记录.txt', 'x'.repeat(10)]]) });
+ok(r.status === 200 && r.data.usedBytes === 10, '旧记录缺 bytesUsed 时按 0 起算', r.data);
+
+// 上限只作用于请求链接，不影响登录用户自己的上传
+setReqUsage(qId, LIMIT);
+r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['不计入额度.txt', 'x'.repeat(50)]], 'quota/') });
+ok(r.status === 200, '★ 登录用户的普通上传不受请求额度限制', r.status);
+r = await api('POST', '/api/request/' + qId + '/upload', { form: mkForm([['仍然被拦.txt', 'x']]) });
+ok(r.status === 413, '同一链接仍然被拦', r.status);
+
+// 抓「引用了未定义的变量」这类运行期错误（node --check 只查语法，查不出这个）
+// 手法：把页面里的内联脚本交给 new Function 编译——只编译、不执行，所以不会真的跑浏览器代码。
+// 需要把浏览器全局名声明为形参，否则会把 document/fetch 等误判成未定义。
+// 起因：413 分支曾引用函数里并不存在的 usedBytes → 真触发时 ReferenceError → 500
+const pageSource = await (await worker.fetch(new Request(BASE + '/', { method: 'GET' }), env)).text();
+const scriptMatch = pageSource.match(/<script[^>]*>([\s\S]*?)<\/script>/);
+ok(!!scriptMatch, '页面里能取到内联脚本', !!scriptMatch);
+const scriptJs = scriptMatch ? scriptMatch[1] : '';
+const browserGlobals = ['window', 'document', 'console', 'fetch', 'FormData', 'File', 'Blob', 'URL', 'URLSearchParams',
+  'XMLHttpRequest', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'JSON', 'Date', 'Math', 'Object',
+  'Array', 'String', 'Number', 'Boolean', 'Error', 'Promise', 'RegExp', 'Map', 'Set', 'WeakMap', 'Uint8Array',
+  'ArrayBuffer', 'TextEncoder', 'TextDecoder', 'atob', 'btoa', 'encodeURIComponent', 'decodeURIComponent',
+  'parseInt', 'parseFloat', 'isNaN', 'navigator', 'localStorage', 'sessionStorage', 'location', 'history', 'alert',
+  'confirm', 'Image', 'crypto', 'requestAnimationFrame', 'performance', 'Event', 'CustomEvent', 'HTMLElement',
+  'MutationObserver', 'IntersectionObserver', 'DataView', 'Int8Array', 'Uint16Array', 'Int32Array', 'Uint32Array',
+  'Float32Array', 'Float64Array', 'Symbol', 'BigInt', 'Proxy', 'Reflect', 'Intl', 'AbortController', 'Headers',
+  'Request', 'Response', 'getComputedStyle', 'structuredClone', 'queueMicrotask'];
+let compileErr = null;
+let compiledOk = false;
+try {
+  // 注意形参必须是逗号分隔的标识符列表，不能加引号
+  new Function(browserGlobals.join(','), '"use strict";return function(){' + scriptJs + '};');
+  compiledOk = true;
+} catch (e) { compileErr = String(e && e.message || e); }
+ok(compiledOk, '★ 前端脚本编译期无未定义引用（内联脚本整体可编译）', compileErr);
+
+
+
+console.log('== 分享提取码 ==');
+// 造一个带提取码的分享
+const pcFileKey = 'pc-test.txt';
+await env.MY_BUCKET.put(pcFileKey, 'passcode protected content', { httpMetadata: { contentType: 'text/plain' } });
+// 直接用 API 建分享（带提取码）
+r = await api('POST', '/api/share', { cookie: adminCookie, json: { key: pcFileKey, expireHours: 24, passcode: '9457' } });
+ok(r.status === 200 && r.data.success === true && r.data.hasPasscode === true, '★ 带提取码创建分享成功', r.status + ' ' + JSON.stringify(r.data));
+const pcShareId = r.data.shareId;
+
+// 不带提取码访问 info → 401 needPasscode，且不泄露文件名
+r = await api('GET', '/api/share/' + pcShareId + '/info');
+ok(r.status === 401 && r.data.needPasscode === true, '★ 无提取码访问 info 被拦(401 needPasscode)', r.status + ' ' + JSON.stringify(r.data));
+ok(!r.data.fileName && !r.data.fileKey, '★ 被拦时不泄露文件名/路径', { fileName: r.data.fileName, fileKey: r.data.fileKey });
+
+// 不带提取码下载文件 → 被拦（这是关键：不能只挡 info）
+r = await api('GET', '/api/share/' + pcShareId + '/file');
+ok(r.status === 401, '★ 无提取码直接下载文件被拦(401)', r.status);
+
+// 错误提取码
+r = await api('GET', '/api/share/' + pcShareId + '/info', { headers: { 'X-Share-Passcode': '0000' } });
+ok(r.status === 403 && r.data.code === 'BAD_PASSCODE', '★ 提取码错误拒绝(403)', r.status + ' ' + JSON.stringify(r.data));
+
+// 正确提取码（header 方式）
+r = await api('GET', '/api/share/' + pcShareId + '/info', { headers: { 'X-Share-Passcode': '9457' } });
+ok(r.status === 200 && r.data.fileName === pcFileKey, '★ 正确提取码可读 info', r.status + ' ' + JSON.stringify(r.data));
+ok(r.data.hasPasscode === true, 'info 回传 hasPasscode', r.data.hasPasscode);
+
+// 正确提取码下载
+r = await api('GET', '/api/share/' + pcShareId + '/file', { headers: { 'X-Share-Passcode': '9457' } });
+ok(r.status === 200, '★ 正确提取码可下载', r.status);
+
+// unlock 换取通行证 cookie
+r = await api('POST', '/api/share/' + pcShareId + '/unlock', { json: { passcode: '9457' } });
+ok(r.status === 200 && r.data.success === true, '★ unlock 正确提取码成功', r.status);
+const passCookie = r.resp.headers.get('set-cookie');
+ok(!!passCookie && /r2_share_pass=/.test(passCookie), '★ unlock 下发通行证 cookie', passCookie ? passCookie.slice(0, 40) : null);
+ok(/HttpOnly/.test(passCookie || ''), '通行证 cookie 带 HttpOnly', !!passCookie);
+
+// unlock 错误提取码
+r = await api('POST', '/api/share/' + pcShareId + '/unlock', { json: { passcode: 'wrong' } });
+ok(r.status === 403 && r.data.code === 'BAD_PASSCODE', 'unlock 错误提取码拒绝', r.status);
+
+// unlock 空提取码
+r = await api('POST', '/api/share/' + pcShareId + '/unlock', { json: {} });
+ok(r.status === 400, 'unlock 空提取码拒绝(400)', r.status);
+
+// 拿通行证 cookie 访问 info / file（免重复输入）
+const ck = (passCookie || '').split(';')[0];
+r = await api('GET', '/api/share/' + pcShareId + '/info', { headers: { Cookie: ck } });
+ok(r.status === 200, '★ 持通行证 cookie 可免提取码访问 info', r.status);
+r = await api('GET', '/api/share/' + pcShareId + '/file', { headers: { Cookie: ck } });
+ok(r.status === 200, '★ 持通行证 cookie 可下载', r.status);
+
+// 通行证不能跨分享复用
+const other = await api('POST', '/api/share', { cookie: adminCookie, json: { key: pcFileKey, expireHours: 24, passcode: 'zzzz' } });
+ok(other.status === 200, '创建第二个带提取码分享', other.status);
+r = await api('GET', '/api/share/' + other.data.shareId + '/info', { headers: { Cookie: ck } });
+ok(r.status === 401, '★ 通行证不能跨分享复用', r.status);
+
+// 伪造通行证
+r = await api('GET', '/api/share/' + pcShareId + '/info', { headers: { Cookie: 'r2_share_pass=fake.sig' } });
+ok(r.status === 401, '★ 伪造通行证无效', r.status);
+
+// 提取码长度校验
+r = await api('POST', '/api/share', { cookie: adminCookie, json: { key: pcFileKey, expireHours: 24, passcode: '12' } });
+ok(r.status === 400, '提取码过短拒绝(400)', r.status);
+
+// 不带提取码的老分享完全不受影响（向后兼容）
+const openShare = await api('POST', '/api/share', { cookie: adminCookie, json: { key: pcFileKey, expireHours: 24 } });
+ok(openShare.status === 200 && openShare.data.hasPasscode === false, '★ 不填提取码 = 公开分享（老行为不变）', JSON.stringify(openShare.data));
+const openId = openShare.data.shareId;
+r = await api('GET', '/api/share/' + openId + '/info');
+ok(r.status === 200 && r.data.fileName === pcFileKey, '★ 公开分享无需提取码即可访问', r.status);
+r = await api('GET', '/api/share/' + openId + '/file');
+ok(r.status === 200, '★ 公开分享无需提取码即可下载', r.status);
+
+// 分享记录里不能出现明文提取码
+const shareObj = dbq('SELECT * FROM shares WHERE id = ?', pcShareId);
+ok(!JSON.stringify(shareObj).includes('9457'), '★ 分享记录不存明文提取码（只存哈希）', Object.keys(shareObj));
+ok(!!shareObj.passcode_hash && !!shareObj.passcode_salt, '存的是哈希 + 独立盐（与 users 表同构）', ['passcode_hash', 'passcode_salt']);
+
+
+
+// ---- 自动生成随机提取码（勾选复选框的模式）----
+const autoShare = await api('POST', '/api/share', { cookie: adminCookie, json: { key: pcFileKey, expireHours: 24, autoPasscode: true } });
+ok(autoShare.status === 200 && autoShare.data.hasPasscode === true, '★ autoPasscode 生成带码分享', autoShare.status + ' ' + JSON.stringify(autoShare.data));
+const autoCode = autoShare.data.passcode;
+ok(typeof autoCode === 'string' && /^\d{4}$/.test(autoCode), '★ 回传 4 位数字提取码', autoCode);
+const autoId = autoShare.data.shareId;
+
+// 该码可用
+r = await api('GET', '/api/share/' + autoId + '/info', { headers: { 'X-Share-Passcode': autoCode } });
+ok(r.status === 200 && r.data.fileName === pcFileKey, '★ 自动生成的码可用', r.status);
+// 不带动
+r = await api('GET', '/api/share/' + autoId + '/info');
+ok(r.status === 401 && r.data.needPasscode === true, '自动生成的码同样受保护', r.status);
+// 文件出口也受保护
+r = await api('GET', '/api/share/' + autoId + '/file');
+ok(r.status === 401, '★ autoPasscode 分享的文件字节同样受保护', r.status);
+
+// 两次生成应基本不同（随机性）
+const auto2 = await api('POST', '/api/share', { cookie: adminCookie, json: { key: pcFileKey, expireHours: 24, autoPasscode: true } });
+ok(auto2.status === 200 && /^\d{4}$/.test(auto2.data.passcode), '第二次自动生成也返回 4 位码', auto2.data.passcode);
+let diffCount = 0;
+const codes = [];
+for (let i = 0; i < 8; i++) {
+  const s = await api('POST', '/api/share', { cookie: adminCookie, json: { key: pcFileKey, expireHours: 24, autoPasscode: true } });
+  codes.push(s.data.passcode);
+}
+const uniq = new Set(codes);
+ok(uniq.size >= 6, '★ 多次生成的提取码不重复（随机性）', uniq.size + '/8 个不同');
+
+// autoPasscode 生成的码只存哈希，不存明文
+const autoObj = dbq('SELECT * FROM shares WHERE id = ?', autoId);
+ok(autoObj.passcode_hash && autoObj.passcode_salt, '自动生成的码也存哈希+盐', ['passcode_hash', 'passcode_salt']);
+ok(!JSON.stringify(autoObj).includes(autoCode), '★ 记录里不含自动生成码的明文', autoCode);
+ok(!('passcode' in autoObj), '★ 记录里根本没有 passcode 明文字段', Object.keys(autoObj));
+
+// 不勾选 = 公开（老行为）
+const noAuto = await api('POST', '/api/share', { cookie: adminCookie, json: { key: pcFileKey, expireHours: 24, autoPasscode: false } });
+ok(noAuto.status === 200 && noAuto.data.hasPasscode === false, '★ autoPasscode=false → 公开分享', JSON.stringify(noAuto.data));
+
+// 手输模式仍可用（向后兼容）
+const manual = await api('POST', '/api/share', { cookie: adminCookie, json: { key: pcFileKey, expireHours: 24, passcode: '5566' } });
+ok(manual.status === 200 && manual.data.hasPasscode === true, '手输提取码仍可用（兼容）', manual.status);
+r = await api('GET', '/api/share/' + manual.data.shareId + '/info', { headers: { 'X-Share-Passcode': '5566' } });
+ok(r.status === 200, '手输模式校验正常', r.status);
+
+
+console.log('== HTML 预览 ==');
+// HTML 文件：后端只需正常提供字节；源码/运行两种模式由前端渲染（其静态断言在 extract.mjs）
+const htmlFd = new FormData();
+htmlFd.append('file', new File(['<!DOCTYPE html><html><body><h1>hi</h1></body></html>'], 'page.html', { type: 'text/html' }));
+const htmlUp = await api('POST', '/api/upload', { cookie: adminCookie, form: htmlFd });
+ok(htmlUp.status === 200 && htmlUp.data.success, '上传 .html 文件', htmlUp.status);
+const htmlKey = htmlUp.data.uploaded[0].key;
+r = await api('GET', '/api/file/' + htmlKey, { cookie: adminCookie });
+ok(r.status === 200, '★ HTML 文件字节可正常取回', r.status);
+r = await api('GET', '/api/info?key=' + encodeURIComponent(htmlKey), { cookie: adminCookie });
+ok(r.status === 200, 'HTML 文件元信息可读', r.status);
+r = await api('DELETE', '/api/file/' + encodeURIComponent(htmlKey), { cookie: adminCookie });
+ok(r.status === 200, '清理测试 HTML', r.status);
+
+
+console.log('== 登录 / 提取码 失败限速 ==');
+// 用独立用户名，避免干扰前面的 admin/bob 会话
+const RL_USER = 'rateuser';
+await api('POST', '/api/admin/users', { cookie: adminCookie, json: { username: RL_USER, password: 'correct-horse' } });
+const RL_IP = '203.0.113.77';
+const rlEnv = (extra) => Object.assign({}, env, extra || {});
+const rlLogin = (pwd, ip, envOverride) => api('POST', '/api/auth/login', {
+  json: { username: RL_USER, password: pwd },
+  headers: { 'CF-Connecting-IP': ip || RL_IP },
+  env: envOverride
+});
+
+// 初始：错误一次 → 提示剩余次数
+r = await rlLogin('wrong-1');
+ok(r.status === 401 && r.data.failsLeft === 9, '★ 输错 1 次提示「还可输错 9 次」', r.status + ' ' + JSON.stringify(r.data));
+ok(/9 次/.test(r.data.error || ''), '错误信息里带上剩余次数', r.data.error);
+
+// 连续错到第 9 次：仍返回 401，failsLeft=1
+for (let i = 2; i <= 9; i++) {
+  r = await rlLogin('wrong-' + i);
+}
+ok(r.status === 401 && r.data.failsLeft === 1, '★ 第 9 次仍可尝试（failsLeft=1）', r.status + ' ' + JSON.stringify(r.data));
+
+// 第 10 次 → 锁定
+r = await rlLogin('wrong-10');
+ok(r.status === 429 && r.data.code === 'TOO_MANY_ATTEMPTS', '★ 第 10 次触发锁定(429)', r.status + ' ' + JSON.stringify(r.data));
+ok(!!r.data.lockedUntil && r.data.lockedUntil > Date.now(), '锁定返回 lockedUntil（未来时间）', new Date(r.data.lockedUntil).toISOString());
+ok(/限制/.test(r.data.error || ''), '锁定提示文案正确', r.data.error);
+
+// 锁定期内：即使密码正确也拒绝
+r = await rlLogin('correct-horse');
+ok(r.status === 429, '★ 锁定期内即使密码正确也拒绝(429)', r.status + ' ' + JSON.stringify(r.data));
+
+// 锁定期内换个 IP 也被拦（因为用户名维度已锁）
+r = await rlLogin('correct-horse', '198.51.100.9');
+ok(r.status === 429, '★ 同用户名换 IP 仍被锁（用户名维度生效）', r.status);
+
+// 但另一个用户名 + 另一个 IP 不受影响
+await api('POST', '/api/admin/users', { cookie: adminCookie, json: { username: 'rateuser2', password: 'other-pass' } });
+r = await api('POST', '/api/auth/login', { json: { username: 'rateuser2', password: 'other-pass' }, headers: { 'CF-Connecting-IP': '198.51.100.9' } });
+ok(r.status === 200 && r.data.success === true, '★ 其它账号不受影响', r.status);
+
+// 计数持久化在 D1
+const attemptKeys = dba('SELECT key FROM attempts').map((r) => r.key);
+ok(attemptKeys.some((k) => k.includes('rateuser')), '★ 失败计数落盘到 _attempts/', attemptKeys.length + ' 个键');
+// 计数内容
+const oneObj = dbq("SELECT fails, locked_until FROM attempts WHERE key LIKE 'u:%' ORDER BY fails DESC LIMIT 1");
+ok(oneObj && oneObj.fails >= 10 && oneObj.locked_until > Date.now(), '计数记录了 fails 与 lockedUntil', JSON.stringify(oneObj));
+
+// 内部文件不会出现在文件列表/搜索里
+r = await api('GET', '/api/files?prefix=', { cookie: adminCookie });
+ok(!(r.data.files || []).some((f) => f.key.startsWith('_attempts/')), '★ _attempts/ 不出现在文件列表', (r.data.files || []).length);
+r = await api('GET', '/api/search?q=attempts', { cookie: adminCookie });
+ok(!(r.data.results || []).some((f) => (f.key || '').startsWith('_attempts/')), '_attempts/ 不出现在搜索', (r.data.results || []).length);
+
+// 锁到期后自动解锁（直接把 lockedUntil 改到过去）
+// 锁到期（直接把 D1 里的 locked_until 改到过去）
+env.DB._sqlite.prepare('UPDATE attempts SET locked_until = ? WHERE locked_until > 0').run(Date.now() - 1000);
+r = await rlLogin('correct-horse');
+ok(r.status === 200 && r.data.success === true, '★ 锁到期后可正常登录', r.status);
+
+// 成功登录清零计数
+const cleared = dba("SELECT key FROM attempts WHERE key LIKE 'u:rateuser%'");
+ok(cleared.length === 0, '★ 登录成功后清零该用户计数', cleared);
+
+// ---- 提取码限速 ----
+const rlShare = await api('POST', '/api/share', { cookie: adminCookie, json: { key: pcFileKey, expireHours: 24, passcode: '4321' } });
+const rlShareId = rlShare.data.shareId;
+const rlUnlock = (code, ip) => api('POST', '/api/share/' + rlShareId + '/unlock', {
+  json: { passcode: code }, headers: { 'CF-Connecting-IP': ip || '203.0.113.88' }
+});
+r = await rlUnlock('0000');
+ok(r.status === 403 && r.data.failsLeft === 9, '★ 提取码错 1 次提示剩余 9 次', r.status + ' ' + JSON.stringify(r.data));
+ok(/9 次/.test(r.data.error || ''), '提取码错误信息带剩余次数', r.data.error);
+for (let i = 2; i <= 10; i++) { r = await rlUnlock('000' + (i % 10)); }
+ok(r.status === 429 && r.data.code === 'TOO_MANY_ATTEMPTS', '★ 提取码错 10 次锁定(429)', r.status + ' ' + JSON.stringify(r.data));
+r = await rlUnlock('4321');
+ok(r.status === 429, '★ 锁定后正确提取码也被拒', r.status);
+// 另一个分享不受影响
+const otherShare = await api('POST', '/api/share', { cookie: adminCookie, json: { key: pcFileKey, expireHours: 24, passcode: '8888' } });
+r = await api('POST', '/api/share/' + otherShare.data.shareId + '/unlock', { json: { passcode: '8888' }, headers: { 'CF-Connecting-IP': '203.0.113.99' } });
+ok(r.status === 200, '★ 其它分享/其它 IP 不受影响', r.status);
+
+// ============ 设置面板：存储源（S3 兼容后端） ============
+// 用内存假 S3 代替真实服务：验证签名请求的形态、双源读写、以及 Secret 加密落盘。
+console.log('== 设置面板：存储源（S3） ==');
+
+function makeFakeS3() {
+  const store = new Map(); // 'bucket/key' -> { bytes, type }
+  const calls = [];
+  const fake = async function (url, opts) {
+    const u = new URL(String(url));
+    const method = (opts && opts.method) || 'GET';
+    calls.push(method + ' ' + u.pathname + (u.search || ''));
+    if (u.host === 's3.invalid.test') throw new Error('getaddrinfo ENOTFOUND s3.invalid.test');
+    const path = decodeURIComponent(u.pathname).replace(/^\//, '');
+    const parts = path.split('/');
+    const bucket = parts.shift();
+    const key = parts.join('/');
+    const full = bucket + '/' + key;
+
+    if (method === 'GET' && u.searchParams.get('list-type') === '2') {
+      const prefix = u.searchParams.get('prefix') || '';
+      const keys = [...store.keys()]
+        .filter(k => k.startsWith(bucket + '/') && k.slice(bucket.length + 1).startsWith(prefix))
+        .map(k => k.slice(bucket.length + 1));
+      const xml = '<?xml version="1.0" encoding="UTF-8"?><ListBucketResult>' +
+        keys.map(k => '<Contents><Key>' + k + '</Key><Size>' + store.get(bucket + '/' + k).bytes.length +
+          '</Size><ETag>&quot;etag-' + k + '&quot;</ETag><LastModified>2026-11-14T00:00:00.000Z</LastModified></Contents>').join('') +
+        '<IsTruncated>false</IsTruncated></ListBucketResult>';
+      return new Response(xml, { status: 200, headers: { 'content-type': 'application/xml' } });
+    }
+    if (method === 'PUT') {
+      const bytes = opts && opts.body
+        ? new Uint8Array(await new Response(opts.body).arrayBuffer())
+        : new Uint8Array(0);
+      const type = (opts && opts.headers && opts.headers.get && opts.headers.get('content-type')) || 'application/octet-stream';
+      store.set(full, { bytes: bytes, type: type });
+      return new Response(null, { status: 200, headers: { etag: '"etag-' + key + '"' } });
+    }
+    if (method === 'HEAD') {
+      const o = store.get(full);
+      if (!o) return new Response(null, { status: 404 });
+      return new Response(null, {
+        status: 200,
+        headers: { 'content-length': String(o.bytes.length), 'content-type': o.type, etag: '"etag-' + key + '"' }
+      });
+    }
+    if (method === 'GET') {
+      const o = store.get(full);
+      if (!o) return new Response('', { status: 404 });
+      return new Response(o.bytes, {
+        status: 200,
+        headers: { 'content-length': String(o.bytes.length), 'content-type': o.type, etag: '"etag-' + key + '"' }
+      });
+    }
+    if (method === 'DELETE') {
+      store.delete(full);
+      return new Response(null, { status: 204 });
+    }
+    return new Response('', { status: 400 });
+  };
+  fake.store = store;
+  fake.calls = calls;
+  return fake;
+}
+
+r = await api('GET', '/api/admin/settings', { cookie: adminCookie });
+ok(r.status === 200 && r.data.storage.source === 'r2' && r.data.storage.s3.configured === false,
+  '初始状态：R2，S3 未配置', r.data.storage);
+r = await api('GET', '/api/admin/settings');
+ok(r.status === 401, '未登录读设置 → 401', r.status);
+r = await api('GET', '/api/admin/settings', { cookie: bobCookie });
+ok(r.status === 403, '普通用户读设置 → 403', r.status);
+
+const fakeS3 = makeFakeS3();
+const realSettingsFetch = globalThis.fetch;
+globalThis.fetch = fakeS3;
+try {
+  const baseCfg = {
+    source: 's3',
+    endpoint: 'https://s3.example.test',
+    region: 'auto',
+    bucket: 'drive',
+    accessKeyId: 'AKIDEXAMPLE1234',
+    secretAccessKey: 'supersecret-value'
+  };
+
+  r = await api('POST', '/api/admin/settings/storage/test', { cookie: adminCookie, json: baseCfg });
+  ok(r.status === 200 && r.data.ok === true, '测试连接成功', r.data);
+
+  r = await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: baseCfg });
+  ok(r.status === 200 && r.data.source === 's3', '保存 S3 配置并切到 S3', r.data);
+
+  const rawSettings = dbq("SELECT value FROM settings WHERE key = 'storage'").value;
+  ok(!rawSettings.includes('supersecret-value'), 'Secret 不以明文落盘');
+  ok(rawSettings.includes('s3.example.test'), '非敏感字段明文保存');
+
+  r = await api('GET', '/api/admin/settings', { cookie: adminCookie });
+  const st = r.data.storage;
+  ok(st.s3.configured === true, 'GET 回显 S3 已配置', st.s3);
+  ok(st.s3.accessKeyId === 'AKID****1234', 'Access Key 打码回显', st.s3.accessKeyId);
+  ok(!JSON.stringify(r.data).includes('supersecret-value'), 'GET 不回传 Secret');
+
+  // 上传应写进 S3，且元数据记 src
+  r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['s3file.txt', 'hello s3']], 'cloud') });
+  ok(r.status === 200 && r.data.uploaded[0].src === 's3', '上传走 S3', r.data);
+  ok(fakeS3.store.has('drive/cloud/s3file.txt'), '对象落在 S3 桶里');
+  ok(!env.MY_BUCKET.store.has('cloud/s3file.txt'), 'R2 里没有这个对象');
+  const metaNow = dbq('SELECT src FROM files WHERE key = ?', 'cloud/s3file.txt');
+  ok(metaNow && metaNow.src === 's3', '元数据记录 src=s3');
+
+  // 列表是两边合并的
+  r = await api('GET', '/api/files?prefix=cloud', { cookie: adminCookie });
+  ok(r.status === 200 && (r.data.files || []).some(f => f.key === 'cloud/s3file.txt'), '列表合并显示 S3 文件', r.data);
+  r = await api('GET', '/api/files?prefix=', { cookie: adminCookie });
+  ok(!(r.data.folders || []).some(f => f.key.startsWith('_settings/')), '内部 _settings 不出现在列表');
+
+  // 下载走 S3
+  r = await api('GET', '/api/file/cloud/s3file.txt', { cookie: adminCookie });
+  ok(r.status === 200, '下载 S3 文件 200', r.status);
+  ok((await r.resp.text()) === 'hello s3', '下载内容来自 S3');
+
+  // 切回 R2：新上传回 R2，但老文件仍按 src 走 S3
+  r = await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { source: 'r2' } });
+  ok(r.status === 200 && r.data.source === 'r2', '切回 R2', r.data);
+  r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['r2file.txt', 'hello r2']], 'cloud') });
+  ok(r.status === 200 && r.data.uploaded[0].src === 'r2', '切回后新上传走 R2', r.data);
+  ok(env.MY_BUCKET.store.has('cloud/r2file.txt'), 'R2 文件确实在 R2');
+  r = await api('GET', '/api/file/cloud/s3file.txt', { cookie: adminCookie });
+  ok(r.status === 200 && (await r.resp.text()) === 'hello s3', '切回 R2 后 S3 旧文件仍可读');
+
+  // 删除同样按 src 路由
+  r = await api('DELETE', '/api/file/cloud/s3file.txt', { cookie: adminCookie });
+  ok(r.status === 200 && !fakeS3.store.has('drive/cloud/s3file.txt'), '删除 S3 文件时清理 S3 对象');
+  ok(!dbq('SELECT key FROM files WHERE key = ?', 'cloud/s3file.txt'), '删除后元数据也清掉');
+
+  // 连接失败要给出可读原因
+  r = await api('POST', '/api/admin/settings/storage/test', {
+    cookie: adminCookie,
+    json: Object.assign({}, baseCfg, { endpoint: 'https://s3.invalid.test' })
+  });
+  ok(r.status === 200 && r.data.ok === false && /ENOTFOUND/.test(r.data.error || ''), '连接失败返回原因', r.data);
+
+  // 非法配置被拒
+  r = await api('POST', '/api/admin/settings/storage', {
+    cookie: adminCookie,
+    json: Object.assign({}, baseCfg, { endpoint: 'http://plain.test' })
+  });
+  ok(r.status === 400, '非 https 的 Endpoint 被拒', r.status);
+
+  // 清理：切回 R2、删掉测试文件
+  await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { source: 'r2' } });
+  await api('DELETE', '/api/file/cloud/r2file.txt', { cookie: adminCookie });
+} finally {
+  globalThis.fetch = realSettingsFetch;
+}
+
+// ============ D1 元数据层 ============
+console.log('== D1: 元数据迁移与绑定 ==');
+ok(!env.MY_BUCKET.store.has('_files_meta.json'), '元数据不再写回 R2 的 _files_meta.json');
+ok(!env.MY_BUCKET.store.has('_storage_meta.json'), '用量计数不再写回 R2 的 _storage_meta.json');
+ok(!!dbq("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'files'"), '首次请求自动建表');
+
+// 缺 DB 绑定时要给出可读错误，而不是崩溃
+r = await api('POST', '/api/auth/login', {
+  json: { username: 'admin', password: 'test-admin-pw' },
+  env: { MY_BUCKET: env.MY_BUCKET, ADMIN_PASSWORD: 'test-admin-pw' }
+});
+ok(r.status === 500 && /D1/.test((r.data && r.data.error) || ''), '未绑定 D1 时返回可读错误', r.status + ' ' + JSON.stringify(r.data));
+
+// 旧版 R2 JSON 自动导入：用主环境的真实密码哈希造一份旧数据，换一套全新 DB
+console.log('== D1: 旧版 R2 JSON 自动导入 ==');
+const bobRow = dbq("SELECT password_hash, password_salt FROM users WHERE username = 'bob'");
+ok(!!bobRow, '主库里能读到 bob 的密码哈希');
+const legacyBucket = new MockBucket();
+await legacyBucket.put('_users/users.json', JSON.stringify([
+  { username: 'bob', passwordHash: bobRow.password_hash, passwordSalt: bobRow.password_salt, role: 'user', created: '2026-01-01T00:00:00.000Z' }
+]));
+await legacyBucket.put('_files_meta.json', JSON.stringify({
+  files: { 'legacy.txt': { owner: 'bob', published: true, uploaded: '2026-01-01T00:00:00.000Z', src: 'r2' } }
+}));
+await legacyBucket.put('_storage_meta.json', JSON.stringify({ totalBytes: 4096 }));
+const legacyDb = createTestDb();
+const legacyEnv = { MY_BUCKET: legacyBucket, DB: legacyDb, ADMIN_PASSWORD: 'legacy-signing-key' };
+
+r = await api('POST', '/api/auth/login', { json: { username: 'bob', password: 'bobpw' }, env: legacyEnv });
+ok(r.status === 200 && r.data.success, '★ 旧 users.json 自动导入后可直接登录', r.status + ' ' + JSON.stringify(r.data));
+const legacyFile = legacyDb._sqlite.prepare('SELECT owner, published FROM files WHERE key = ?').get('legacy.txt');
+ok(legacyFile && legacyFile.owner === 'bob' && legacyFile.published === 1, '★ 旧 _files_meta.json 自动导入', legacyFile);
+const legacyStorage = legacyDb._sqlite.prepare('SELECT total_bytes FROM storage WHERE id = 1').get();
+ok(legacyStorage && legacyStorage.total_bytes === 4096, '旧 _storage_meta.json 自动导入', legacyStorage);
+const imported = legacyDb._sqlite.prepare("SELECT value FROM settings WHERE key = 'legacy_imported'").get();
+ok(imported && imported.value, '写入了 legacy_imported 标记（不会重复导入）', imported);
+
+// 二次请求不会重复导入（标记生效）
+r = await api('POST', '/api/auth/login', { json: { username: 'bob', password: 'bobpw' }, env: legacyEnv });
+const usersCount = legacyDb._sqlite.prepare('SELECT COUNT(*) AS n FROM users').get();
+ok(r.status === 200 && usersCount.n === 1, '重复请求不会重复导入', usersCount);
+
+process.exit(failed ? 1 : 0);

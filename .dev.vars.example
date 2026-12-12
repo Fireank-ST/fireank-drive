@@ -1,0 +1,7 @@
+# 本地 `wrangler dev` 用的变量模板。复制成 .dev.vars 再填真值（.dev.vars 已忽略，不会入库）。
+# 这些只在本地生效；线上要用 `npx wrangler secret put <名字>` 写进加密存储。
+ADMIN_PASSWORD="dev-only-password"
+# TOKEN_SECRET="another-long-random-secret"
+# ADMIN_PASSWORD_HASH="pbkdf2-sha256$100000$<salt>$<hash>"
+# TURNSTILE_SITE_KEY=""
+# TURNSTILE_SECRET=""

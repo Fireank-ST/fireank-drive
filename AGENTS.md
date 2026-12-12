@@ -1,0 +1,269 @@
+# AGENTS.md — Fireank Drive 维护指南
+
+> 给接手这个仓库的人（或 AI）看的操作手册。先读这一页，再动代码。
+> 建立于 2026-11-14（基线提交 `506a806`，当时 `BUILD = '2026-07-21.35'`）。
+>
+> **关于行号**：文中的行号是 `BUILD 2026-12-12.1` 的快照。代码一改就会漂移——查找时请优先按**函数名/代码片段**搜（`Select-String` 或 grep），行号只作参考。
+
+## 1. 这个项目是什么
+
+单文件自建网盘：Cloudflare Workers + R2（**文件字节可选写入 S3 兼容存储**）。**零依赖、零构建、粘贴即部署**。
+
+`worker.js` 一个文件里同时装着：
+
+| 区段 | 行号（约） | 内容 |
+|---|---|---|
+| 路由分发 | 1–214 | `export default { fetch }`，手写 if 链，**顺序敏感** |
+| D1 元数据层 | 490–~1200 | 建表、旧数据导入、users/passkeys/files/shares/requests/attempts/settings/storage/mpu 的读写 |
+| 后端工具/业务 | 1201–3608 | 加密、会话、限速、R2/S3 读写、passkey、分享、文件请求、移动/删除 |
+| 前端生成 | 3609–6926 | `buildHtml` → `buildCss` / `buildBodyHtml` / `buildClientJs`，用 `block(String.raw\`…\`)` 整块拼装 |
+
+前端不是独立文件，而是后端拼出来的。**改前端 = 改 worker.js 里那些 String.raw 块**（少量带插值的行仍是 `js += '...'` 拼接），这也是本项目最大的维护成本来源。
+
+## 2. 硬约束（别破坏）
+
+1. **运行时零依赖、零构建。** `node_modules` 里只有部署工具 `wrangler`（devDependency，`npm install` 才会装）；`worker.js` 被粘贴/部署时不需要任何依赖。CDN 库（pdf.js / marked / mammoth / jszip）在浏览器里按需懒加载。
+2. **保持单文件可粘贴。** 不要拆成多个模块——部署方式是 Dashboard 粘贴 `worker.js` 全文。
+3. **前端代码（生成物）里不能出现反引号和 `${`**——它们会被外层的 `String.raw` 模板吞掉。真要写，就改用普通 `js += '...'` 拼接。
+4. **前端资源全部内联**：图标是内联 SVG（`MI_ICONS`、`FILE_ICON_PATHS`），CSS 内联在 `<style>`。
+
+## 3. 每次改动的标准流程
+
+```powershell
+cd path/to/fireank-drive
+
+# 1) 改前先拿到基线（约 20–40 秒，PBKDF2 占大头）
+node test/run.mjs          # 期望末行 "=== 全部通过 ==="
+
+# 2) 改 worker.js
+
+# 3) 改完必须做三件事
+#    3a. 更新版本号（见第 4 节）
+#    3b. node test/run.mjs 全绿
+#    3c. 浏览器手测（见第 7 节）
+
+# 4) 部署（见第 5 节）
+
+# 5) 提交
+git add -A
+git commit -m "fix: ..."
+```
+
+## 4. BUILD 版本号 —— 每次改动都要改
+
+`worker.js:237`：
+
+```js
+const BUILD = '2026-12-12.1';   // 格式 YYYY-MM-DD.N，N 是当天的递增序号
+```
+
+它出现在两处消费者：页面顶部 `<!-- build: ... -->`（`worker.js:3642`）和浏览器控制台 `R2 Drive build: ...`（`worker.js:4406`）。
+
+**它是确认「线上跑的是哪一版」的唯一手段**，所以规则是：
+
+- 任何行为改动都改它，哪怕只改一行文案；
+- 只改注释/格式可以不改；
+- 部署后必须用 `view-source:` 或控制台确认版本号与仓库一致——不一致就是没部署成功。
+
+坑：`servePage` 用模块级 `cachedPageHtml`（`worker.js:3615`）缓存整页 HTML。同一 isolate 内即使 `BUILD` 变了也可能返回旧页，验证时必须强制刷新 / 等 isolate 轮换，别急着怀疑部署。
+
+## 5. 部署
+
+**两种方式都支持，选一种为准**：
+
+- **Wrangler（推荐）**：`npm install` 一次（只装 `wrangler` 这一个 devDependency，运行时仍然零依赖）→ `npm run deploy`。配置在 `wrangler.jsonc`（`main` 直接指向 `worker.js`，声明 R2 与 D1 绑定）。密钥走 `npx wrangler secret put ADMIN_PASSWORD`。
+- **Dashboard 粘贴**：仍然是同一个 `worker.js` 全文粘贴，但必须手工加 `MY_BUCKET` 与 `DB` 两个绑定。
+
+两者会互相覆盖代码（Dashboard 改的会被下次 deploy 冲掉，反之亦然），不要混用。
+
+首次用 Wrangler 需要：`npx wrangler login` → `npx wrangler d1 create fireank-drive` → 把 `wrangler.jsonc` 里的 `bucket_name` / `database_id` 换成自己的。
+密钥一律走 `npx wrangler secret put <名字>`，**不要**写进 `wrangler.jsonc` 或提交历史。
+`npm run deploy:dry` 可以在不真部署的情况下验证打包（会生成 `dist/`，已忽略）。
+
+**这台机器的 PowerShell 禁用了脚本执行**（`about_Execution_Policies`），所以 `npx` / `npm` 会去找 `npx.ps1` / `npm.ps1` 然后被拦。改用 `.cmd` 版本：
+
+```powershell
+npm.cmd run deploy
+.\node_modules\.bin\wrangler.cmd secret put ADMIN_PASSWORD --name filestorage
+```
+
+## 6. 编辑约定（最容易踩的坑）
+
+### 6.1 三层转义
+
+一段前端代码要穿过：JS 字符串 → 生成的 HTML → 属性值。三层各有一把锁，混用就是 XSS。
+
+| 场景 | 用什么 | 说明 |
+|---|---|---|
+| 元素文本内容 | `escapeHtml(s)` | 内部是 `div.textContent → innerHTML`，转义 `& < >`，**不转义 `"` `'`** |
+| 双引号属性值 | `escapeAttr(s)` | 转义 `& " < >`，**不转义 `'`** |
+| URL 路径/查询参数 | `encodeURIComponent(s)` | 不要用上面两个 |
+| 拼进 `<script>` 的数据 | `JSON.stringify` | 目前没有这种用法，新增时务必用它 |
+
+**绝不要**把 `escapeHtml` 用进属性里（`title="' + escapeHtml(x) + '"`），也绝不要把用户数据拼进 `onclick=` / `onerror=` 之类的内联事件属性（事件全部走 `data-*` + 事件委托，见 `setupDelegatedActions`，`worker.js:4396`）。
+
+`escapeJs`（`worker.js:5154`）是**未使用且不安全的**历史遗留，不要启用它。
+
+**文件名落盘**：上传 / 新建目录的名字统一走 `sanitizeFileName`（`worker.js:1420`）。它只清 `" < >` 与控制字符，**保留 `/` 和前导点**——`/` 是现有约定（API 上传可以用名字里的 `/` 直接建子目录，测试夹具也靠它），前导点让 `.env` 不被改名。别拿 `sanitizeSegment`（`1430`）替它：那个会吞掉 `/`。
+
+### 6.2 编辑器换行
+
+`worker.js` 是 **UTF-8 无 BOM + CRLF**（它是粘贴部署的文件，保持原样），`core.autocrlf=false` 让字节原样入库。文档与测试文件目前是 LF。
+
+**别让编辑器把 `worker.js` 的换行改成 LF**——会产生一个 5000+ 行的假 diff。真要统一，单独开一个提交专门做，别混在功能提交里。
+
+### 6.3 加一个功能要动哪几处
+
+（下面用符号定位，具体行号会漂移。）
+
+- **加一列**：CSS 里三处 grid 定义（表头 `.file-head`、行 `.file-row`、`@media` 里的移动端四列）→ `renderFileList`（表头）→ `renderFileRow`（每行）。
+- **加一个文件操作**：`MI_ICONS` → 行内 `renderActions` → 右键 `showContextMenu` → 事件委托分发（`setupDelegatedActions` 与右键菜单分发）→ 桌面 CSS 与 `@media` 移动端 CSS。
+- **加一个接口**：服务端路由 if 链（`1–214`，注意 `199` 行的「仅管理员」拦截点之前/之后决定谁能调）→ 前端 `apiFetch` 或直接 `fetch` → 统一 401/403 语义。
+- **加一个下拉**：直接写原生 `<select>`，`enhanceSelects()` 会把它包成 `.nsel` 组件（原生那个被藏起来当值来源）。读值仍用 `select.value`，用户选择后组件会派发 `change` 事件；动态插入的 DOM 记得再调一次 `enhanceSelects(root)`。
+- **加会显示用户文本的 UI**：按 6.1 选转义函数。
+
+### 6.4 前端生成的写法（2026-12 重构后）
+
+前端代码不再是一行行 `js += '...'`，而是整块模板：
+
+```js
+  c += block(String.raw`
+.topstack{position:sticky;top:48px;z-index:90;}
+.search-box{display:flex;align-items:center;}
+  `);
+```
+
+规则：
+
+- **块内从第 0 列写**（不缩进）。`block()` 只剥掉外层那两个换行，不做缩进裁剪——因为块内代码本身可能整段有基准缩进（HTML 片段），按最小缩进裁会把那层吃掉。
+- 只有「连续 ≥4 行纯字面量」才折成块；带变量插值的行、1–3 行的短片段仍写 `js += '...'`，免得为了 1 行内容包 3 行壳。
+- 块内**不能出现反引号和 `${`**。出现了就得退回普通拼接（现在的生成物里没有，`extract.mjs` 也不允许）。
+- 块内不需要转义单双引号，`\` 也保持字面量（`String.raw` 的作用），所以正则、`\n` 这类写法照抄即可。
+
+**纯重构成这种写法时，用字节对比验收**（这次就是这么做的）：
+
+```powershell
+git show HEAD:worker.js > $env:TEMP\old-worker.mjs
+# 把新文件也拷成 .mjs，然后分别 import 并请求首页，比较两段 HTML 是否全等
+```
+
+`test/client.js` 是生成的，也能直接对比：重构前后 `node test/run.mjs` 得到的 `client.js` 应当逐字节一致。**只要生成的 HTML/JS 有任何一个字节不同，就说明只是"看起来一样"，不是纯重构。**
+
+### 6.5 动效约定（2026-12）
+
+`buildCss()` 末尾有一段「动效系统」，集中放 duration / easing token 和 `@keyframes`：
+
+- token：`--dur-1:120ms`（按下）、`--dur-2:200ms`（淡入淡出）、`--dur-3:340ms`（弹窗升起）；`--ease-out`、`--ease-spring`
+- 只动 `transform` 与 `opacity`，不动 `width/top/left` 之类的布局属性
+- 常用类：`.pane-in`（分栏切换）、`.card` 的 `--i`、`.file-row` 的 `--i`（错峰入场）、`.leaving`（toast 退场）、`.closing`（弹窗退场）
+- 错峰序号由 JS 写进 `style="--i:N"`，**上限 12**：行数再多就都算第 12 行，否则大目录要等好几秒才显示完
+- 最后一段 `@media (prefers-reduced-motion:reduce)` 把动画/过渡压到 0.001ms——**新加动效不用单独处理，但别用 JS 定时器做动画**，那样这层兜不住
+- 原则来自 HIG `motion.md`：动效只表达「状态变了 / 层级变了」，频繁交互（悬停、滚动）不做大动作
+- **别给「默认隐藏、靠 class 才显示」的元素加 `animation`**：`fill-mode: both`/`forwards` 的终态会盖掉 `opacity:0`，元素会永远显示（手机上的 ⋯ 菜单就是这么坏的）。动画只加在 `.open` 这类展开态上
+- 带入场动画（`fill: both`）的列表行会各自建立层叠上下文，行内弹出的浮动菜单需要给该行抬 `z-index`（见 `.file-row.menu-open`）
+
+## 7. 本地调试
+
+```powershell
+node test/serve.mjs        # http://127.0.0.1:8788  账号 admin / 密码 pw
+```
+
+- 内存版 R2（进程内 Map），**重启即清空**（数据不留存）。
+- **不支持 multipart**：>95MB 的分片上传在本地会打空，必须去线上验证。
+- **没有热重载**：改完 `worker.js` 必须重启进程。
+- 请求/响应全量缓冲，别用它压大文件。
+- Turnstile 用环境变量 `TS_SITE_KEY` / `TS_SECRET` 注入。
+
+## 8. 测试
+
+```powershell
+node test/run.mjs     # = npm test
+```
+
+四个步骤：拷贝 `worker.js` → `test/worker.mjs`、`node --check`、`test/test.mjs`（306 条 e2e）、`test/extract.mjs`（289 条前端静态断言，另有 1 条语义相反的 WARN）。
+
+元数据相关的断言跑的是**真 SQLite**：`test/d1.mjs` 把 D1 接口（prepare/bind/first/all/run/batch/exec）套在 `node:sqlite` 上，所以建表语句、`ON CONFLICT`、事务行为都是真的在验。
+
+**两个必须知道的坑**（详见 `docs/audit-2026-11-14.md`）：
+
+1. `test/extract.mjs` 曾经**不会返回非零退出码**，MISS/FAIL 不影响 `run.mjs` 的结果（「假绿」）。2026-11-14 已修：脚本会统计 MISS/FAIL 并以退出码 1 结束。**如果你看到「全部通过」但上面有 `MISS`/`FAIL` 行，说明计数逻辑被改坏了，先修它。**
+2. `test.mjs:810` 那段用 `new Function` 的「未定义引用检查」其实只检查语法，抓不到 `ReferenceError`。
+
+`test/worker.mjs`、`test/client.js` 是跑测试时生成的中间产物，已被 `.gitignore` 排除，**不要提交**。
+
+## 9. Git 约定
+
+- 分支 `main`，本地身份 `Fireank <fireank@localhost>`（如需改：`git config user.email ...`）。
+- 提交信息中文、一句话说清「为什么」，前缀沿用：`fix:` / `feat:` / `refactor:` / `docs:` / `test:` / `chore:`。
+- 一次提交一个主题。改 `BUILD` 的提交里不要混入无关重构。
+- **不要提交**：`备份代码.txt`（.31 旧快照，带已知 bug，见 audit）、`test/worker.mjs`、`test/client.js`、任何含密钥的文件。
+
+## 10. 已知雷区
+
+完整清单见 `docs/audit-2026-11-14.md`。改代码前至少记住这四条：
+
+1. **`serveR2Object`（1839）不能用 `object.range` 判断 206**，必须以「客户端真的发了 Range」为准，否则移动端 Chrome 下载会判非法响应。已有回归测试（`test.mjs:241`）盯着。
+2. **内部 key**（`_users/` `_shares/` `_requests/` `_attempts/` `_settings/` `_files_meta.json` `_storage_meta.json`）任何新端点都要用 `isInternalKey` 挡掉。
+3. **元数据在 D1，读写都走 `db(env)`**：写单条用 `upsertFileMeta` / `deleteFileMeta` / `renameFileMeta`，**别再调用 `saveFileMeta`（整表重写）**。涉及计数的逻辑仍然要小心：`handleRequestUpload` 里的额度累加只信任 `await` 之前读到的值（有血泪注释）。
+4. **失败限速的计数键**同时按主体和 IP 记（`_attempts/`），新增「可被穷举」的入口要照抄 `checkLocked` / `recordFail` 这套。
+5. **`/api/storage` 有两个数据源**：配齐 `CF_ACCOUNT_ID` + `CF_API_TOKEN` + `R2_BUCKET_NAME` 时走 GraphQL Analytics（`r2StorageAdaptiveGroups`，按小时聚合、有延迟、结果在 isolate 内缓存 5 分钟），否则回退 `_storage_meta.json` 的本地累计计数（只增不减）。改这个接口时两个分支都要照顾到，返回里始终带 `source`。
+6. **读文件必须按 `meta.files[key].src` 选后端**，不能用设置里的 `source`——`source` 只决定**新上传**写哪里，存量文件各在各的桶里。见第 11 节。
+
+## 11. 存储源（R2 / 兼容 S3）
+
+**两层结构**（改之前务必理解）：
+
+```
+控制面（永远在 D1）：users / passkeys / files / shares / requests / attempts / settings / storage / mpu
+数据面（二选一）：   文件字节，R2 或任意 S3 兼容存储
+```
+
+- 每个文件在 D1 的 `files` 表里记 `src: 'r2' | 's3'`；**读取按 src 路由，与当前设置无关**。
+- 存储源设置存在 D1 的 `settings` 表（key = `storage`）：`{ source, s3: { endpoint, region, bucket, accessKeyId, secret{iv,data}, pathStyle, updatedAt } }`。
+- `secret` 是 AES-GCM 密文，密钥 = `sha256('r2-drive/settings-enc/v1:' + (TOKEN_SECRET||ADMIN_PASSWORD))`。**换 TOKEN_SECRET 会解不开**，需要去面板重填 Secret（`resolveS3Config` 会给出明确报错）。
+
+关键函数（按调用顺序）：
+
+| 函数 | 作用 |
+|---|---|
+| `loadStorageSettings` / `saveStorageSettings` | 读写 D1 `settings` 表的 `storage` 行 |
+| `sealSecret` / `openSecret` | AES-GCM 加解密 |
+| `resolveS3Config` | 设置 → 可直接发请求的配置（含解密后的 key） |
+| `s3Send` | 手写 SigV4（AWS4-HMAC-SHA256），payload 固定 `UNSIGNED-PAYLOAD`（要求 HTTPS） |
+| `s3Backend(cfg)` | 把 S3 包装成 R2 绑定那套接口：`head/get/put/delete/list` + 分片 4 方法 |
+| `dataBucketFor(env, src)` | 按 src 取后端 |
+| `bucketForKey(env, key)` | 查 D1 决定该 key 走哪个后端 |
+| `uploadTarget(env)` | 新上传写哪里（看设置） |
+| `listData(env, opts)` | **合并两边的列表**，光标是 `base64url(JSON{r2,r2done,s3,s3done})` |
+
+新增文件时必须写 `src`；新增加「按 key 读写对象」的接口时，用 `bucketForKey` 而不是直接 `env.MY_BUCKET`。
+
+S3 侧的硬限制（都已处理，改的时候别改回去）：
+
+- **Workers 没有 MD5**，而 S3 `DeleteObjects` 要求 `Content-MD5` → 批量删除退化成逐条 DELETE（每批 20 并发）。
+- 没有 `DOMParser` → `ListObjectsV2` / 分片响应都用 `xmlTag` / `xmlBlocks` 这两个正则小工具解析。
+- 分片上传的 uploadId 两边不通用 → 用 `_settings/mpu/<uploadId>.json` 旁路记录 `{src,key}`，complete/abort 时读它。
+- `pathStyle` 默认开（R2/MinIO/B2 必需）；AWS 可关，关掉时把桶名塞进 host。
+
+测试：`test.mjs` 末尾有一个 `makeFakeS3()` 内存假 S3（按 path-style 解析 URL），覆盖了配置保存、密钥加密落盘、上传/下载/删除路由、列表合并、切回 R2 后旧文件仍可读。改存储源相关代码时先跑它。
+
+## 12. 元数据层（D1）
+
+**所有元数据都在 D1**，文件字节不在。`db(env)` 是唯一入口：检查绑定 → 建表（`D1_SCHEMA`，`CREATE TABLE IF NOT EXISTS`，按 DB 实例用 WeakSet 记住）→ 一次性导入旧数据 → 返回 DB。
+
+旧版升级不用手动迁移：检测到 `settings.legacy_imported` 不存在时，读 R2 里的 `_users/users.json`、`_files_meta.json`、`_storage_meta.json`、`_shares/*`、`_requests/*`、`_attempts/*`、`_settings/storage.json`、`_settings/mpu/*`，用 `INSERT OR IGNORE` 批量导入（每 40 条一个 batch），最后写标记。失败时清标记、下次重试，不阻塞服务。
+
+改元数据时的规矩：
+
+- **写单条不要整表重写**：用 `upsertFileMeta` / `deleteFileMeta` / `renameFileMeta` / `setFilePublished`——**不要整表重写**（旧的 `saveFileMeta` 已删除）。
+- **多语句要原子就用 `database.batch([...])`**：`saveUsers`、`savePasskeys`、`deleteFileMeta(keys)` 都靠它做事务。
+- **列表查询用索引列**：`files.owner`、`passkeys.username`、`shares.created_by`、`requests.created_by` 都建了索引。
+- **`return await handleX()`**：路由 if 链里必须 await，否则 handler 抛错不会走外层 `catch`，会变成未处理拒绝。`extract.mjs` 里有一条断言盯着。
+
+本地/测试用的是 `test/d1.mjs`（node:sqlite 之上的 D1 适配层），跑的是真 SQL。
+
+## 13. 相关文档
+
+- `README.md` —— 面向用户的功能与部署说明（含 API 路由表），改接口时同步更新。
+- `docs/audit-2026-11-14.md` —— 接手时的全量代码审计：安全、功能缺陷、死代码、测试缺口，含行号与修复建议。
+- `tools/hash-admin-password.mjs` —— 管理员密码哈希生成器；**它的 PBKDF2 参数与 `worker.js:309` 必须手工保持一致**，`test.mjs:665` 有一条跨进程测试兜底。

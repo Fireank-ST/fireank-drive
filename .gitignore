@@ -1,0 +1,28 @@
+# 测试运行时生成的中间产物（每次跑 test/run.mjs 都会重新生成）
+test/client.js
+test/worker.mjs
+
+# 备份 / 快照文件
+备份代码.txt
+备份*.txt
+*.bak
+*.old
+
+# 编辑器与系统
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+
+# 依赖（仅部署工具链需要，运行时仍然零依赖）
+node_modules/
+
+# Wrangler 本地状态与产物
+.wrangler/
+dist/
+.dev.vars
+
+# 日志与临时文件
+*.log
+npm-debug.log*

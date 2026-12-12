@@ -1,0 +1,296 @@
+import worker from './worker.mjs';
+import { writeFileSync, readFileSync } from 'fs';
+
+// 静态断言必须能真正让测试失败：此前所有 MISS/FAIL 都不影响退出码，
+// 而 run.mjs 只看子进程退出码 → 「=== 全部通过 ===」可能是假绿。
+// 这里拦截 console.log，按行首分类计数，脚本末尾统一 setExitCode。
+// 注意 'WARN' 不计入失败（个别断言是「不该出现某物」，缺失时报 WARN 属正常）。
+let missCount = 0;
+let failCount = 0;
+const rawLog = console.log.bind(console);
+console.log = function (...args) {
+  const head = String(args[0] === undefined ? '' : args[0]);
+  if (head.startsWith('MISS')) missCount++;
+  else if (head.startsWith('FAIL')) failCount++;
+  rawLog(...args);
+};
+
+const wsrc = readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+
+const env = { MY_BUCKET: { get: async () => null, list: async () => ({ objects: [], delimitedPrefixes: [] }) }, ADMIN_PASSWORD: 'x' };
+const resp = await worker.fetch(new Request('https://drive.test/'), env);
+const html = await resp.text();
+console.log(((resp.headers.get('cache-control') || '').includes('no-cache') ? 'OK   ' : 'FAIL ') + 'HTML served with Cache-Control: no-cache (was max-age=3600)');
+console.log((html.includes('<!-- build: ') && html.includes('R2 Drive build: ') ? 'OK   ' : 'MISS ') + 'build marker present in HTML + console.log');
+
+const scriptStart = html.indexOf('<script>');
+const scriptEnd = html.lastIndexOf('</script>');
+if (scriptStart === -1 || scriptEnd === -1) { console.error('no script block found'); process.exit(1); }
+const clientJs = html.slice(scriptStart + 8, scriptEnd);
+writeFileSync('client.js', clientJs);
+console.log('client JS extracted: ' + clientJs.length + ' chars');
+console.log((html.includes('-webkit-touch-callout:none') && html.includes('user-select:none') ? 'OK   ' : 'MISS ') + 'css: no-select on interactive controls');
+
+// sanity: new UI elements present in HTML
+for (const marker of ['renameModal', 'renameInput', 'renameConfirmBtn']) {
+  console.log((html.includes('id="' + marker + '"') ? 'OK   ' : 'MISS ') + 'html #' + marker);
+}
+// sanity: new functions present in client JS
+for (const fn of ['function showRenameModal', 'function confirmRename', 'function callMove', 'function canModify', 'function canDelete', 'function findItem', '"/api/move"', 'm-only']) {
+  console.log((clientJs.includes(fn) || html.includes(fn) ? 'OK   ' : 'MISS ') + fn);
+}
+
+// P0 XSS checks: no user-data inline handlers should remain in generated client JS
+const escapeJsUses = (clientJs.match(/escapeJs\(/g) || []).length;
+console.log((escapeJsUses === 1 ? 'OK   ' : 'FAIL ') + 'escapeJs only in its own definition (count=' + escapeJsUses + ')');
+// 属性上下文禁止用 escapeHtml：它走 textContent→innerHTML，不转义双引号，会闭合 title="..."
+// 源码里写作 title="\' + escapeHtml(  （反斜杠是外层 JS 字符串的转义）
+const attrSink = /title="\\'\s*\+\s*(escapeHtml|escapeJs)\(/g;
+const attrSinkHits = (wsrc.match(attrSink) || []).length;
+console.log((attrSinkHits === 0 ? 'OK   ' : 'FAIL ') + 'no escapeHtml/escapeJs inside title="..." attribute (count=' + attrSinkHits + ')');
+console.log((!clientJs.includes('oncontextmenu=') ? 'OK   ' : 'FAIL ') + 'no inline oncontextmenu anywhere');
+for (const bad of ['onclick="deleteFile', 'onclick="showRenameModal', 'onclick="showDetailView', 'onclick="handleDeleteUser', 'onclick="togglePublish', 'onclick="createShareLink']) {
+  console.log((!clientJs.includes(bad) ? 'OK   ' : 'FAIL ') + 'no ' + bad);
+}
+for (const marker of ['setupDelegatedActions', 'data-action="delete"', 'data-ctx="rename"', 'bc-link', 'js-open', 'data-pubkey', 'data-user', 'function menuIcon', 'mi-icon']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
+}
+// 音频预览
+for (const marker of ['var isAudio', '<audio controls preload="metadata"', 'previewUrl']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
+}
+
+// 移动端 ⋯ 菜单聚合 / 右键菜单定位与下载接管
+for (const marker of ['window.innerHeight) y = Math.max', 'setTimeout(hideContextMenu, 50)', 'function triggerDownload', 'dlFrame', 'a[download]', 'lastTouchTs', 'data-action="open"', 'menuIcon("preview")']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
+}
+// 已退役的手机长按菜单：相关遗留（定时器 / 震动 / 幽灵点击防护）必须彻底清除
+for (const gone of ['lpTimer', 'navigator.vibrate', 'ctxOpenedAt', '幽灵点击防护', '长按菜单']) {
+  console.log((!clientJs.includes(gone) ? 'OK   ' : 'FAIL ') + 'removed: ' + gone);
+}
+console.log((!clientJs.includes('window.location.href = a.href') ? 'OK   ' : 'FAIL ') + 'no location.href download (white-screen path removed)');
+
+// 大文件分片上传
+for (const marker of ['function uploadLargeFiles', 'function uploadFileMultipart', 'uploadFileMultipart(file', '/api/upload/multipart', 'THRESHOLD = 95', 'showRequestView', 'uploadRequestFiles', 'reqUploaderName', 'requestBtn', '/api/requests']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
+}
+for (const bad of ['\u{1f4c2} \u6253\u5f00', '\u{1f5d1} \u5220\u9664', '✎ 重命名', '⇄ 移动', '⬇ 下载']) {
+  console.log((!clientJs.includes(bad) ? 'OK   ' : 'FAIL ') + 'no legacy glyph item: ' + bad);
+}
+
+// 搜索 + 吸顶
+for (const marker of ['function runSearch', 'function onSearchInput', 'function clearSearch', 'function exitSearchMode', 'function renderSearchResults', 'renderFileList(items, headHtml)', 'id="searchInput"', 'id="searchClearBtn"', 'class="topstack"', 'row-parent']) {
+  console.log((clientJs.includes(marker) || html.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
+}
+console.log((html.includes('.topstack{position:sticky;top:48px') && html.includes('.header{background:#181818') ? 'OK   ' : 'FAIL ') + '吸顶：header 固定 + topstack 紧贴其下');
+console.log((html.includes('class="storage-bar"') && html.includes('.storage-bar{padding') ? 'OK   ' : 'FAIL ') + '存储条并入吸顶区(.storage-bar)');
+console.log((html.includes('.search-box:focus-within') ? 'OK   ' : 'FAIL ') + '搜索框聚焦高亮样式存在');
+// 公开页（分享 / 文件请求）：隐藏仅登录后才有意义的控件 + 右上角按登录态给「登录」或「登出」
+for (const marker of ['function setPublicPageChrome', 'id="headerLoginBtn"', 'headerLoginBtn").addEventListener']) {
+  console.log((clientJs.includes(marker) || html.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
+}
+// 分享页与文件请求页都走公开页逻辑；请求页额外隐藏存储条
+console.log((clientJs.includes('setPublicPageChrome(true)') ? 'OK   ' : 'MISS ') + '分享页按登录态切换头部(setPublicPageChrome(true,false))');
+console.log((clientJs.includes('setPublicPageChrome(true)') ? 'OK   ' : 'MISS ') + '文件请求页隐藏存储条(setPublicPageChrome(true,true))');
+console.log((clientJs.includes('setPublicPageChrome(false)') ? 'OK   ' : 'MISS ') + '离开公开页恢复常规头部');
+// 关键：访客（未登录）在公开页必须看到「登录」而不是「登出」
+console.log((clientJs.includes('var loggedIn = !!currentUser') ? 'OK   ' : 'MISS ') + '公开页按 currentUser 判定登录态');
+console.log((clientJs.includes('(on && !loggedIn) ? "inline-flex" : "none"') ? 'OK   ' : 'MISS ') + '访客才显示「登录」按钮');
+console.log((clientJs.includes('(on && !loggedIn) ? "none" : (loggedIn ? "" : "none")') ? 'OK   ' : 'MISS ') + '访客隐藏「登出」按钮');
+console.log((!clientJs.includes('setRequestPageChrome') ? 'OK   ' : 'FAIL ') + 'client has no 旧的 setRequestPageChrome');
+// 移动端适配：弹窗不能溢出窄屏 + ⋯ 菜单支持向上展开
+console.log((html.includes('@media (max-width:600px){.modal-overlay{padding:16px') && html.includes('.modal{min-width:0;width:100%') ? 'OK   ' : 'MISS ') + '★ 移动端弹窗自适应宽度（不贴边）');
+console.log((html.includes('.action-menu.drop-up{top:auto;bottom:100%') ? 'OK   ' : 'MISS ') + '★ ⋯ 菜单支持向上展开（CSS）');
+for (const m of ['spaceBelow = window.innerHeight - rect.bottom', 'menu.classList.add("drop-up")', 'menu.classList.add("open")', 'menu.classList.remove("drop-up")']) {
+  console.log((clientJs.includes(m) ? 'OK   ' : 'MISS ') + 'client has ' + m);
+}
+// 收起时也要清掉 drop-up，否则下次展开会残留上次的方向
+// 收起时必须延迟摘 drop-up：同一帧摘掉会让锚点跳回 top:100%，闪出反向动画
+console.log((/closeActionMenu[\s\S]{0,400}setTimeout[\s\S]{0,120}classList.remove\(.drop-up/.test(clientJs) ? 'OK   ' : 'MISS ') + '★ 收起时延迟移除 drop-up（防反向闪烁）');
+console.log((clientJs.includes('function closeActionMenu') && clientJs.includes('function closeAllActionMenus') ? 'OK   ' : 'MISS ') + '★ 菜单关闭统一走 closeActionMenu/closeAllActionMenus');
+for (const m of ['function upgradeSelect', 'function openNsel', 'function closeNsel', 'function syncNsel', 'function pickNsel', '.nsel-list', 'aria-expanded']) {
+  console.log((clientJs.includes(m) || html.includes(m) ? 'OK   ' : 'MISS ') + 'client has ' + m);
+}
+console.log((!clientJs.includes('toggleExpiryDropdown') && !html.includes('.expiry-dropdown') ? 'OK   ' : 'FAIL ') + '★ 原生 select 与旧有效期下拉都已移除');
+// 动画方向语义：向下展开起始 -8px（从上往下），向上展开起始 +8px（从下往上）
+console.log((html.includes('.action-menu{') && /\.action-menu\{[^}]*translateY\(-8px\)/.test(html) ? 'OK   ' : 'MISS ') + '★ 向下展开：起始 -8px（从上到下）');
+console.log((/\.action-menu\.drop-up\{[^}]*translateY\(8px\)/.test(html) ? 'OK   ' : 'MISS ') + '★ 向上展开：起始 +8px（从下到上）');
+console.log((/\.nsel-list\{[^}]*transform:translateY\(-6px\)/.test(html) && /\.nsel-list\.drop-up\{[^}]*translateY\(6px\)/.test(html) ? 'OK   ' : 'MISS ') + '★ 自定义下拉用同一套动画方向');
+// transform-origin 必须贴住靠近按钮的那条边，动画才是"从选择框长出来"
+// （默认 50% 50% 是从元素中心位移，视觉上像整块浮起而非展开）
+console.log((/\.file-actions \.action-menu\{[^}]*transform-origin:top center/.test(html) ? 'OK   ' : 'MISS ') + '★ 向下展开：origin=top（从上边缘长出）');
+console.log((/\.file-actions \.action-menu\.drop-up\{[^}]*transform-origin:bottom center/.test(html) ? 'OK   ' : 'MISS ') + '★ 向上展开：origin=bottom（从下边缘长出）');
+console.log((/\.nsel-list\{[^}]*transform-origin:top center/.test(html) && /\.nsel-list\.drop-up\{[^}]*transform-origin:bottom center/.test(html) ? 'OK   ' : 'MISS ') + '★ 自定义下拉同样设置 transform-origin');
+// 顺序：.drop-up 必须在 .open 之前，否则盖掉归位值
+const di = html.indexOf('.action-menu.drop-up{'), oi = html.indexOf('.action-menu.open{transform');
+console.log((di > 0 && oi > di ? 'OK   ' : 'FAIL ') + '★ CSS 顺序：.drop-up 在 .open 之前（避免特异性覆盖）');
+// 先 add(open) 再 offsetHeight 再决定 drop-up：收起态量高度不可靠，会导致"偶尔才翻转"
+const mfn = clientJs.slice(clientJs.indexOf('function toggleActionMenu'), clientJs.indexOf('function closeActionMenu'));
+const addOpenAt = mfn.indexOf('classList.add("open")'), measureAt = mfn.indexOf('offsetHeight'), dropUpAt = mfn.indexOf('classList.add("drop-up")');
+console.log((addOpenAt > 0 && measureAt > addOpenAt && dropUpAt > measureAt ? 'OK   ' : 'FAIL ') + '★ ⋯ 菜单：先展开 → 再量高度 → 才决定翻转（避免偶发不翻转）');
+const efn = clientJs.slice(clientJs.indexOf('function openNsel'), clientJs.indexOf('function closeNsel'));
+const eAdd = efn.indexOf('classList.add("open")'), eMea = efn.indexOf('offsetHeight'), eUp = efn.indexOf('classList.add("drop-up")');
+console.log((eAdd > 0 && eMea > eAdd && eUp > eMea ? 'OK   ' : 'FAIL ') + '★ 自定义下拉：同样的顺序');
+for (const m of ['select"', 'upgradeSelect(sel)', 'sel.dispatchEvent(new Event("change"', 'e.key === "Escape"', 'e.key === "ArrowDown"', 'e.target.closest(".nsel")']) {
+  console.log((clientJs.includes(m) ? 'OK   ' : 'MISS ') + '自定义下拉支持 ' + m);
+}
+// HTML 预览：源码模式（转义展示、不执行） + 运行模式（沙箱 iframe 内执行）
+console.log((clientJs.includes('function renderHtmlPreview') ? 'OK   ' : 'MISS ') + '★ HTML 预览渲染函数');
+for (const m of ['id="pvModeSource"', 'id="pvModeRun"', 'name="htmlPreviewMode"', 'id="htmlPreview"', 'renderHtmlPreview(hp, previewUrl, fileName, mode)']) {
+  console.log((clientJs.includes(m) ? 'OK   ' : 'MISS ') + 'client has ' + m);
+}
+// 源码模式必须用 textContent（不能用 innerHTML，否则等于执行了页面）
+const hfn = clientJs.slice(clientJs.indexOf('function renderHtmlPreview'), clientJs.indexOf('function renderDocxPreview'));
+console.log((hfn.includes('pre.textContent = src') ? 'OK   ' : 'FAIL ') + '★ 源码模式用 textContent（绝不解析标签）');
+// 运行模式必须带 sandbox="allow-scripts" 且不含 allow-same-origin（否则等于把站点交给用户脚本）
+console.log((hfn.includes('sandbox", "allow-scripts"') ? 'OK   ' : 'FAIL ') + '★ 运行模式用 sandbox 隔离');
+console.log((!hfn.includes('allow-same-origin') && !hfn.includes('allow-scripts allow-same-origin') ? 'OK   ' : 'FAIL ') + '★ sandbox 不含 allow-same-origin（关键：否则可读取站点 cookie）');
+console.log((hfn.includes('frame.srcdoc = src') ? 'OK   ' : 'MISS ') + 'client has iframe srcdoc 注入');
+console.log((hfn.includes('srcRadio.checked = true') || clientJs.includes('srcRadio.checked = true') ? 'OK   ' : 'MISS ') + '★ 默认源码模式（不执行脚本）');
+// 旧的直接内联写法不该存在
+console.log((!clientJs.includes('dd.style.opacity = "0"') ? 'OK   ' : 'FAIL ') + 'client has no 有效期下拉的内联 opacity 写法');
+// 登录成功过渡：对勾 + 「X 登录成功」+ 倒计时，2 秒后进首页
+console.log((clientJs.includes('function showLoginSuccess') ? 'OK   ' : 'MISS ') + '★ 登录成功过渡函数');
+for (const m of ['showLoginSuccess("密码")', 'showLoginSuccess("通行密钥")']) {
+  console.log((clientJs.includes(m) ? 'OK   ' : 'MISS ') + 'client has ' + m);
+}
+for (const m of ['id="loginSuccess"', 'id="loginSuccessText"', 'id="loginCountdown"']) {
+  console.log((html.includes(m) ? 'OK   ' : 'MISS ') + 'html has ' + m);
+}
+// 关键：登录成功不能再直接 showApp()，否则没有过渡
+console.log((!/loginPassword"\)\.value = "";\s*\\n';\s*js \+= '        showApp\(\)/.test(clientJs) ? 'OK   ' : 'FAIL ') + '★ 密码登录不再直接跳首页');
+// 倒计时要真的跳转，且必须有"结构异常也进首页"的兜底（否则会把人卡在登录页）
+const sfn = clientJs.slice(clientJs.indexOf('function showLoginSuccess'), clientJs.indexOf('function showApp'));
+console.log((sfn.includes('showApp()') ? 'OK   ' : 'FAIL ') + '★ 倒计时结束调用 showApp');
+console.log((sfn.includes('if (!box) { showApp(); return; }') ? 'OK   ' : 'FAIL ') + '★ 兜底：结构异常时直接进首页');
+console.log((/\.login-success\{[^}]*position:absolute/.test(html) ? 'OK   ' : 'MISS ') + '★ 成功层覆盖登录卡片（绝对定位）');
+console.log((html.includes('@keyframes lsPop') ? 'OK   ' : 'MISS ') + '★ 对勾图标有弹出动画');
+// 登出必须清掉成功层 + 取消倒计时，否则会一直显示「登录成功」/ 被踢回首页
+const lfn = clientJs.slice(clientJs.indexOf('function showLogin()'), clientJs.indexOf('function showLoginSuccess'));
+console.log((lfn.includes('classList.remove("show")') ? 'OK   ' : 'FAIL ') + '★ showLogin 清掉成功层的 show 类');
+console.log((lfn.includes('clearTimeout(loginSuccessTimer)') ? 'OK   ' : 'FAIL ') + '★ showLogin 取消登录倒计时');
+console.log((clientJs.includes('var loginSuccessTimer = null') ? 'OK   ' : 'MISS ') + 'client has var loginSuccessTimer');
+console.log((clientJs.includes('loginSuccessTimer = setTimeout(tick, 1000)') ? 'OK   ' : 'MISS ') + '★ 倒计时句柄被记录下来（可取消）');
+// 右键菜单必须能被"点别处"关闭：之前只在菜单自身点击时关闭，点文件区不会消失
+console.log((clientJs.includes('function setupContextMenuDismiss') ? 'OK   ' : 'MISS ') + '★ 右键菜单有全局关闭监听');
+for (const m of ['setupContextMenuDismiss()', 'e.target.closest("#contextMenu")', 'e.key === "Escape"']) {
+  console.log((clientJs.includes(m) ? 'OK   ' : 'MISS ') + 'client has ' + m);
+}
+// 关菜单的 click 监听要用捕获阶段，否则会被 mainContent 上的委托处理器抢先
+const dm = clientJs.slice(clientJs.indexOf('function setupContextMenuDismiss'), clientJs.indexOf('function setupContextMenuDismiss') + 700);
+console.log((/addEventListener\("click"[\s\S]{0,260}\}, true\)/.test(dm) ? 'OK   ' : 'FAIL ') + '★ 点击关闭用捕获阶段（先于文件区委托处理器）');
+
+// 分享提取码：生成端复选框 + 访客端提取码表单（这些确实在客户端）
+for (const m of ['id="sharePasscodeChk"', 'autoPasscode', '需提取码', 'data.passcode',
+  'function renderPasscodeForm', 'id="sharePasscodeInput"',
+  'id="shareUnlockBtn"', '/unlock', 'needPasscode', 'data.hasPasscode', 'loadShareInfo']) {
+  console.log((clientJs.includes(m) || html.includes(m) ? 'OK   ' : 'MISS ') + 'client has ' + m);
+}
+// 生成端不该再有让用户手输提取码的输入框（已改为复选框 + 服务端随机生成）
+console.log((!clientJs.includes('id="sharePasscode"') ? 'OK   ' : 'FAIL ') + 'client has no 手输提取码输入框');
+// 随机提取码必须用 crypto（不能用 Math.random，否则可预测）
+console.log((wsrc.includes('function generateNumericPasscode') && wsrc.includes('crypto.getRandomValues(new Uint32Array(1))') ? 'OK   ' : 'MISS ') + '★ 随机提取码用 crypto 生成（非 Math.random）');
+console.log((!wsrc.includes('generateNumericPasscode') || !wsrc.includes('Math.random() % 10000') ? 'OK   ' : 'FAIL ') + '★ 随机提取码未用 Math.random');
+// 服务端侧：提取码必须在服务端校验，且通行证带 HttpOnly（这些不在客户端 JS 里）
+for (const m of ['function handleShareUnlock', 'function requireSharePass', 'function signSharePass',
+  'function verifySharePass', 'function hasSharePass', 'function readCookie',
+  "request.headers.get('X-Share-Passcode')", 'SHARE_PASS_TTL_MS', 'r2_share_pass=', 'HttpOnly',
+  'passcodeHash', 'passcodeSalt']) {
+  console.log((wsrc.includes(m) ? 'OK   ' : 'MISS ') + 'worker has ' + m);
+}
+// 关键安全属性：/file 也必须过提取码（不能只保护 /info）
+const fileBlock = wsrc.slice(wsrc.indexOf('async function handleShareDownload'));
+const fileFnEnd = fileBlock.indexOf('\n}');
+console.log((fileBlock.slice(0, fileFnEnd > 0 ? fileFnEnd : 2000).includes('requireSharePass') ? 'OK   ' : 'MISS ') + '★ /file 同样受提取码保护（非仅 /info）');
+// 分享记录只存哈希，绝不存明文提取码字段
+console.log((!wsrc.includes('passcode: rawPasscode') && wsrc.includes('passcodeHash: pcHashed') ? 'OK   ' : 'FAIL ') + '★ 分享记录只存哈希（无明文 passcode 字段）');
+
+// 内嵌管理员密码哈希生成器（一键：后端算、前端只展示）
+for (const marker of ['id="hashGenSection"', 'function renderHashGenerator', 'function onGenerateAdminHash', 'function revertAdminHash', 'adminHashSource', '/api/admin/hash-password', 'hashGenBtn").addEventListener', 'hashRevertBtn").addEventListener', 'hashGenCopyBtn").addEventListener']) {
+  console.log((clientJs.includes(marker) || html.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
+}
+// 前端不得再含哈希算法（只保留 worker 里那一份，避免两处实现漂移）
+for (const bad of ['hashGenB64Url', 'function generateAdminHash', 'iterations: 100000, hash: "SHA-256"']) {
+  console.log((!clientJs.includes(bad) ? 'OK   ' : 'FAIL ') + 'client has no ' + bad);
+}
+console.log((!clientJs.includes('hashGenPassword') ? 'OK   ' : 'FAIL ') + 'client has no 密码输入框（已改一键）');
+
+// 设置面板（用户 / 文件 / 存储 / 安全 四分栏）
+for (const marker of ['settings-panel', 'switchSettingsPane', 'paneUsers', 'paneFiles', 'paneStorage', 'paneSecurity', 'panePasskeys',
+  'id="storageSource"', 'id="s3Endpoint"', 'id="s3Bucket"', 'id="s3SecretKey"', 'id="storageSaveBtn"',
+  'function saveStorageSettings', 'function testStorageConnection', 'function loadSettings', 'function renderSecurityStatus',
+  '/api/admin/settings']) {
+  console.log((clientJs.includes(marker) || html.includes(marker) ? 'OK   ' : 'MISS ') + 'settings panel has ' + marker);
+}
+console.log((!clientJs.includes('switchAdminTab') ? 'OK   ' : 'FAIL ') + '旧 switchAdminTab 已移除');
+// S3 相关实现细节（后端源码断言）
+for (const marker of ['function s3Send', 'AWS4-HMAC-SHA256', 'function sealSecret', 'function openSecret',
+  'function listData', 'async function uploadTarget', 'function bucketForKey']) {
+  console.log((wsrc.includes(marker) ? 'OK   ' : 'MISS ') + 'worker has ' + marker);
+}
+console.log((!wsrc.includes("'MD5'") && !wsrc.includes('"MD5"') ? 'OK   ' : 'FAIL ') + 'S3 批量删除不依赖 MD5（Workers 没有 MD5，改用单条 DELETE）');
+
+// D1 元数据层
+for (const marker of ['const D1_SCHEMA', 'async function db(env)', 'CREATE TABLE IF NOT EXISTS files',
+  'async function importLegacyR2', 'ON CONFLICT(key) DO UPDATE', 'async function upsertFileMeta',
+  'async function deleteFileMeta', 'async function renameFileMeta']) {
+  console.log((wsrc.includes(marker) ? 'OK   ' : 'MISS ') + 'worker has ' + marker);
+}
+console.log((!wsrc.includes("put('_files_meta.json'") && !wsrc.includes("put('_storage_meta.json'")
+  ? 'OK   ' : 'FAIL ') + '元数据不再写回 R2（_files_meta / _storage_meta）');
+console.log((!wsrc.includes('return handle') ? 'OK   ' : 'FAIL ') + '路由 handler 全部 await（异常才会走外层 catch）');
+// 文档预览（PDF / Markdown / docx）：懒加载 CDN 库 + 内容消毒
+for (const marker of ['PREVIEW_LIBS', 'function loadScriptOnce', 'function prefetchPreviewLib', 'function renderDocPreview',
+  'function renderPdfPreview', 'function renderMarkdownPreview', 'function renderDocxPreview', 'function renderPreviewFallback',
+  'function fetchPreviewBytes', 'doc-preview', 'renderer.html', 'mammoth.convertToHtml', 'pdf.min.js', 'pdf.worker.min.js',
+  'id="docPreview"']) {
+  console.log((clientJs.includes(marker) || html.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
+}
+// 用 3.11.174 的 UMD 版：4.x 在 cdnjs 上只有 .mjs（ESM），用 <script> 加载不会挂到 window 上
+for (const bad of ['pdf.min.mjs', '4.0.379']) {
+  console.log((!clientJs.includes(bad) ? 'OK   ' : 'FAIL ') + 'client has no ' + bad);
+}
+// 不引入第三方静态 <script>（只在打开预览时才懒加载）
+console.log((!html.includes('cdnjs.cloudflare.com/ajax/libs/pdf.js') ? 'OK   ' : 'WARN ') + 'no eager pdf.js <script> in HTML');
+
+for (const marker of ['var reqQuota', 'function renderReqQuota', 'id="reqQuota"', '超出剩余额度', 'reqQuota.limit', 'data.limitBytes']) {
+  console.log((clientJs.includes(marker) || html.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
+}
+
+// 文件类型图标统一为内联 SVG（禁止 emoji 混排）
+for (const marker of ['FILE_ICON_PATHS', 'FILE_EXT_ICONS', 'function fileIconSvg', 'function getFolderIcon', 'stroke-width="2" stroke-linecap="round"', 'getFileIcon(item.name, 18)', 'getFolderIcon(18)']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
+}
+for (const emojiMark of ['1f4c1', '1f4e6', '1f5bc', '1f3ac', '1f3b5', '1f4bb', '1f4ce', '1f4c4', '1f4dd', '1f4ca']) {
+  console.log((!clientJs.includes(emojiMark) ? 'OK   ' : 'FAIL ') + 'no emoji file icon: ' + emojiMark);
+}
+for (const iconName of ['folder', 'fileText', 'sheet', 'slides', 'image', 'video', 'audio', 'archive', 'code']) {
+  console.log((clientJs.includes(iconName + ': "<') ? 'OK   ' : 'MISS ') + 'icon path defined: ' + iconName);
+}
+
+// 通行密钥 + Turnstile（未配置时 Turnstile 块应被剥离；配置后应注入站点密钥）
+const envTS = Object.assign({}, env, { TURNSTILE_SITE_KEY: 'TEST_SITE_KEY_123' });
+const htmlTS = await (await worker.fetch(new Request('https://drive.test/'), envTS)).text();
+for (const marker of ['function passkeyLogin', 'function registerPasskey', 'function b64urlToBuf', 'function getTurnstileToken', 'function resetTurnstile', 'function revealTurnstile', 'function onUsernameInput', 'passkeyLoginBtn', 'panePasskeys', 'id="passkeyList"', 'body: JSON.stringify({})']) {
+  console.log((clientJs.includes(marker) || html.includes(marker) || htmlTS.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
+}
+console.log((!clientJs.includes('请先填写用户名') ? 'OK   ' : 'FAIL ') + '通行密钥登录不再要求用户名');
+console.log((!clientJs.includes('\uD83D\uDD10') && !html.includes('\uD83D\uDD10') && !htmlTS.includes('\uD83D\uDD10') ? 'OK   ' : 'FAIL ') + '通行密钥按钮无 emoji');
+console.log((html.includes('\u901a\u884c\u5bc6\u94a5\u767b\u5f55') ? 'OK   ' : 'MISS ') + '登录页按钮文案 = 通行密钥登录');
+console.log((clientJs.includes('detailPageTitle') && clientJs.includes('请先填写你的姓名') === false ? 'OK   ' : 'FAIL ') + '文件请求页隐藏"文件预览页"标题 + 上传不强制姓名');
+console.log((htmlTS.includes('id="turnstileWrap"') && htmlTS.includes('display:none') ? 'OK   ' : 'FAIL ') + 'Turnstile 容器初始隐藏（输入用户名后才显示）');
+console.log((!html.includes('id="turnstileWrap"') && !html.includes('__TURNSTILE_SITE_KEY__') ? 'OK   ' : 'FAIL ') + '未配置 TURNSTILE_SITE_KEY → Turnstile 块被剥离');
+console.log((htmlTS.includes('data-sitekey="TEST_SITE_KEY_123"') && htmlTS.includes('id="turnstileWrap"') ? 'OK   ' : 'FAIL ') + '配置后站点密钥正确注入 widget');
+console.log((htmlTS.includes('challenges.cloudflare.com/turnstile/v0/api.js') ? 'OK   ' : 'FAIL ') + 'Turnstile 脚本已引入');
+for (const marker of ['function derToP1363', 'function cborDecode', 'function coseToRawP256', 'function verifyTurnstile', 'function verifyChallengeToken', 'function handlePasskeyLoginFinish']) {
+  console.log((wsrc.includes(marker) ? 'OK   ' : 'MISS ') + 'worker has ' + marker);
+}
+
+// ---------- 汇总 ----------
+console.log = rawLog;
+if (missCount || failCount) {
+  rawLog('\n!!! 前端静态断言存在失败项：' + missCount + ' MISS / ' + failCount + ' FAIL');
+  process.exitCode = 1;
+} else {
+  rawLog('\n=== 前端静态断言全部通过 ===');
+}
