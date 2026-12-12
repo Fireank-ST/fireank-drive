@@ -86,7 +86,9 @@ const env = {
   ADMIN_PASSWORD: 'pw',
   ADMIN_PASSWORD_HASH: process.env.ADMIN_PASSWORD_HASH || '',
   TURNSTILE_SITE_KEY: process.env.TS_SITE_KEY || '',
-  TURNSTILE_SECRET: process.env.TS_SECRET || ''
+  TURNSTILE_SECRET: process.env.TS_SECRET || '',
+  // 手动测试用：调小限额就能看到进度条填充效果（线上对应 STORAGE_LIMIT_BYTES）
+  STORAGE_LIMIT_BYTES: process.env.STORAGE_LIMIT_BYTES || ''
 };
 
 http.createServer(async (nodeReq, nodeRes) => {
