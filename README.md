@@ -49,6 +49,8 @@
 **文件管理**
 - 上传 / 下载 / 重命名 / 移动 / 删除，目录层级不限
 - 大文件自动分片：单文件 ≥95MB 走 R2 原生 multipart（每片 50MB、串行上传），绕开 Workers 单请求体 ~100MB 的限制
+  - **断点续传**：分片进度记在浏览器本地，传一半断了（断网 / 关页面 / 浏览器崩），重新选择同一个文件会问服务端「已收下哪几片」，从缺口继续
+  - 单个分片失败自动重试 3 次（300ms → 900ms → 2.7s），弱网下不会因为一次抖动整单重来
 - 拖拽上传（桌面端）、批量上传、存储用量条、按文件名搜索（多关键词 AND，结果按权限过滤）
 - 下载支持 HTTP Range（视频/音频拖动、断点续传）
 
@@ -375,6 +377,7 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 | GET | `/api/search?q=` | 按文件名搜索（权限过滤，最多 200 条 / 扫 5000 个对象） |
 | POST | `/api/upload` | 普通上传（multipart，可多文件） |
 | POST | `/api/upload/multipart/init` | 分片上传：初始化 |
+| GET | `/api/upload/multipart/status?uploadId=` | 分片上传：查询已传分片（断点续传用，返回 `{key, src, parts[]}`；会话不存在返回 404 `MPU_GONE`） |
 | POST | `/api/upload/multipart/part?key=&uploadId=&partNumber=` | 分片上传：传分片（body 为原始二进制） |
 | POST | `/api/upload/multipart/complete` | 分片上传：完成 |
 | POST | `/api/upload/multipart/abort` | 分片上传：中止 |

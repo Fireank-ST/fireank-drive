@@ -196,6 +196,9 @@ export default {
       if (path === '/api/upload/multipart/part' && method === 'POST') {
         return await handleMultipartPart(request, env, session);
       }
+      if (path === '/api/upload/multipart/status' && method === 'GET') {
+        return await handleMultipartStatus(env, new URL(request.url));
+      }
       if (path === '/api/upload/multipart/complete' && method === 'POST') {
         return await handleMultipartComplete(request, env, session);
       }
@@ -243,7 +246,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.11';
+const BUILD = '2026-12-13.12';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -1216,6 +1219,14 @@ CREATE TABLE IF NOT EXISTS storage (
   total_bytes INTEGER NOT NULL DEFAULT 0,
   r2_bytes INTEGER NOT NULL DEFAULT 0,
   s3_bytes INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS mpu_parts (
+  upload_id TEXT NOT NULL,
+  part_number INTEGER NOT NULL,
+  etag TEXT,
+  size INTEGER NOT NULL DEFAULT 0,
+  created TEXT,
+  PRIMARY KEY (upload_id, part_number)
 );
 CREATE TABLE IF NOT EXISTS dav_locks (
   token TEXT PRIMARY KEY,
@@ -3523,6 +3534,31 @@ async function loadMpuSidecar(env, uploadId) {
   } catch (e) { return null; }
 }
 
+// 已传分片自己记在 D1：R2 绑定的 resumeMultipartUpload 没有 listParts，S3 的 ListParts
+// 也要额外解析 XML；统一记账让两个后端行为一致，断点续传只依赖我们自己的表。
+async function saveMpuPart(env, uploadId, partNumber, etag, size) {
+  const database = await db(env);
+  await database.prepare(
+    'INSERT INTO mpu_parts (upload_id, part_number, etag, size, created) VALUES (?, ?, ?, ?, ?) ' +
+    'ON CONFLICT(upload_id, part_number) DO UPDATE SET etag = excluded.etag, size = excluded.size'
+  ).bind(uploadId, Number(partNumber) || 0, etag || '', Number(size) || 0, new Date().toISOString()).run();
+}
+
+async function loadMpuParts(env, uploadId) {
+  const database = await db(env);
+  const res = await database.prepare(
+    'SELECT part_number, etag, size FROM mpu_parts WHERE upload_id = ? ORDER BY part_number'
+  ).bind(uploadId).all();
+  return (res.results || []).map(function(r) {
+    return { partNumber: Number(r.part_number) || 0, etag: r.etag || '', size: Number(r.size) || 0 };
+  });
+}
+
+async function deleteMpuParts(env, uploadId) {
+  const database = await db(env);
+  await database.prepare('DELETE FROM mpu_parts WHERE upload_id = ?').bind(uploadId).run();
+}
+
 async function deleteMpuSidecar(env, uploadId) {
   try {
     const database = await db(env);
@@ -4001,8 +4037,27 @@ async function handleMultipartPart(request, env, session) {
   const bucket = await dataBucketFor(env, sidecar && sidecar.src === 's3' ? 's3' : 'r2');
   const mpu = bucket.resumeMultipartUpload(key, uploadId);
   const part = await mpu.uploadPart(partNumber, request.body);
+  const size = parseInt(request.headers.get('Content-Length') || '0', 10) || 0;
+  await saveMpuPart(env, uploadId, part.partNumber, part.etag, size);
 
   return jsonResponse({ success: true, etag: part.etag, partNumber: part.partNumber });
+}
+
+// 断点续传：客户端拿 uploadId 来问「已经传了哪些片」
+async function handleMultipartStatus(env, url) {
+  const uploadId = (url.searchParams.get('uploadId') || '').trim();
+  if (!uploadId) return jsonResponse({ error: '缺少 uploadId' }, 400);
+
+  const sidecar = await loadMpuSidecar(env, uploadId);
+  if (!sidecar) return jsonResponse({ error: '上传会话不存在或已完成', code: 'MPU_GONE' }, 404);
+
+  const parts = await loadMpuParts(env, uploadId);
+  return jsonResponse({
+    success: true,
+    key: sidecar.key,
+    src: sidecar.src === 's3' ? 's3' : 'r2',
+    parts: parts
+  }, 200, { 'Cache-Control': 'no-store' });
 }
 
 async function handleMultipartComplete(request, env, session) {
@@ -4020,24 +4075,31 @@ async function handleMultipartComplete(request, env, session) {
   const mpu = bucket.resumeMultipartUpload(key, uploadId);
   await mpu.complete(parts);
 
-  // 记录文件元数据（与普通上传保持一致：所有者 + 公开状态 + 存储来源）
+  // 分片上传每片的 Content-Length 只是这一片的大小，合并后要 head 一次才知道总大小。
+  // （之前这里写死 0，导致 files.size 对分片上传永远是 0）
+  let objectSize = 0;
+  try {
+    const obj = await bucket.head(key);
+    if (obj) objectSize = obj.size || 0;
+  } catch (e) { /* 量不到就记 0，不影响文件本身 */ }
+
   await upsertFileMeta(env, key, {
     owner: session.username,
     published: session.role === 'admin',
     uploaded: new Date().toISOString(),
     src: src
-  }, 0);
+  }, objectSize);
 
-  // 更新存储用量（取后端实际记录的 size）
-  try {
-    const obj = await bucket.head(key);
-    if (obj) {
+  if (objectSize > 0) {
+    try {
       const store = await loadStorageMeta(env);
-      addStorageBytes(store, src, obj.size || 0);
+      addStorageBytes(store, src, objectSize);
       await saveStorageMeta(env, store);
-    }
-  } catch (e) { /* 统计失败不影响上传结果 */ }
+    } catch (e) { /* 统计失败不影响上传结果 */ }
+  }
+
   await deleteMpuSidecar(env, uploadId);
+  await deleteMpuParts(env, uploadId);
 
   return jsonResponse({ success: true, key: key, src: src });
 }
@@ -4055,6 +4117,7 @@ async function handleMultipartAbort(request, env, session) {
   const mpu = bucket.resumeMultipartUpload(key, uploadId);
   await mpu.abort();
   await deleteMpuSidecar(env, uploadId);
+  await deleteMpuParts(env, uploadId);
 
   return jsonResponse({ success: true });
 }
@@ -7935,62 +7998,154 @@ function uploadLargeFiles(list, idx) {
   uploadFileMultipart(file, currentPrefix).then(function() {
     loadFiles(currentPrefix);
     uploadLargeFiles(list, idx + 1);
-  }).catch(function(err) {
-    showToast("上传失败: " + escapeHtml(err.message), "error");
+  }).catch(function() {
+    // 失败原因由 uploadFileMultipart 统一提示（那里知道是不是网络问题、能不能续传）
     endUploadBar();
   });
 }
 
+// ===== 断点续传 =====
+// 分片记录（uploadId + 已传片号）存在 localStorage，键里带 name/size/lastModified，
+// 所以「重新选择同一个文件」就能接着传；命中时先问服务端已经收下哪些片。
+var MPU_PREFIX = "mpu:";
+
+function mpuKeyOf(file, prefix) {
+  return MPU_PREFIX + (prefix || "") + "|" + file.name + "|" + file.size + "|" + (file.lastModified || 0);
+}
+function mpuRead(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } }
+function mpuWrite(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+function mpuClear(k) { try { localStorage.removeItem(k); } catch (e) {} }
+
+function pendingMpuRecords() {
+  var out = [];
+  try {
+    for (var i = 0; i < localStorage.length; i++) {
+      var k = localStorage.key(i);
+      if (k && k.indexOf(MPU_PREFIX) === 0) out.push(k);
+    }
+  } catch (e) {}
+  return out;
+}
+
+// 单片失败自动重试：300ms → 900ms → 2.7s
+function retryAsync(fn, times) {
+  var attempt = 0;
+  function run() {
+    return fn().catch(function (err) {
+      attempt++;
+      if (attempt >= times) throw err;
+      return new Promise(function (r) { setTimeout(r, 300 * Math.pow(3, attempt - 1)); }).then(run);
+    });
+  }
+  return run();
+}
+
 function uploadFileMultipart(file, prefix) {
   var CHUNK = 50 * 1024 * 1024;
-  return apiFetch("/api/upload/multipart/init", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fileName: file.name, prefix: prefix || "", contentType: file.type || "application/octet-stream" })
-  }).then(function(r) { return r.json(); }).then(function(data) {
-    if (!data.success) throw new Error(data.error || "初始化失败");
-    var key = data.key, uploadId = data.uploadId;
-    var total = Math.ceil(file.size / CHUNK), parts = [];
-    function sendPart(n) {
-      if (n > total) {
-        return apiFetch("/api/upload/multipart/complete", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ key: key, uploadId: uploadId, parts: parts })
-        }).then(function(r) { return r.json(); });
-      }
-      var start = (n - 1) * CHUNK, end = Math.min(start + CHUNK, file.size);
-      var chunk = file.slice(start, end);
-      var chunkUrl = "/api/upload/multipart/part?key=" + encodeURIComponent(key) + "&uploadId=" + encodeURIComponent(uploadId) + "&partNumber=" + n;
-      setUploadBarTitle("正在上传 " + file.name + "（第 " + n + "/" + total + " 片）");
-      return new Promise(function(resolve, reject) {
-        var xhr = new XMLHttpRequest();
-        xhr.open("POST", chunkUrl);
-        xhr.withCredentials = true;
-        xhr.upload.addEventListener("progress", function(e) {
-          if (!e.lengthComputable) return;
-          // 整体进度：已完成的片数 + 当前片内的比例
-          setUploadPercent(((n - 1) + e.loaded / e.total) / total * 100);
-        });
-        xhr.onload = function() {
-          try {
-            if (xhr.status === 401) { handleLogout(); reject(new Error("未登录")); return; }
-            var partData = JSON.parse(xhr.responseText);
-            if (!partData.success) { reject(new Error(partData.error || "分片上传失败")); return; }
-            parts.push({ partNumber: partData.partNumber, etag: partData.etag });
-            resolve();
-          } catch(e) { reject(e); }
-        };
-        xhr.onerror = function() { reject(new Error("网络错误")); };
-        xhr.send(chunk);
-      }).then(function() { return sendPart(n + 1); });
-    }
-    return sendPart(1).then(function(completeData) {
-      if (completeData.success) { showToast("成功上传: " + file.name, "success"); }
-      else { throw new Error(completeData.error || "完成失败"); }
+  var total = Math.ceil(file.size / CHUNK);
+  var recKey = mpuKeyOf(file, prefix);
+  var state = null;
+
+  function startFresh() {
+    return apiFetch("/api/upload/multipart/init", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fileName: file.name, prefix: prefix || "", contentType: file.type || "application/octet-stream" })
+    }).then(function (r) { return r.json(); }).then(function (data) {
+      if (!data.success) throw new Error(data.error || "初始化失败");
+      state = { key: data.key, uploadId: data.uploadId, done: {} };
+      mpuWrite(recKey, { key: state.key, uploadId: state.uploadId, size: file.size, at: Date.now() });
     });
+  }
+
+  function resumeExisting() {
+    var rec = mpuRead(recKey);
+    if (!rec || !rec.uploadId) return Promise.resolve(false);
+    return apiFetch("/api/upload/multipart/status?uploadId=" + encodeURIComponent(rec.uploadId))
+      .then(function (r) { return r.json().then(function (d) { return { ok: r.ok, d: d }; }); })
+      .then(function (res) {
+        if (!res.ok || !res.d.success) throw new Error("gone");
+        state = { key: res.d.key || rec.key, uploadId: rec.uploadId, done: {} };
+        (res.d.parts || []).forEach(function (p) { state.done[p.partNumber] = p.etag; });
+        var have = Object.keys(state.done).length;
+        if (have > 0) showToast("继续上传 " + file.name + "：已传 " + have + "/" + total + " 片", "info");
+        return have > 0;
+      })
+      .catch(function () { mpuClear(recKey); return false; });
+  }
+
+  function sendPart(n) {
+    var start = (n - 1) * CHUNK;
+    var end = Math.min(start + CHUNK, file.size);
+    var chunk = file.slice(start, end);
+    var chunkUrl = "/api/upload/multipart/part?key=" + encodeURIComponent(state.key) + "&uploadId=" + encodeURIComponent(state.uploadId) + "&partNumber=" + n;
+    setUploadBarTitle("正在上传 " + file.name + "（第 " + n + "/" + total + " 片）");
+    return new Promise(function (resolve, reject) {
+      var xhr = new XMLHttpRequest();
+      xhr.open("POST", chunkUrl);
+      xhr.withCredentials = true;
+      xhr.upload.addEventListener("progress", function (e) {
+        if (!e.lengthComputable) return;
+        setUploadPercent((((n - 1) + e.loaded / e.total) / total) * 100);
+      });
+      xhr.onload = function () {
+        try {
+          if (xhr.status === 401) { handleLogout(); reject(new Error("未登录")); return; }
+          var partData = JSON.parse(xhr.responseText);
+          if (!partData.success) { reject(new Error(partData.error || "分片上传失败")); return; }
+          state.done[partData.partNumber] = partData.etag;
+          resolve();
+        } catch (e) { reject(e); }
+      };
+      xhr.onerror = function () { reject(new Error("网络错误")); };
+      xhr.send(chunk);
+    });
+  }
+
+  function uploadMissing() {
+    var order = [];
+    for (var i = 1; i <= total; i++) if (!state.done[i]) order.push(i);
+    var idx = 0;
+    function next() {
+      if (idx >= order.length) return Promise.resolve();
+      var n = order[idx++];
+      return retryAsync(function () { return sendPart(n); }, 3).then(next);
+    }
+    return next();
+  }
+
+  function finish() {
+    var parts = [];
+    for (var i = 1; i <= total; i++) if (state.done[i]) parts.push({ partNumber: i, etag: state.done[i] });
+    return apiFetch("/api/upload/multipart/complete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key: state.key, uploadId: state.uploadId, parts: parts })
+    }).then(function (r) { return r.json(); }).then(function (data) {
+      if (!data.success) throw new Error(data.error || "完成失败");
+      mpuClear(recKey);
+    });
+  }
+
+  return resumeExisting().then(function (resumed) {
+    if (!resumed) return startFresh();
+  }).then(uploadMissing).then(finish).catch(function (err) {
+    // 中断时保留 localStorage 记录，下次选同一个文件能接着传
+    var msg = (err && err.message) || "上传失败";
+    showToast("上传中断：" + escapeHtml(msg) + "，重新选择同一文件可续传", "error");
+    throw err;
   });
 }
+
+// 页面加载后提醒还有未完成的上传（File 对象拿不到，只能等用户重新选同一个文件）
+setTimeout(function () {
+  try {
+    if (typeof currentUser === "undefined" || !currentUser) return;
+    var pend = pendingMpuRecords();
+    if (pend.length) showToast("有 " + pend.length + " 个未完成的上传，重新选择同一文件即可续传", "info");
+  } catch (e) {}
+}, 2500);
+
   `);
 
   js += block(String.raw`

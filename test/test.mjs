@@ -64,6 +64,44 @@ class MockBucket {
     const e = this.store.get(key);
     return e ? { key, size: e.data.byteLength, httpMetadata: e.httpMetadata, httpEtag: '"mock"', uploaded: e.uploaded } : null;
   }
+  // 分片上传（断点续传测试要用；真实 R2 由 runtime 提供，这里实现最小语义）
+  createMultipartUpload(key) {
+    this.mpuSeq = (this.mpuSeq || 0) + 1;
+    return this._mpu(key, 'mpu-' + this.mpuSeq);
+  }
+  resumeMultipartUpload(key, uploadId) { return this._mpu(key, uploadId); }
+  _mpu(key, uploadId) {
+    const self = this;
+    self.mpus = self.mpus || new Map();
+    if (!self.mpus.has(uploadId)) self.mpus.set(uploadId, { key, parts: new Map() });
+    const state = () => self.mpus.get(uploadId);
+    return {
+      uploadId,
+      async uploadPart(partNumber, body) {
+        let data;
+        if (body && typeof body.getReader === 'function') {
+          const chunks = []; const rd = body.getReader();
+          for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(Buffer.from(value)); }
+          data = Buffer.concat(chunks);
+        } else if (typeof body === 'string') data = Buffer.from(body);
+        else if (body instanceof Uint8Array) data = Buffer.from(body);
+        else data = Buffer.alloc(0);
+        const st = state();
+        if (!st) throw new Error('no such upload');
+        st.parts.set(Number(partNumber), data);
+        return { partNumber: Number(partNumber), etag: '"etag-' + partNumber + '"' };
+      },
+      async complete(parts) {
+        const st = state();
+        if (!st) throw new Error('no such upload');
+        const list = (parts || []).slice().sort((a, b) => a.partNumber - b.partNumber);
+        const bufs = list.map((p) => st.parts.get(p.partNumber) || Buffer.alloc(0));
+        self.store.set(key, { data: Buffer.concat(bufs), httpMetadata: {}, uploaded: new Date().toISOString() });
+        self.mpus.delete(uploadId);
+      },
+      async abort() { self.mpus.delete(uploadId); }
+    };
+  }
   async put(key, value, opts) {
     let data;
     if (value && typeof value.getReader === 'function') {
@@ -1325,6 +1363,56 @@ try {
 } finally {
   globalThis.fetch = realSettingsFetch;
 }
+
+// ============ 分片上传 / 断点续传 ============
+console.log('== 分片上传 / 断点续传 ==');
+const mpuPart = async (key, uploadId, n, body) => {
+  const resp = await worker.fetch(new Request(BASE + '/api/upload/multipart/part?key=' + encodeURIComponent(key) +
+    '&uploadId=' + encodeURIComponent(uploadId) + '&partNumber=' + n, {
+    method: 'POST', headers: { Cookie: bobCookie, 'Content-Type': 'application/octet-stream' }, body
+  }), env);
+  return { status: resp.status, data: JSON.parse(await resp.text()) };
+};
+
+let mp = await api('POST', '/api/upload/multipart/init', { cookie: bobCookie, json: { fileName: 'big.bin', prefix: '', contentType: 'application/octet-stream' } });
+ok(mp.status === 200 && mp.data.success && mp.data.uploadId, '★ 分片上传 init 返回 uploadId', JSON.stringify(mp.data));
+const mpKey = mp.data.key, mpId = mp.data.uploadId;
+
+let bad = await api('POST', '/api/upload/multipart/init', { cookie: bobCookie, json: { fileName: 'x', prefix: '_users' } });
+ok(bad.status === 403, '★ 分片 init 拦内部路径', bad.status);
+
+let p1 = await mpuPart(mpKey, mpId, 1, 'AAAA');
+ok(p1.status === 200 && p1.data.success && p1.data.etag === '"etag-1"', '★ 上传第 1 片', JSON.stringify(p1.data));
+
+let st = await api('GET', '/api/upload/multipart/status?uploadId=' + encodeURIComponent(mpId), { cookie: bobCookie });
+ok(st.status === 200 && st.data.parts.length === 1 && st.data.parts[0].partNumber === 1, '★ status 返回已传分片（断点续传的依据）', JSON.stringify(st.data.parts));
+ok(st.data.key === mpKey && st.data.src === 'r2', 'status 带上 key 与存储源', JSON.stringify({ key: st.data.key, src: st.data.src }));
+
+let p2 = await mpuPart(mpKey, mpId, 2, 'BB');
+ok(p2.status === 200, '上传第 2 片', p2.status);
+st = await api('GET', '/api/upload/multipart/status?uploadId=' + encodeURIComponent(mpId), { cookie: bobCookie });
+ok(st.data.parts.length === 2, '★ 续传时能看到两片都在', st.data.parts.length);
+
+let done = await api('POST', '/api/upload/multipart/complete', { cookie: bobCookie, json: { key: mpKey, uploadId: mpId, parts: st.data.parts } });
+ok(done.status === 200 && done.data.success, '★ 分片合并完成', JSON.stringify(done.data));
+ok(env.MY_BUCKET.store.get('big.bin') && env.MY_BUCKET.store.get('big.bin').data.toString() === 'AAAABB', '★ 合并后内容正确（按片号拼接）', 'big.bin');
+const mpRow = dbq('SELECT owner, size FROM files WHERE key = ?', 'big.bin');
+ok(mpRow && mpRow.owner === 'bob' && mpRow.size === 6, '★ 分片上传写入元数据（owner/size）', JSON.stringify(mpRow));
+
+let stGone = await api('GET', '/api/upload/multipart/status?uploadId=' + encodeURIComponent(mpId), { cookie: bobCookie });
+ok(stGone.status === 404, '★ 完成后 status 返回 404（记录已清）', stGone.status);
+ok(!dbq('SELECT part_number FROM mpu_parts WHERE upload_id = ?', mpId), '完成后分片记录被清理');
+
+// 取消：记录也要清掉
+mp = await api('POST', '/api/upload/multipart/init', { cookie: bobCookie, json: { fileName: 'abort.bin' } });
+await mpuPart(mp.data.key, mp.data.uploadId, 1, 'XX');
+let ab = await api('POST', '/api/upload/multipart/abort', { cookie: bobCookie, json: { key: mp.data.key, uploadId: mp.data.uploadId } });
+ok(ab.status === 200, '★ abort 成功', ab.status);
+ok(!dbq('SELECT part_number FROM mpu_parts WHERE upload_id = ?', mp.data.uploadId), 'abort 后分片记录被清理');
+ok((await api('GET', '/api/upload/multipart/status?uploadId=' + encodeURIComponent(mp.data.uploadId), { cookie: bobCookie })).status === 404, 'abort 后 status 404');
+
+let noParts = await api('POST', '/api/upload/multipart/complete', { cookie: bobCookie, json: { key: 'big.bin', uploadId: 'nope', parts: [] } });
+ok(noParts.status === 400, 'complete 缺分片 → 400', noParts.status);
 
 // ============ WebDAV ============
 console.log('== WebDAV ==');

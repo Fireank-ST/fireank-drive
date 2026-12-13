@@ -170,7 +170,7 @@ node test/serve.mjs        # http://127.0.0.1:8788  账号 admin / 密码 pw
 ```
 
 - 内存版 R2（进程内 Map），**重启即清空**（数据不留存）。
-- **不支持 multipart**：>95MB 的分片上传在本地会打空，必须去线上验证。
+- 内存桶实现了最小语义的 multipart（含断点续传），所以本地也能测 >95MB 的分片上传——但仍是全量缓冲，**别用它压几 GB 的文件**。
 - **没有热重载**：改完 `worker.js` 必须重启进程。
 - 请求/响应全量缓冲，别用它压大文件。
 - Turnstile 用环境变量 `TS_SITE_KEY` / `TS_SECRET` 注入。
@@ -181,7 +181,7 @@ node test/serve.mjs        # http://127.0.0.1:8788  账号 admin / 密码 pw
 node test/run.mjs     # = npm test
 ```
 
-四个步骤：拷贝 `worker.js` → `test/worker.mjs`、`node --check`、`test/test.mjs`（306 条 e2e）、`test/extract.mjs`（289 条前端静态断言，另有 1 条语义相反的 WARN）。
+四个步骤：拷贝 `worker.js` → `test/worker.mjs`、`node --check`、`test/test.mjs`（375 条 e2e）、`test/extract.mjs`（107 条前端静态断言）。
 
 元数据相关的断言跑的是**真 SQLite**：`test/d1.mjs` 把 D1 接口（prepare/bind/first/all/run/batch/exec）套在 `node:sqlite` 上，所以建表语句、`ON CONFLICT`、事务行为都是真的在验。
 
@@ -273,7 +273,15 @@ S3 侧的硬限制（都已处理，改的时候别改回去）：
 
 测试在 `test/test.mjs` 的「WebDAV」段：覆盖 401/权限隔离/内部 key 拦截/MKCOL/PUT+元数据/GET+Range/MOVE/COPY/LOCK 写保护/递归删除。
 
-## 14. 开源仓库（两个副本）
+## 14. 分片上传 / 断点续传
+
+- 分片记录在 D1 的 `mpu_parts`（**不用 R2 的 listParts**：R2 绑定的 `resumeMultipartUpload` 没有这个方法，S3 的 ListParts 还要额外解析 XML；自己记账两个后端行为一致）。
+- 客户端把 `{key, uploadId}` 存进 localStorage，键是 `mpu:<prefix>|<name>|<size>|<lastModified>`——所以**必须重新选择同一个文件**才能续传（浏览器拿不到上次的 File 对象）。
+- 续传前先 `GET /api/upload/multipart/status`，把已传分片倒进 `state.done`，只补缺口；单片失败重试 3 次再整单失败。
+- 中断时**不 abort**（保留会话给下次续传），只有用户主动取消或服务端报会话失效才 abort；孤儿分片靠 R2 生命周期规则清。
+- `complete` 里要先 `head` 一次拿真实大小再写 `files.size`——每片的 Content-Length 只是那一片的大小，写死 0 会让分片上传的元数据大小永远是 0（这个 bug 已修，测试盯着）。
+
+## 15. 开源仓库（两个副本）
 
 GitHub 上的公开仓库在 `../fireank-drive`（独立 git 仓库），**本目录仍是开发副本**。两者差异只有一处：
 
@@ -294,7 +302,7 @@ git add -A && git commit -m "chore: sync from dev" && git push
 - `tools/sync-public.mjs` 自己不进公开仓库（同步清单里没有它）
 - `备份代码.txt`、`node_modules/`、`dist/`、`.wrangler/`、`test/client.js`、`test/worker.mjs` 都不公开
 
-## 15. 相关文档
+## 16. 相关文档
 
 - `README.md` —— 面向用户的功能与部署说明（含 API 路由表），改接口时同步更新。
 - `docs/audit-2026-11-14.md` —— 接手时的全量代码审计：安全、功能缺陷、死代码、测试缺口，含行号与修复建议。

@@ -58,6 +58,44 @@ class MockBucket {
     this.store.set(key, { data, httpMetadata: (opts || {}).httpMetadata || {}, uploaded: new Date().toISOString() });
   }
   async delete(keys) { (Array.isArray(keys) ? keys : [keys]).forEach(k => this.store.delete(k)); }
+  // 分片上传：本地也能测断点续传（真实 R2 由 runtime 提供）
+  createMultipartUpload(key) {
+    this.mpuSeq = (this.mpuSeq || 0) + 1;
+    return this._mpu(key, 'mpu-' + this.mpuSeq);
+  }
+  resumeMultipartUpload(key, uploadId) { return this._mpu(key, uploadId); }
+  _mpu(key, uploadId) {
+    const self = this;
+    self.mpus = self.mpus || new Map();
+    if (!self.mpus.has(uploadId)) self.mpus.set(uploadId, { key, parts: new Map() });
+    const state = () => self.mpus.get(uploadId);
+    return {
+      uploadId,
+      async uploadPart(partNumber, body) {
+        let data;
+        if (body && typeof body.getReader === 'function') {
+          const chunks = []; const rd = body.getReader();
+          for (;;) { const { done, value } = await rd.read(); if (done) break; chunks.push(Buffer.from(value)); }
+          data = Buffer.concat(chunks);
+        } else if (typeof body === 'string') data = Buffer.from(body);
+        else if (body instanceof Uint8Array) data = Buffer.from(body);
+        else data = Buffer.alloc(0);
+        const st = state();
+        if (!st) throw new Error('no such upload');
+        st.parts.set(Number(partNumber), data);
+        return { partNumber: Number(partNumber), etag: '"etag-' + partNumber + '"' };
+      },
+      async complete(parts) {
+        const st = state();
+        if (!st) throw new Error('no such upload');
+        const list = (parts || []).slice().sort((a, b) => a.partNumber - b.partNumber);
+        const bufs = list.map((p) => st.parts.get(p.partNumber) || Buffer.alloc(0));
+        self.store.set(key, { data: Buffer.concat(bufs), httpMetadata: {}, uploaded: new Date().toISOString() });
+        self.mpus.delete(uploadId);
+      },
+      async abort() { self.mpus.delete(uploadId); }
+    };
+  }
   async list(opts) {
     opts = opts || {};
     const prefix = opts.prefix || '', delimiter = opts.delimiter, limit = opts.limit || 1000;
