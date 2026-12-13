@@ -120,6 +120,7 @@ npm.cmd run deploy
 - **加一个文件操作**：`MI_ICONS` → 行内 `renderActions` → 右键 `showContextMenu` → 事件委托分发（`setupDelegatedActions` 与右键菜单分发）→ 桌面 CSS 与 `@media` 移动端 CSS。
 - **加一个接口**：服务端路由 if 链（`1–214`，注意 `199` 行的「仅管理员」拦截点之前/之后决定谁能调）→ 前端 `apiFetch` 或直接 `fetch` → 统一 401/403 语义。
 - **改外观（主题色/标题）**：值存在 D1 `settings` 的 `appearance` 行；页面 HTML 里有 `__SITE_ACCENT__` / `__SITE_TITLE__` / `__SITE_SUBTITLE__` 占位符，由 `servePage` 在响应时替换（和 Turnstile 同一套路），缓存按外观内容做 key 自动失效。**样式里不要再写死 #f5923e**，一律 `var(--accent)`。
+  - 站点图标：图片字节存 R2 的 `_settings/site-icon`，`appearance.icon` 只存版本号（拼 `?v=` 做缓存失效）；`/favicon` 是公开路由，没上传就吐跟随主题色的默认 SVG。SVG 响应带 `CSP: sandbox`，避免直接打开时执行脚本。HTML 里的 `__SITE_ICON_URL__` / `__SITE_LOGO__` 由 `servePage` 注入，页面缓存 key 也要带上 icon。
 - **加一个下拉**：直接写原生 `<select>`，`enhanceSelects()` 会把它包成 `.nsel` 组件（原生那个被藏起来当值来源）。读值仍用 `select.value`，用户选择后组件会派发 `change` 事件；动态插入的 DOM 记得再调一次 `enhanceSelects(root)`。
 - **加会显示用户文本的 UI**：按 6.1 选转义函数。
 

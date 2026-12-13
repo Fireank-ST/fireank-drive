@@ -1545,6 +1545,58 @@ ok(gs2.data.storage.sources.length === 1 && gs2.data.storage.sources[0].id === '
 
 await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { source: 'r2' } });
 
+// ============ 站点图标（外观）============
+console.log('== 站点图标 ==');
+const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+const iconReq = async (method, body, headers) => {
+  const h = Object.assign({ Cookie: adminCookie }, headers || {});
+  const resp = await worker.fetch(new Request(BASE + '/api/admin/appearance/icon', { method, headers: h, body }), env);
+  const text = await resp.text();
+  let data = text;
+  try { data = JSON.parse(text); } catch (e) {}
+  return { status: resp.status, data, headers: resp.headers };
+};
+
+let fav = await worker.fetch(new Request(BASE + '/favicon'), env);
+let favText = await fav.text();
+ok(fav.status === 200 && String(fav.headers.get('content-type')).includes('image/svg+xml'), '★ 没上传图标时 /favicon 返回默认 SVG', fav.status + ' ' + fav.headers.get('content-type'));
+ok(favText.includes('<svg') && favText.includes('#f5923e'), '默认图标跟随主题色', favText.slice(0, 80));
+
+ok((await iconReq('POST', PNG_1PX, { 'Content-Type': 'text/plain' })).status === 415, '★ 非图片类型 → 415', 'text/plain');
+ok((await iconReq('POST', PNG_1PX, { 'Content-Type': 'image/png', Cookie: bobCookie })).status === 403, '★ 非管理员上传图标 → 403', 'bob');
+ok((await iconReq('POST', Buffer.alloc(1024 * 1024 + 10), { 'Content-Type': 'image/png' })).status === 413, '★ 超过 1 MB → 413', 'big');
+
+const upIcon = await iconReq('POST', PNG_1PX, { 'Content-Type': 'image/png' });
+ok(upIcon.status === 200 && upIcon.data.success && upIcon.data.icon, '★ 上传自定义图标成功', JSON.stringify(upIcon.data));
+ok(env.MY_BUCKET.store.has('_settings/site-icon'), '图标字节落在 R2', '_settings/site-icon');
+
+fav = await worker.fetch(new Request(BASE + '/favicon'), env);
+const favBytes = Buffer.from(await fav.arrayBuffer());
+ok(fav.status === 200 && String(fav.headers.get('content-type')).includes('image/png'), '★ /favicon 吐出上传的 PNG', fav.headers.get('content-type'));
+ok(favBytes.equals(PNG_1PX), '★ /favicon 字节与上传一致', favBytes.length + 'B');
+const etag = fav.headers.get('etag') || '';
+ok(!!etag, '/favicon 带 ETag', etag);
+const cached = await worker.fetch(new Request(BASE + '/favicon', { headers: { 'If-None-Match': etag } }), env);
+ok(cached.status === 304, '★ 带 If-None-Match → 304', cached.status);
+
+let pageHtml = await (await worker.fetch(new Request(BASE + '/'), env)).text();
+ok(/<link rel="icon" href="\/favicon\?v=/.test(pageHtml), '★ 页面 favicon 链接带版本号（缓存失效）', 'head');
+ok(pageHtml.includes('class="site-icon"'), '★ 页面 logo 换成上传的图片', 'header');
+ok(pageHtml.includes('id="siteIconPreview"'), '外观面板有图标预览区', 'pane');
+
+// 保存主题色不能把图标弄丢
+await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#3b82f6', title: 'Fireank Drive', subtitle: 'powered by Fireank' } });
+let stIcon = await api('GET', '/api/admin/settings', { cookie: adminCookie });
+ok(stIcon.data.appearance.icon === upIcon.data.icon, '★ 改主题色不会清掉站点图标', stIcon.data.appearance.icon);
+await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank' } });
+
+const delIcon = await iconReq('DELETE');
+ok(delIcon.status === 200 && delIcon.data.success, '★ 恢复默认图标', JSON.stringify(delIcon.data));
+fav = await worker.fetch(new Request(BASE + '/favicon'), env);
+ok(String(fav.headers.get('content-type')).includes('image/svg+xml'), '恢复后 /favicon 回到默认 SVG', fav.headers.get('content-type'));
+pageHtml = await (await worker.fetch(new Request(BASE + '/'), env)).text();
+ok(pageHtml.includes('<link rel="icon" href="/favicon">'), '恢复后页面不再带版本号', 'head');
+
 // ============ 自定义分享 / 请求链接 ============
 console.log('== 自定义分享 / 请求链接 ==');
 await api('POST', '/api/upload', { cookie: bobCookie, form: mkForm([['custom-link.txt', 'hello custom']], '') });

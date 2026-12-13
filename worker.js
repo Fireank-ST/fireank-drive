@@ -69,6 +69,11 @@ export default {
         return await handlePublicDownload(request, env, path);
       }
 
+      // 站点图标：公开路由，浏览器标签和顶栏都从这里取（自定义图标在 R2，没传就吐默认 SVG）
+      if (path === '/favicon' && method === 'GET') {
+        return await serveFavicon(request, env);
+      }
+
       // === WebDAV：自带 Basic 鉴权，必须排在页面兜底之前 ===
       if (path === '/dav' || path.startsWith('/dav/')) {
         return await handleWebdav(request, env, path);
@@ -120,6 +125,14 @@ export default {
       if (path === '/api/admin/appearance' && method === 'POST') {
         if (session.role !== 'admin') return jsonResponse({ error: '需要管理员权限' }, 403);
         return await handleSaveAppearance(request, env);
+      }
+      if (path === '/api/admin/appearance/icon' && method === 'POST') {
+        if (session.role !== 'admin') return jsonResponse({ error: '需要管理员权限' }, 403);
+        return await handleUploadSiteIcon(request, env);
+      }
+      if (path === '/api/admin/appearance/icon' && method === 'DELETE') {
+        if (session.role !== 'admin') return jsonResponse({ error: '需要管理员权限' }, 403);
+        return await handleDeleteSiteIcon(env);
       }
       if (path === '/api/admin/hash-password' && method === 'POST') {
         if (session.role !== 'admin') return jsonResponse({ error: '需要管理员权限' }, 403);
@@ -246,7 +259,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.16';
+const BUILD = '2026-12-13.17';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -500,9 +513,74 @@ async function handleSaveAppearance(request, env) {
   if (!title) return jsonResponse({ error: '标题不能为空' }, 400);
   if (title.length > 40) return jsonResponse({ error: '标题最多 40 个字符' }, 400);
   if (subtitle.length > 80) return jsonResponse({ error: '副标题最多 80 个字符' }, 400);
-  const next = { accent: accent, title: title, subtitle: subtitle };
+  const cur = await loadAppearance(env);
+  const next = { accent: accent, title: title, subtitle: subtitle, icon: cur.icon || '' };
   await saveAppearance(env, next);
   return jsonResponse({ success: true, appearance: next }, 200, { 'Cache-Control': 'no-store' });
+}
+
+// ============ 站点图标（外观的一部分）============
+// 图片字节存 R2 的 _settings/site-icon；appearance.icon 只存一个版本号，用来拼 ?v= 做缓存失效。
+const SITE_ICON_KEY = '_settings/site-icon';
+const SITE_ICON_MAX_BYTES = 1024 * 1024;
+
+async function handleUploadSiteIcon(request, env) {
+  if (!env.MY_BUCKET) return jsonResponse({ error: '未绑定 R2 存储桶，无法保存图标' }, 400);
+  const type = String(request.headers.get('Content-Type') || '').toLowerCase().split(';')[0].trim();
+  if (!/^image\/[a-z0-9.+-]+$/.test(type)) {
+    return jsonResponse({ error: '只支持图片文件（PNG / JPG / WebP / SVG / ICO 等）' }, 415);
+  }
+  const buf = await request.arrayBuffer();
+  if (!buf || !buf.byteLength) return jsonResponse({ error: '图片是空的' }, 400);
+  if (buf.byteLength > SITE_ICON_MAX_BYTES) {
+    return jsonResponse({ error: '图片太大了（上限 1 MB）' }, 413);
+  }
+  await env.MY_BUCKET.put(SITE_ICON_KEY, buf, {
+    httpMetadata: { contentType: type, cacheControl: 'public, max-age=300' }
+  });
+  const cur = await loadAppearance(env);
+  const version = String(Date.now());
+  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: version });
+  return jsonResponse({ success: true, icon: version, iconUrl: '/favicon?v=' + encodeURIComponent(version) }, 200, { 'Cache-Control': 'no-store' });
+}
+
+async function handleDeleteSiteIcon(env) {
+  try {
+    if (env.MY_BUCKET) await env.MY_BUCKET.delete(SITE_ICON_KEY);
+  } catch (e) { /* 桶里本来就没有也无所谓 */ }
+  const cur = await loadAppearance(env);
+  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: '' });
+  return jsonResponse({ success: true, iconUrl: '/favicon' }, 200, { 'Cache-Control': 'no-store' });
+}
+
+// 公开路由：没上传过就吐跟随主题色的默认 SVG；上传过就直接吐 R2 里的字节
+async function serveFavicon(request, env) {
+  const site = await loadAppearance(env);
+  const etag = '"' + (site.icon || 'default') + '"';
+  const inm = request.headers.get('If-None-Match');
+  if (inm && inm === etag) return new Response(null, { status: 304, headers: { ETag: etag } });
+
+  const base = { 'ETag': etag, 'X-Content-Type-Options': 'nosniff' };
+  if (site.icon && env.MY_BUCKET) {
+    const obj = await env.MY_BUCKET.get(SITE_ICON_KEY);
+    if (obj) {
+      const type = (obj.httpMetadata && obj.httpMetadata.contentType) || 'application/octet-stream';
+      const headers = Object.assign({}, base, {
+        'Content-Type': type,
+        'Cache-Control': 'public, max-age=300'
+      });
+      // 允许上传 SVG；万一有人直接打开这个 URL，用 CSP 把脚本掐掉
+      if (/svg/i.test(type)) headers['Content-Security-Policy'] = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+      return new Response(obj.body, { status: 200, headers });
+    }
+  }
+  return new Response(defaultFaviconSvg(site.accent), {
+    status: 200,
+    headers: Object.assign({}, base, {
+      'Content-Type': 'image/svg+xml; charset=utf-8',
+      'Cache-Control': 'public, max-age=60'
+    })
+  });
 }
 
 // ============ WebDAV ============
@@ -5061,7 +5139,18 @@ function block(text) {
 // ===== 外观（主题色 / 标题）：存 D1 settings 的 appearance 行 =====
 // 这些值要出现在未登录的登录页上，所以直接烘进服务端渲染的 HTML；
 // 缓存按外观内容做 key，改了外观自然失效，不用手工清缓存。
-const DEFAULT_APPEARANCE = { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank' };
+const DEFAULT_APPEARANCE = { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', icon: '' };
+
+// 没上传自定义图标时用的默认 logo（顶栏 / 登录页 / favicon 共用同一个形状）
+const DEFAULT_LOGO_SVG = '<svg viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z"/></svg>';
+
+// 默认 favicon：跟主题色走。accent 已经过 /^#[0-9a-f]{6}$/ 校验，直接拼进 fill 是安全的
+function defaultFaviconSvg(accent) {
+  return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="64" height="64">' +
+    '<rect width="24" height="24" rx="5" fill="#121212"/>' +
+    '<path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z" fill="' + accent + '"/>' +
+    '</svg>';
+}
 
 // 服务端转义：外观标题会嵌进 <title> 与文本节点，转 & < > 就够
 function escapeHtmlServer(str) {
@@ -5106,7 +5195,10 @@ async function loadAppearance(env) {
     return {
       accent: normalizeAccent(raw.accent) || def.accent,
       title: title || def.title,
-      subtitle: subtitle === null ? def.subtitle : subtitle
+      subtitle: subtitle === null ? def.subtitle : subtitle,
+      // 站点图标：存的是版本号（每上传一次换一个），空 = 用默认 SVG；
+      // 图片字节本身在 R2 的 _settings/site-icon，/favicon 路由负责吐出来
+      icon: typeof raw.icon === 'string' ? raw.icon.slice(0, 40) : ''
     };
   } catch (e) {
     return def;
@@ -5124,7 +5216,11 @@ let cachedPage = { key: '', html: '' };
 
 async function servePage(env) {
   const site = await loadAppearance(env);
-  const key = [site.accent, site.title, site.subtitle].join('\u0000');
+  const iconUrl = '/favicon' + (site.icon ? '?v=' + encodeURIComponent(site.icon) : '');
+  const logoHtml = site.icon
+    ? '<img class="site-icon" src="' + iconUrl + '" alt="">'
+    : DEFAULT_LOGO_SVG;
+  const key = [site.accent, site.title, site.subtitle, site.icon].join('\u0000');
   if (!cachedPage.html || cachedPage.key !== key) {
     cachedPage = { key: key, html: buildHtml() };
   }
@@ -5134,6 +5230,8 @@ async function servePage(env) {
     .split('__SITE_ACCENT_DARK__').join(darkenHex(site.accent, 0.14))
     .split('__SITE_ACCENT_RGB__').join(accentRgb(site.accent))
     .split('__SITE_ACCENT__').join(site.accent)
+    .split('__SITE_ICON_URL__').join(iconUrl)
+    .split('__SITE_LOGO__').join(logoHtml)
     .split('__SITE_TITLE__').join(escapeHtmlServer(site.title))
     .split('__SITE_SUBTITLE__').join(escapeHtmlServer(site.subtitle));
   const siteKey = (env && env.TURNSTILE_SITE_KEY) || '';
@@ -5161,6 +5259,7 @@ function buildHtml() {
   h += '<meta charset="UTF-8">\n';
   h += '<meta name="viewport" content="width=device-width, initial-scale=1.0">\n';
   h += '<title>__SITE_TITLE__</title>\n';
+  h += '<link rel="icon" href="__SITE_ICON_URL__">\n';
   h += '<style>\n';
   h += buildCss();
   h += '</style>\n';
@@ -5203,6 +5302,7 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 @keyframes lsPop{0%{transform:scale(.5);opacity:0;}60%{transform:scale(1.08);}100%{transform:scale(1);opacity:1;}}
 .login-card .logo{font-size:22px;font-weight:600;color:#e6e6e6;margin-bottom:6px;display:flex;align-items:center;justify-content:center;gap:10px;}
 .login-card .logo svg{width:28px;height:28px;fill:var(--accent);}
+.login-card .logo .site-icon{width:28px;height:28px;border-radius:6px;object-fit:cover;flex:none;}
 .login-card .subtitle{color:#8c8c8c;font-size:14px;margin-bottom:32px;}
 .login-card input{width:100%;padding:10px 12px;background:#1c1c1c;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:14px;margin-bottom:16px;outline:none;transition:border-color .1s,box-shadow .1s;}
 .login-card input::placeholder{color:#666;}
@@ -5216,6 +5316,7 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .header{background:#181818;border-bottom:1px solid #2a2a2a;padding:0 24px;height:48px;display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;z-index:100;box-shadow:0 1px 2px rgba(0,0,0,.2);}
 .header-logo{font-size:16px;font-weight:600;color:#e6e6e6;display:flex;align-items:center;gap:10px;}
 .header-logo svg{width:22px;height:22px;fill:var(--accent);}
+.header-logo .site-icon{width:22px;height:22px;border-radius:5px;object-fit:cover;flex:none;}
 .header-actions{display:flex;align-items:center;gap:12px;}
 .header-user{font-size:13px;color:#8c8c8c;display:flex;align-items:center;gap:6px;}
 .header-user .badge{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:600;white-space:nowrap;}
@@ -5712,7 +5813,7 @@ function buildBodyHtml() {
 <div class="login-page" id="loginPage">
   <div class="login-card">
     <div class="logo">
-      <svg viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z"/></svg>
+      __SITE_LOGO__
       __SITE_TITLE__
     </div>
     <div class="subtitle">__SITE_SUBTITLE__</div>
@@ -5751,7 +5852,7 @@ function buildBodyHtml() {
   b += block(String.raw`
 <div class="header">
   <div class="header-logo">
-    <svg viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z"/></svg>
+    __SITE_LOGO__
     <span id="headerTitle">__SITE_TITLE__</span>
   </div>
   <div class="header-actions">
@@ -6015,6 +6116,18 @@ function buildBodyHtml() {
             <p class="hint">站点标题同时用于浏览器标签、顶栏与登录页；副标题只出现在登录页，可留空。</p>
             <div class="field"><label>站点标题</label><input type="text" id="siteTitle" maxlength="40" placeholder="Fireank Drive"></div>
             <div class="field"><label>副标题（可留空）</label><input type="text" id="siteSubtitle" maxlength="80" placeholder="powered by Fireank"></div>
+          </div>
+          <div class="card">
+            <h4>站点图标</h4>
+            <p class="hint">显示在左上角和浏览器标签（favicon）上。PNG / JPG / WebP / SVG / ICO 都行，上限 1 MB。</p>
+            <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;">
+              <img id="siteIconPreview" alt="站点图标" src="/favicon" style="width:44px;height:44px;border-radius:8px;object-fit:cover;background:#131313;border:1px solid #30363d;">
+              <input type="file" id="siteIconFile" accept="image/*" style="display:none;">
+              <button class="btn btn-outline btn-sm" id="siteIconPickBtn">选择图片</button>
+              <button class="btn btn-primary btn-sm" id="siteIconSaveBtn" style="display:none;">上传并应用</button>
+              <button class="btn btn-outline btn-sm" id="siteIconResetBtn">恢复默认图标</button>
+              <span id="siteIconMsg" class="form-msg"></span>
+            </div>
           </div>
           <div class="card">
             <div class="btn-row">
@@ -7246,6 +7359,19 @@ function setupEventListeners() {
   document.getElementById("hashRevertBtn").addEventListener("click", revertAdminHash);
   document.getElementById("appearanceSaveBtn").addEventListener("click", saveAppearanceSettings);
   document.getElementById("appearanceResetBtn").addEventListener("click", resetAppearanceSettings);
+  document.getElementById("siteIconPickBtn").addEventListener("click", function() {
+    document.getElementById("siteIconFile").click();
+  });
+  document.getElementById("siteIconFile").addEventListener("change", function() {
+    var f = this.files && this.files[0];
+    if (!f) return;
+    var img = document.getElementById("siteIconPreview");
+    if (img) img.src = URL.createObjectURL(f);
+    document.getElementById("siteIconSaveBtn").style.display = "";
+    document.getElementById("siteIconMsg").textContent = "";
+  });
+  document.getElementById("siteIconSaveBtn").addEventListener("click", uploadSiteIcon);
+  document.getElementById("siteIconResetBtn").addEventListener("click", resetSiteIcon);
   document.getElementById("accentSwatches").addEventListener("click", function(e) {
     var dot = e.target.closest(".accent-dot");
     if (!dot) return;
@@ -7784,6 +7910,53 @@ function renderAppearancePane() {
   markAccentDots(a.accent);
   var msg = document.getElementById("appearanceMsg");
   if (msg) msg.textContent = "";
+  // 站点图标：有自定义就带版本号，没有就取默认（带时间戳，避免被浏览器缓存住旧图）
+  var iconVer = a.icon || "";
+  var pv = document.getElementById("siteIconPreview");
+  if (pv) pv.src = "/favicon?t=" + Date.now() + (iconVer ? "&v=" + encodeURIComponent(iconVer) : "");
+  var iconSave = document.getElementById("siteIconSaveBtn");
+  if (iconSave) iconSave.style.display = "none";
+  var iconMsg = document.getElementById("siteIconMsg");
+  if (iconMsg) { iconMsg.textContent = ""; iconMsg.className = "form-msg"; }
+}
+
+function uploadSiteIcon() {
+  var input = document.getElementById("siteIconFile");
+  var file = input && input.files && input.files[0];
+  var msg = document.getElementById("siteIconMsg");
+  var btn = document.getElementById("siteIconSaveBtn");
+  if (!file) return;
+  if (msg) { msg.textContent = "上传中…"; msg.className = "form-msg"; }
+  if (btn) btn.disabled = true;
+  fetch("/api/admin/appearance/icon", {
+    method: "POST", credentials: "same-origin",
+    headers: { "Content-Type": file.type || "application/octet-stream" },
+    body: file
+  })
+    .then(function(r) { return r.json().then(function(d) { return { status: r.status, data: d }; }); })
+    .then(function(res) {
+      if (res.status !== 200) throw new Error(res.data.error || "上传失败");
+      // 图标是服务端拼进 HTML 的，刷新一次最省事
+      location.reload();
+    })
+    .catch(function(e) {
+      if (msg) { msg.textContent = e.message || "上传失败"; msg.className = "form-msg bad"; }
+      if (btn) btn.disabled = false;
+    });
+}
+
+function resetSiteIcon() {
+  if (!confirm("恢复默认图标？")) return;
+  var msg = document.getElementById("siteIconMsg");
+  fetch("/api/admin/appearance/icon", { method: "DELETE", credentials: "same-origin" })
+    .then(function(r) { return r.json(); })
+    .then(function(d) {
+      if (d.success) location.reload();
+      else if (msg) { msg.textContent = d.error || "操作失败"; msg.className = "form-msg bad"; }
+    })
+    .catch(function(e) {
+      if (msg) { msg.textContent = "网络错误：" + e.message; msg.className = "form-msg bad"; }
+    });
 }
 
 function readAppearanceInputs() {
