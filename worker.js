@@ -246,7 +246,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.12';
+const BUILD = '2026-12-13.13';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -2355,17 +2355,24 @@ async function handleGetSettings(env) {
 
 async function handleSaveStorage(request, env) {
   const body = await request.json().catch(function() { return {}; });
-  const source = body.source === 's3' ? 's3' : 'r2';
+  const wantsS3 = body.source === 's3';
   const settings = await loadStorageSettings(env);
 
-  if (source === 's3') {
-    const endpoint = String(body.endpoint || '').trim().replace(/\/+$/, '');
-    const region = String(body.region || '').trim() || 'auto';
-    const bucket = String(body.bucket || '').trim();
-    const accessKeyIdInput = String(body.accessKeyId || '').trim();
-    const secretAccessKey = String(body.secretAccessKey || '').trim();
-    const pathStyle = body.pathStyle !== false;
+  const endpoint = String(body.endpoint || '').trim().replace(/\/+$/, '');
+  const region = String(body.region || '').trim() || 'auto';
+  const bucket = String(body.bucket || '').trim();
+  const accessKeyIdInput = String(body.accessKeyId || '').trim();
+  const secretAccessKey = String(body.secretAccessKey || '').trim();
+  const pathStyle = body.pathStyle !== false;
+  const touchedS3 = !!(endpoint || bucket || accessKeyIdInput || secretAccessKey);
 
+  // 「保存 S3 配置」和「把新上传切到 S3」是两件事：
+  // 面板上填了 S3 字段就要存下来（哪怕写入源还留在 R2），否则用户会以为保存成功了，
+  // 结果用量栏一直显示「尚未接入」。
+  if (!touchedS3 && wantsS3 && !settings.s3) {
+    return jsonResponse({ error: '首次接入 S3 需要填写 Endpoint / 桶名 / Access Key / Secret' }, 400);
+  }
+  if (touchedS3) {
     if (!/^https:\/\/[^\s?#]+$/i.test(endpoint)) {
       return jsonResponse({ error: 'Endpoint 必须是 https:// 开头的地址（不能带查询串）' }, 400);
     }
@@ -2376,15 +2383,11 @@ async function handleSaveStorage(request, env) {
     const prev = settings.s3;
     // 面板回显的是打码值，输入框留空表示「沿用已保存的 Access Key」
     const accessKeyId = accessKeyIdInput || (prev && prev.accessKeyId) || '';
-    if (!accessKeyId) {
-      return jsonResponse({ error: '请填写 Access Key ID' }, 400);
-    }
+    if (!accessKeyId) return jsonResponse({ error: '请填写 Access Key ID' }, 400);
 
     let sealed = prev && prev.secret ? prev.secret : null;
     if (secretAccessKey) sealed = await sealSecret(env, secretAccessKey);
-    if (!sealed) {
-      return jsonResponse({ error: '首次接入需要填写 Secret Access Key' }, 400);
-    }
+    if (!sealed) return jsonResponse({ error: '首次接入需要填写 Secret Access Key' }, 400);
 
     settings.s3 = {
       endpoint: endpoint,
@@ -2397,9 +2400,9 @@ async function handleSaveStorage(request, env) {
     };
   }
 
-  settings.source = source;
+  settings.source = wantsS3 ? 's3' : 'r2';
   await saveStorageSettings(env, settings);
-  return jsonResponse({ success: true, source: settings.source });
+  return jsonResponse({ success: true, source: settings.source, s3Configured: !!settings.s3 });
 }
 
 // 连通性测试：优先用请求里带的配置（未保存也能测），缺的字段回落到已保存配置
@@ -6830,7 +6833,9 @@ function saveStorageSettings() {
     .then(function(r) { return r.json().then(function(d) { return { status: r.status, data: d }; }); })
     .then(function(res) {
       if (res.status !== 200) throw new Error(res.data.error || "保存失败");
-      settingsMsg("已保存：" + (res.data.source === "s3" ? "新上传写入 S3" : "新上传写入 R2"), "ok");
+      settingsMsg(res.data.source === "s3"
+        ? "已保存：新上传写入 S3"
+        : (res.data.s3Configured ? "已保存 S3 配置（新上传仍写入 R2）" : "已保存：新上传写入 R2"), "ok");
       var sk = document.getElementById("s3SecretKey");
       if (sk) sk.value = "";
       loadSettings();

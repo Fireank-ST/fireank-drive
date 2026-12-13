@@ -1364,6 +1364,28 @@ try {
   globalThis.fetch = realSettingsFetch;
 }
 
+// ============ 存储源：S3 配置保存（不切换写入源）============
+console.log('== 存储源：S3 配置保存 ==');
+let sv = await api('POST', '/api/admin/settings/storage', {
+  cookie: adminCookie,
+  json: { source: 'r2', endpoint: 'https://s3.keep.test', region: 'auto', bucket: 'keepbucket', accessKeyId: 'AKKEEP', secretAccessKey: 'keepsecret', pathStyle: true }
+});
+ok(sv.status === 200 && sv.data.source === 'r2' && sv.data.s3Configured === true, '★ 填了 S3 字段但写入源仍选 R2：配置也要存下来', JSON.stringify(sv.data));
+
+let gs = await api('GET', '/api/admin/settings', { cookie: adminCookie });
+ok(gs.data.storage.source === 'r2' && gs.data.storage.s3.configured === true, '★ 回读：S3 已接入，写入源仍是 R2', JSON.stringify(gs.data.storage.s3));
+ok(gs.data.storage.s3.bucket === 'keepbucket' && gs.data.storage.s3.endpoint === 'https://s3.keep.test', '回读的桶名 / Endpoint 正确', JSON.stringify(gs.data.storage.s3));
+
+sv = await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { source: 's3' } });
+ok(sv.status === 200 && sv.data.source === 's3' && sv.data.s3Configured === true, '★ 只切写入源、S3 字段留空：沿用已保存配置', JSON.stringify(sv.data));
+gs = await api('GET', '/api/admin/settings', { cookie: adminCookie });
+ok(gs.data.storage.s3.endpoint === 'https://s3.keep.test' && gs.data.storage.s3.bucket === 'keepbucket', '★ 切写入源不会弄丢已有 S3 配置', JSON.stringify(gs.data.storage.s3));
+
+sv = await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { source: 'r2', endpoint: 'https://s3.half.test' } });
+ok(sv.status === 400, '★ 只填 Endpoint 没填桶名 → 400（不静默忽略）', sv.status + ' ' + JSON.stringify(sv.data));
+
+await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { source: 'r2' } });
+
 // ============ 分片上传 / 断点续传 ============
 console.log('== 分片上传 / 断点续传 ==');
 const mpuPart = async (key, uploadId, n, body) => {
