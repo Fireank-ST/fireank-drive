@@ -243,7 +243,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.10';
+const BUILD = '2026-12-13.11';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -4537,6 +4537,10 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .storage-src-wrap .nsel-chev{width:10px;height:10px;}
 .storage-src-wrap .nsel-list{left:auto;right:0;min-width:110px;font-size:12px;}
 .rolltext{display:inline-block;position:relative;overflow:hidden;height:1.5em;line-height:1.5em;vertical-align:middle;white-space:nowrap;}
+/* 上传百分比：数字滚动，百分号固定在外面不参与动画 */
+/* 数字和 % 包在同一个 flex 容器里，否则父级的 gap:10px 会在两者之间留一道缝 */
+.storage-value{display:inline-flex;align-items:baseline;flex:none;}
+.pct-sign{display:inline-block;margin-left:1px;vertical-align:middle;font-variant-numeric:tabular-nums;}
 .rolltext .rt-cur,.rolltext .rt-next{display:block;white-space:nowrap;transition:transform 260ms var(--ease-out);}
 .rolltext .rt-next{position:absolute;left:0;top:100%;}
 .search-box{display:flex;align-items:center;gap:6px;background:#131313;border:1px solid #3a3a3a;border-radius:6px;padding:5px 8px;width:210px;transition:border-color .15s;}
@@ -5077,7 +5081,7 @@ function buildBodyHtml() {
   <div class="storage-row">
     <span class="rolltext" id="storageLabel"><span class="rt-cur">存储</span><span class="rt-next"></span></span>
     <div class="storage-track"><div id="storageBarFill"></div></div>
-    <span class="rolltext" id="storageText" title="正在读取存储用量"><span class="rt-cur">—</span><span class="rt-next"></span></span>
+    <span class="storage-value"><span class="rolltext" id="storageText" title="正在读取存储用量"><span class="rt-cur">—</span><span class="rt-next"></span></span><span class="pct-sign hidden" id="storagePct">%</span></span>
     <span id="storageSrcWrap" class="storage-src-wrap hidden">
       <select id="storageSrcSel" aria-label="存储源"></select>
     </span>
@@ -7817,7 +7821,8 @@ function setUploadPercent(pct) {
   if (barMode !== "upload") return;
   var fill = document.getElementById("storageBarFill");
   if (fill) fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
-  rollText(document.getElementById("storageText"), Math.round(pct) + "%");
+  // 只滚数字：百分号是独立的固定元素，不跟着上下滑动
+  rollText(document.getElementById("storageText"), String(Math.round(pct)));
 }
 
 function beginUploadBar() {
@@ -7826,6 +7831,27 @@ function beginUploadBar() {
   if (bar) bar.classList.add("uploading");
   barMode = "upload";
   rollText(document.getElementById("storageLabel"), "上传");
+  // 从「102.9 MB / 1.0 GB」直接切到「0」：先硬切掉旧文案，免得上传百分比被撑成存储用量那么宽
+  var txt = document.getElementById("storageText");
+  if (txt) {
+    var cur = txt.querySelector(".rt-cur");
+    var next = txt.querySelector(".rt-next");
+    if (cur && next) {
+      cur.style.transition = "none";
+      next.style.transition = "none";
+      cur.style.transform = "";
+      next.style.transform = "";
+      next.textContent = "";
+      cur.textContent = "0";
+      txt.style.width = "";
+      txt._rollText = "0";
+      void txt.offsetWidth;
+      cur.style.transition = "";
+      next.style.transition = "";
+    }
+  }
+  var pct = document.getElementById("storagePct");
+  if (pct) pct.classList.remove("hidden");
   setUploadPercent(0);
 }
 
@@ -7835,6 +7861,8 @@ function endUploadBar() {
   var bar = document.getElementById("storageBar");
   if (bar) { bar.classList.remove("uploading"); bar.title = ""; }
   barMode = "storage";
+  var pctEl = document.getElementById("storagePct");
+  if (pctEl) pctEl.classList.add("hidden");
   rollText(document.getElementById("storageLabel"), "存储");
   loadStorage(true);   // 重新取用量：数字滚回去、条也重新跑到用量占比
 }

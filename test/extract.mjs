@@ -205,6 +205,10 @@ console.log((fileBlock.slice(0, fileFnEnd > 0 ? fileFnEnd : 2000).includes('requ
 // 分享记录只存哈希，绝不存明文提取码字段
 console.log((!wsrc.includes('passcode: rawPasscode') && wsrc.includes('passcodeHash: pcHashed') ? 'OK   ' : 'FAIL ') + '★ 分享记录只存哈希（无明文 passcode 字段）');
 
+// 上传进度：数字滚动，百分号固定（不能跟着一起滚）
+console.log((html.includes('id="storagePct"') ? 'OK   ' : 'MISS ') + 'client has id="storagePct"');
+console.log((!/rollText\(document\.getElementById\("storageText"\), Math\.round\(pct\) \+ "%"\)/.test(clientJs) ? 'OK   ' : 'FAIL ') + '★ 上传百分比不再把 % 拼进滚动文案');
+
 // 外观设置：主题色 + 标题（登录页也要显示）
 for (const m of ['data-pane="appearance"', 'id="paneAppearance"', 'id="accentSwatches"', 'id="siteTitle"', 'id="siteSubtitle"',
                  '/api/admin/appearance', 'function applyAppearance', 'function saveAppearanceSettings',
