@@ -207,6 +207,9 @@ console.log((!wsrc.includes('passcode: rawPasscode') && wsrc.includes('passcodeH
 
 // 上传进度：数字滚动，百分号固定（不能跟着一起滚）
 console.log((html.includes('id="storagePct"') ? 'OK   ' : 'MISS ') + 'client has id="storagePct"');
+// 请求链接必须写进独立的 #reqResult：写进 #reqList 会被随后的 loadRequestList() 重绘冲掉（闪一下就消失）
+console.log((clientJs.includes('getElementById("reqResult").innerHTML') ? 'OK   ' : 'MISS ') + '★ 请求链接写入 #reqResult（不被列表重绘冲掉）');
+console.log((!/getElementById\("reqList"\)\.insertAdjacentHTML\("afterbegin"/.test(clientJs) ? 'OK   ' : 'FAIL ') + '★ 没有再把请求链接插进 #reqList');
 console.log((!/rollText\(document\.getElementById\("storageText"\), Math\.round\(pct\) \+ "%"\)/.test(clientJs) ? 'OK   ' : 'FAIL ') + '★ 上传百分比不再把 % 拼进滚动文案');
 
 // 外观设置：主题色 + 标题（登录页也要显示）

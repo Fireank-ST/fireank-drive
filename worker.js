@@ -246,7 +246,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.15';
+const BUILD = '2026-12-13.16';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -6104,6 +6104,7 @@ function buildBodyHtml() {
       <button class="btn btn-primary btn-sm" id="reqCreateBtn">生成请求链接</button>
       <span id="reqError" style="color:#f85149;font-size:13px;margin-left:8px;"></span>
     </div>
+    <div id="reqResult" style="margin-top:4px;"></div>
     <div id="reqList" style="max-height:300px;overflow-y:auto;"></div>
     <div class="modal-actions">
       <button class="btn btn-outline" id="reqCloseBtn">关闭</button>
@@ -7909,6 +7910,8 @@ function copyGeneratedHash() {
 function showRequestModal() {
   openModalOverlay(document.getElementById("requestModal"));
   document.getElementById("reqFolder").value = currentPrefix || "";
+  var rr = document.getElementById("reqResult");
+  if (rr) rr.innerHTML = "";
   loadRequestList();
 }
 
@@ -7963,7 +7966,9 @@ function createRequestLink() {
         document.getElementById("reqTitle").value = "";
     var rci = document.getElementById("reqCustomId");
     if (rci) rci.value = "";
-        document.getElementById("reqList").insertAdjacentHTML("afterbegin", '<div class="share-link-box" style="margin:8px 0 14px;"><input type="text" value="' + escapeAttr(fullUrl) + '" readonly id="newReqLink"><button class="btn btn-primary btn-sm" onclick="copyRequestLink(\'newReqLink\')">复制</button></div>');
+        // 链接放在独立的 #reqResult 里：随后 loadRequestList() 会重绘 #reqList，
+        // 以前把链接插进 #reqList 顶部，会被这次重绘立刻冲掉（闪一下就没了）
+        document.getElementById("reqResult").innerHTML = '<div class="share-link-box" style="margin:8px 0 14px;"><input type="text" value="' + escapeAttr(fullUrl) + '" readonly id="newReqLink"><button class="btn btn-primary btn-sm" onclick="copyRequestLink(\'newReqLink\')">复制</button></div>';
         showToast("请求链接已生成", "success");
         loadRequestList();
       } else {
