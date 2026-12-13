@@ -181,7 +181,7 @@ node test/serve.mjs        # http://127.0.0.1:8788  账号 admin / 密码 pw
 node test/run.mjs     # = npm test
 ```
 
-四个步骤：拷贝 `worker.js` → `test/worker.mjs`、`node --check`、`test/test.mjs`（375 条 e2e）、`test/extract.mjs`（107 条前端静态断言）。
+四个步骤：拷贝 `worker.js` → `test/worker.mjs`、`node --check`、`test/test.mjs`（436 条 e2e）、`test/extract.mjs`（338 条前端静态断言）。
 
 元数据相关的断言跑的是**真 SQLite**：`test/d1.mjs` 把 D1 接口（prepare/bind/first/all/run/batch/exec）套在 `node:sqlite` 上，所以建表语句、`ON CONFLICT`、事务行为都是真的在验。
 
@@ -208,45 +208,69 @@ node test/run.mjs     # = npm test
 3. **元数据在 D1，读写都走 `db(env)`**：写单条用 `upsertFileMeta` / `deleteFileMeta` / `renameFileMeta`，**别再调用 `saveFileMeta`（整表重写）**。涉及计数的逻辑仍然要小心：`handleRequestUpload` 里的额度累加只信任 `await` 之前读到的值（有血泪注释）。
 4. **失败限速的计数键**同时按主体和 IP 记（`_attempts/`），新增「可被穷举」的入口要照抄 `checkLocked` / `recordFail` 这套。
 5. **`/api/storage` 有两个数据源**：配齐 `CF_ACCOUNT_ID` + `CF_API_TOKEN` + `R2_BUCKET_NAME` 时走 GraphQL Analytics（`r2StorageAdaptiveGroups`，按小时聚合、有延迟、结果在 isolate 内缓存 5 分钟），否则回退 `_storage_meta.json` 的本地累计计数（只增不减）。改这个接口时两个分支都要照顾到，返回里始终带 `source`。
-6. **读文件必须按 `meta.files[key].src` 选后端**，不能用设置里的 `source`——`source` 只决定**新上传**写哪里，存量文件各在各的桶里。见第 11 节。
+6. **读文件必须按记录里的 `src` 选后端**，不能用 `uploadTo`——`uploadTo` 只决定**新上传**写哪些源，存量文件各在各的桶里。见第 11 节。
 
-## 11. 存储源（R2 / 兼容 S3）
+## 11. 存储源（多源：内置 R2 + N 个兼容 S3）
 
 **两层结构**（改之前务必理解）：
 
 ```
 控制面（永远在 D1）：users / passkeys / files / shares / requests / attempts / settings / storage / mpu
-数据面（二选一）：   文件字节，R2 或任意 S3 兼容存储
+数据面（多选）：     文件字节，内置 R2 + 任意多个 S3 兼容存储
 ```
 
-- 每个文件在 D1 的 `files` 表里记 `src: 'r2' | 's3'`；**读取按 src 路由，与当前设置无关**。
-- 存储源设置存在 D1 的 `settings` 表（key = `storage`）：`{ source, s3: { endpoint, region, bucket, accessKeyId, secret{iv,data}, pathStyle, updatedAt } }`。
+- `files` 主键是 **`(key, src)`**：同一路径可以在多个源上各有一条记录，大小/归属/公开状态各自独立。
+  `src` 存的是**存储源 id**：内置 R2 是 `'r2'`，S3 源形如 `'s3-<8hex>'`（**不再是**老的 `'r2'|'s3'` 两值）。
+- 存储源设置存在 D1 `settings`（key = `storage`）：
+  ```js
+  { sources: [{ id, type:'r2'|'s3', name, endpoint?, region?, bucket?, accessKeyId?,
+                secret?{iv,data}, pathStyle?, updatedAt? }],
+    uploadTo: [id...],   // 上传写哪些源（可多选）
+    viewSrc: id }        // 界面默认显示哪个源（WebDAV 也跟它）
+  ```
+  R2 永远在 `sources[0]`、不可删改。老形状 `{source, s3:{...}}` **读到即迁移并写回**（幂等，见 `migrateLegacyStorageSettings`）。
 - `secret` 是 AES-GCM 密文，密钥 = `sha256('r2-drive/settings-enc/v1:' + (TOKEN_SECRET||ADMIN_PASSWORD))`。**换 TOKEN_SECRET 会解不开**，需要去面板重填 Secret（`resolveS3Config` 会给出明确报错）。
 
 关键函数（按调用顺序）：
 
 | 函数 | 作用 |
 |---|---|
-| `loadStorageSettings` / `saveStorageSettings` | 读写 D1 `settings` 表的 `storage` 行 |
+| `loadStorageSettings` / `saveStorageSettings` | 读写 D1 `settings` 的 `storage` 行；读时顺手做老形状迁移 |
+| `migrateLegacyStorageSettings(raw)` | 纯函数：老 `{source,s3}` → 新形状（老配置里的 `src:'s3'` 记录由 `importLegacyR2` 改写成真实源 id） |
+| `pickSource` / `sourceUsable` / `publicSource` / `resolveSourceConfig` | 按 id 取源 / 能不能用 / 给前端的形状（无 secret）/ 无 secret 的配置 |
 | `sealSecret` / `openSecret` | AES-GCM 加解密 |
-| `resolveS3Config` | 设置 → 可直接发请求的配置（含解密后的 key） |
+| `resolveS3Config(env, source)` | **一个源对象** → 可直接发请求的配置（含解密后的 key） |
 | `s3Send` | 手写 SigV4（AWS4-HMAC-SHA256），payload 固定 `UNSIGNED-PAYLOAD`（要求 HTTPS） |
 | `s3Backend(cfg)` | 把 S3 包装成 R2 绑定那套接口：`head/get/put/delete/list` + 分片 4 方法 |
-| `dataBucketFor(env, src)` | 按 src 取后端 |
-| `bucketForKey(env, key)` | 查 D1 决定该 key 走哪个后端 |
-| `uploadTarget(env)` | 新上传写哪里（看设置） |
-| `listData(env, opts)` | **合并两边的列表**，光标是 `base64url(JSON{r2,r2done,s3,s3done})` |
+| `dataBucketFor(env, src)` | 按源 id 取后端（`'r2'` → 绑定本身；其它 → 现场构造 S3 适配器） |
+| `bucketForKey(env, key, src)` | 该 key 走哪个后端：带 src 就用它；不带就按 viewSrc 的记录、再退任意一条、最后 r2 |
+| `uploadTargets(env)` | **上传要写的全部后端**（按 `uploadTo`）；上传/建目录都走它 |
+| `listData(env, opts)` | **单源**列表（`opts.src`，默认 r2）；光标就是该后端的原生 cursor，不再合并 |
 
 新增文件时必须写 `src`；新增加「按 key 读写对象」的接口时，用 `bucketForKey` 而不是直接 `env.MY_BUCKET`。
+上传路径要用 `uploadTargets`（复数），别退回单目标。
+
+**多源语义（别改，改之前先想清楚可预期性）**：
+
+- 普通上传 / 文件请求上传：写 `uploadTo` 里的**每一个**源，每个源各一条元数据；任一源失败 → 整个上传报错（不做「部分成功」）。
+- 分片上传：`init` 为每个目标各建一个 multipart，返回 `targets:[{src,uploadId}]`；`part/complete/abort` 都按 `mpu` 旁路表里的 `src` 找后端。客户端要对每个 target **各调一次 complete**。
+- 删除：带 `?src=` 只删那个源上的副本；**不带 `?src=` 删掉这个 key 在所有源上的副本**。普通用户只删得掉自己拥有的那些副本（别人的副本跳过，返回 `skipped`）。
+- 移动/重命名：每个副本**在自己的源内**搬（不跨源搬家）。`body.src` 可只搬一个源。
+- 分享固定在创建时那个源（`shares.src`），否则同一 key 多个副本会让链接指向漂移。
+- 用量：`computeS3Usage(env, srcId, force)` 每个源一份缓存（`s3UsageCaches`），别退回全局单例。
+- `storage` 表（`r2_bytes`/`s3_bytes`）是历史形状，**所有非 R2 源都汇总进 `s3Bytes`**；每源真实用量现算，不靠这张表。
 
 S3 侧的硬限制（都已处理，改的时候别改回去）：
 
 - **Workers 没有 MD5**，而 S3 `DeleteObjects` 要求 `Content-MD5` → 批量删除退化成逐条 DELETE（每批 20 并发）。
 - 没有 `DOMParser` → `ListObjectsV2` / 分片响应都用 `xmlTag` / `xmlBlocks` 这两个正则小工具解析。
-- 分片上传的 uploadId 两边不通用 → 用 `_settings/mpu/<uploadId>.json` 旁路记录 `{src,key}`，complete/abort 时读它。
+- 分片上传的 uploadId 两边不通用 → 用 D1 的 `mpu` 表旁路记录 `{src,key}`，complete/abort 时读它。
 - `pathStyle` 默认开（R2/MinIO/B2 必需）；AWS 可关，关掉时把桶名塞进 host。
 
-测试：`test.mjs` 末尾有一个 `makeFakeS3()` 内存假 S3（按 path-style 解析 URL），覆盖了配置保存、密钥加密落盘、上传/下载/删除路由、列表合并、切回 R2 后旧文件仍可读。改存储源相关代码时先跑它。
+测试：`test.mjs` 里的 `makeFakeS3()` 内存假 S3（按 path-style 解析 URL、支持分片、桶名即隔离维度）覆盖了
+配置保存、密钥加密落盘、多源同时上传、按源列表/搜索/删除、同名文件两源各一份、切 `uploadTo` 后只写新目标、
+分片每目标一个会话、删源报告孤儿记录、老调用形状兼容，以及 `files` 单主键→复合主键的**结构迁移**。
+改存储源相关代码时先跑它。
 
 ## 12. 元数据层（D1）
 
@@ -265,11 +289,17 @@ S3 侧的硬限制（都已处理，改的时候别改回去）：
 
 ## 13. WebDAV
 
-挂载点 `/dav`，实现在 `handleWebdav` 附近（搜索 `davAuthenticate` 就能定位）。三条容易踩的：
+挂载点 `/dav`，实现在 `handleWebdav` 附近（搜索 `davAuthenticate` 就能定位）。四条容易踩的：
 
 1. **路由必须排在页面兜底之前**：`if (method === 'GET' && !path.startsWith('/api/')) return await servePage(env);` 会把 `GET /dav/...` 当成前端页面。同时全局的 `if (method === 'OPTIONS') return corsResponse(null);` 要显式排除 `/dav`，否则 WebDAV 客户端拿不到 `DAV:` / `Allow:` 头。
 2. **204 不能带 body**：`new Response('', { status: 204 })` 会直接抛 `Invalid response status code`，`davEmpty()` 里对 204/205/304 用 `null`。
-3. **写操作必须复用网页端那套底层函数**（`uploadTarget` / `upsertFileMeta` / `deleteFileMeta` / `renameFileMeta` / `fixupSharesForMove`），否则 WebDAV 传的文件网页里看不见、分享链接也会断。锁只用 D1 的 `dav_locks` 表记录，够满足 Windows/Office 的 LOCK 往返，不做精细互斥。
+3. **写操作必须复用网页端那套底层函数**（`upsertFileMeta` / `deleteFileMeta` / `renameFileMeta` / `fixupSharesForMove`），否则 WebDAV 传的文件网页里看不见、分享链接也会断。锁只用 D1 的 `dav_locks` 表记录，够满足 Windows/Office 的 LOCK 往返，不做精细互斥。
+4. **WebDAV 是多存储源的唯一单源例外（本期限制）**：`handleWebdav` 每个请求开头解析一次
+   `const davSrc = (await loadStorageSettings(env)).viewSrc;`，然后**显式把 `src` 传进每个 `davXxx` 函数**
+   （`davStatFile` / `davExists` / `davListChildren` / `davPropfind` / `davGet` / `davPut` / `davDelete` /
+   `davMkcol` / `davMoveCopy`）。所以挂载点里只有 `viewSrc` 那个源的文件；通过 WebDAV 写入 / 建目录也只落
+   `viewSrc`（**不写 `uploadTo`**）；`MOVE`/`COPY` 也只在该源内搬。
+   新增 WebDAV 功能时**别再用不带 src 的 `bucketForKey(env, key)`**，否则行为会随 viewSrc 漂移。
 
 测试在 `test/test.mjs` 的「WebDAV」段：覆盖 401/权限隔离/内部 key 拦截/MKCOL/PUT+元数据/GET+Range/MOVE/COPY/LOCK 写保护/递归删除。
 

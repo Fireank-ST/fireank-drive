@@ -229,12 +229,33 @@ console.log((!clientJs.includes('hashGenPassword') ? 'OK   ' : 'FAIL ') + 'clien
 
 // 设置面板（用户 / 文件 / 存储 / 安全 四分栏）
 for (const marker of ['settings-panel', 'switchSettingsPane', 'paneUsers', 'paneFiles', 'paneStorage', 'paneSecurity', 'panePasskeys',
-  'id="storageSource"', 'id="s3Endpoint"', 'id="s3Bucket"', 'id="s3SecretKey"', 'id="storageSaveBtn"',
+  'id="storageSourceList"', 'id="s3Name"', 'id="s3Endpoint"', 'id="s3Bucket"', 'id="s3SecretKey"', 'id="storageSaveBtn"',
+  'id="storageTestBtn"', 'id="storageCancelBtn"', 'id="s3FormTitle"',
   'function saveStorageSettings', 'function testStorageConnection', 'function loadSettings', 'function renderSecurityStatus',
+  'function renderStorageSourceList', 'function editStorageSource', 'function deleteStorageSource',
+  'function toggleStorageTarget', 'function resetS3Form', 'function switchStorageSource', 'function withSrc',
   '/api/admin/settings']) {
   console.log((clientJs.includes(marker) || html.includes(marker) ? 'OK   ' : 'MISS ') + 'settings panel has ' + marker);
 }
 console.log((!clientJs.includes('switchAdminTab') ? 'OK   ' : 'FAIL ') + '旧 switchAdminTab 已移除');
+// 多存储源前端的关键语义：三种 action 都要能被调用到，且「保存配置」与「切写入源」文案分开
+for (const marker of ['action: "save-source"', 'action: "delete-source"',
+  'action: "set-targets"', 'action: "set-view"',
+  '已保存配置', '已切换写入源', 'src-target-cb']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
+}
+// 切源要联动文件列表：switchStorageSource 里必须重新 loadFiles(currentPrefix)
+console.log((/function switchStorageSource[\s\S]{0,400}loadFiles\(currentPrefix\)/.test(clientJs)
+  ? 'OK   ' : 'FAIL ') + '★ 切换存储源会重新加载文件列表');
+// 列表/下载请求都要带当前源
+console.log((clientJs.includes('params.set("src", storageSrc)') ? 'OK   ' : 'FAIL ') + '★ /api/files 带 src');
+console.log((clientJs.includes('function withSrc') && /withSrc\("\/api\/file\//.test(clientJs)
+  ? 'OK   ' : 'FAIL ') + '★ 下载链接带 src');
+// 移动端样式只能有一个 (max-width:768px) 块（重复会让移动端样式错乱）
+const media768 = (html.match(/@media\s*\(max-width:768px\)/g) || []).length;
+console.log((media768 === 1 ? 'OK   ' : 'FAIL ') + '只有一个 @media(max-width:768px) 块（实际 ' + media768 + ' 个）');
+// 前端块里不能出现反引号 / ${（会被外层 String.raw 吞掉）
+console.log((!/\$\{/.test(clientJs) ? 'OK   ' : 'FAIL ') + 'client JS 里没有模板插值 ${');
 // S3 相关实现细节（后端源码断言）
 for (const marker of ['function s3Send', 'AWS4-HMAC-SHA256', 'function sealSecret', 'function openSecret',
   'function listData', 'async function uploadTarget', 'function bucketForKey']) {

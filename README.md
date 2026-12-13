@@ -80,12 +80,17 @@
 - **WebDAV**：Windows 资源管理器 / macOS Finder / rclone 可以直接挂载成网络驱动器（见 [WebDAV](#webdav挂载成网络驱动器)）
 - 右上角「设置」打开分栏面板：**用户 / 文件 / 存储 / 外观 / 安全 / 通行密钥** 六类（关闭按钮在标题栏右上角，`Esc` 也能关）
 - 用户：增删普通用户；文件：全站文件列表 + 公开/私有切换
-- **存储源**：新上传可写入 R2 或任意 **S3 兼容存储**（AWS S3 / R2 的 S3 端点 / MinIO / B2…）
-  - 已有文件按各自的来源读取，**切换存储源不会丢文件**（双源共存）
-- **保存 S3 凭证**和**把新上传切到 S3** 是两件事：在「设置 → 存储」里填完凭证点保存就会落库（用量栏不再显示"尚未接入"），
-  「新上传写入」下拉只决定新文件写到哪；想切回来把下拉改回 R2 保存即可，S3 配置会保留
-  - S3 的 Secret 用 AES-GCM 加密后存进 R2，页面只回显打码后的 Access Key
+- **存储源（多源）**：文件字节可以同时写到 **多个存储源**——内置的 R2，加上任意多个 **S3 兼容存储**（AWS S3 / R2 的 S3 端点 / MinIO / B2…）
+  - 「设置 → 存储」里是一张源列表：名字、类型、文件数 / 占用、**「写入」复选框**（= 上传目标，可多选）、编辑 / 删除
+  - 勾了「写入」的源，**每次上传都会各写一份**（普通上传与分片上传都是）
+  - 已有文件按各自记录的源读取；**增删源、改上传目标都不会让旧文件失联**
+  - R2 是内置源（id 固定 `r2`）：不可编辑、不可删除
+  - 进度条右边的选择器切的是**当前显示哪个源**（文件列表、搜索、详情、下载都跟着它走）
+- **「保存配置」和「切换写入源」是两件事**：保存一个 S3 源只落库（提示「已保存配置…」），
+  要让它参与上传得勾上它的「写入」复选框（提示「已切换写入源…」）
+  - S3 的 Secret 用 AES-GCM 加密后存进 D1，页面只回显打码后的 Access Key
   - 带「测试连接」，保存前就能验证 Endpoint / 桶名 / 密钥是否可用
+  - 删除源**不会删除**该源上已有的文件（桶里的字节和 D1 记录都留着），只是界面不再列出；重新添加会得到新 id，无法自动认回旧记录
 - **外观**：主题色（6 个预设 + 任意 #RRGGBB）与标题（站点标题 + 登录页副标题）；保存后立即生效，主题色同时作用于登录页
 - 安全：会话签名来源、密码哈希状态、Turnstile 状态，以及一键生成管理员密码哈希
 - 通行密钥：注册 / 删除本机凭据（原来在顶栏单独开弹窗，现在并进设置里）
@@ -346,6 +351,12 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 - 上传的文件**立刻**出现在网页里，反过来也一样——元数据只有一套（D1）
 - 鉴权是 HTTP Basic，**必须走 HTTPS**（Cloudflare 域名本身就有 TLS；本地 `http` 仅用于调试）
 
+> **多存储源下的限制（本期）**：WebDAV **只在一个源上工作**——即「设置 → 存储」里
+> `viewSrc` 指向的那个源（也是网页进度条选择器当前显示的源）。挂载点里看不到别的源上的文件，
+> 通过 WebDAV 写入 / 新建的目录也只落在 `viewSrc`，不会像网页端上传那样写进 `uploadTo` 的所有目标。
+> 想在别的源上操作，先在网页上把显示源切过去。
+> `MOVE` / `COPY` 同样只在这一个源内搬动（连「目标位置是否已存在」也只检查该源）。
+
 > Windows 自带客户端对大文件不友好（3 GB 上限、超时短）。传大文件建议用 rclone，它支持断点与并发。
 
 ## API
@@ -373,12 +384,12 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/files?prefix=&limit=` | 列出目录（`folders` + `files`） |
-| GET | `/api/info?key=` | 单文件元信息 |
-| GET | `/api/storage` | 存储用量（`source` 为 `cloudflare` 或 `local`，见上文「用量条的数据从哪来」） |
-| GET | `/api/search?q=` | 按文件名搜索（权限过滤，最多 200 条 / 扫 5000 个对象） |
-| POST | `/api/upload` | 普通上传（multipart，可多文件） |
-| POST | `/api/upload/multipart/init` | 分片上传：初始化 |
+| GET | `/api/files?prefix=&limit=&src=` | 列出目录（`folders` + `files`）。`src` 省略时用设置里的 `viewSrc` |
+| GET | `/api/info?key=&src=` | 单文件元信息（按 `src` 找，默认 `viewSrc`） |
+| GET | `/api/storage?src=&fresh=` | 存储用量：一次只返回一个源（`current` 是源 id，`currentType` 为 `r2`/`s3`，`sources` 列出全部源） |
+| GET | `/api/search?q=&src=` | 按文件名搜索（权限过滤，最多 200 条 / 扫 5000 个对象；只搜 `src` 这一个源） |
+| POST | `/api/upload` | 普通上传（multipart，可多文件）——写 `uploadTo` 里的**每一个**源 |
+| POST | `/api/upload/multipart/init` | 分片上传：初始化——每个目标源各建一个会话，返回 `targets:[{src,uploadId}]` |
 | GET | `/api/upload/multipart/status?uploadId=` | 分片上传：查询已传分片（断点续传用，返回 `{key, src, parts[]}`；会话不存在返回 404 `MPU_GONE`） |
 | POST | `/api/upload/multipart/part?key=&uploadId=&partNumber=` | 分片上传：传分片（body 为原始二进制） |
 | POST | `/api/upload/multipart/complete` | 分片上传：完成 |
@@ -404,11 +415,22 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 | GET | `/api/admin/files` | 全部文件元数据（所有者 / 公开状态） |
 | POST | `/api/admin/files/publish` | 公开 / 取消公开，body `{key, published}` |
 | POST | `/api/admin/hash-password` | 一键生成 `ADMIN_PASSWORD` 的哈希并写进 D1（已设环境变量哈希时拒绝；body `{clear:true}` 可回退） |
-| GET | `/api/admin/settings` | 设置面板数据（存储源状态 + 外观 + 安全状态，**不含任何密钥**） |
-| POST | `/api/admin/settings/storage` | 保存存储源（**带了 S3 字段就会存配置，`source` 只决定新上传写哪里**），body `{source, endpoint?, region?, bucket?, accessKeyId?, secretAccessKey?, pathStyle?}` |
-| POST | `/api/admin/settings/storage/test` | 用请求里的配置（或已保存配置）试连一次 S3 |
+| GET | `/api/admin/settings` | 设置面板数据（`storage.sources[]` 含每源文件数/占用/是否上传目标 + 外观 + 安全状态，**不含任何密钥**） |
+| POST | `/api/admin/settings/storage` | 存储源管理，action 式（见下）；**不带 `action` 时按老语义处理** |
+| POST | `/api/admin/settings/storage/test` | 用请求里的配置（或已保存的那个源，可带 `id`）试连一次 S3 |
 | POST | `/api/admin/appearance` | 保存外观，body `{accent, title, subtitle}`（accent 必须 #RRGGBB，title 1–40 字，subtitle 0–80 字） |
-| POST | `/api/mkdir` | 新建文件夹，body `{name, prefix}` |
+| POST | `/api/mkdir` | 新建文件夹，body `{name, prefix}`（占位对象写到每个上传目标） |
+
+`POST /api/admin/settings/storage` 的四种 action：
+
+| action | body | 作用 |
+|---|---|---|
+| `save-source` | `{action, id?, name, endpoint, region, bucket, accessKeyId, secretAccessKey?, pathStyle}` | 新增（无 `id`）或编辑一个 S3 源。**不改上传目标**。`Secret` 留空 = 沿用已保存的 |
+| `delete-source` | `{action, id}` | 删一个 S3 源（R2 拒绝）。返回 `orphanFiles` = 该源上还剩多少条文件记录 |
+| `set-targets` | `{action, uploadTo:[id...]}` | 改上传目标（至少一个，且必须都存在） |
+| `set-view` | `{action, id}` | 改默认显示源（列表 / WebDAV 都跟它走） |
+
+老调用 `{source:'s3', endpoint, ...}` 仍然兼容：存/更新那个 S3 源并把上传目标与视图切过去；`{source:'r2'}` 则切回 R2。
 
 > WebDAV 是单独挂载点：`/dav/<路径>`，用 Basic 认证，方法和语义见上面的 [WebDAV](#webdav挂载成网络驱动器)。
 
@@ -490,7 +512,7 @@ node tools/hash-admin-password.mjs '密码'
 - **XSS**：用户数据进 DOM 前过 `escapeHtml`（文本）/ `escapeAttr`（属性）；事件全部走 `data-*` + 事件委托，不用内联 `onclick`
 - **HTML 运行模式**：`<iframe sandbox="allow-scripts">`，不给 `allow-same-origin` → 空源，拿不到 cookie / localStorage / 父页面 DOM
 - **内部 key 隔离**：`_users/`、`_shares/`、`_requests/`、`_attempts/`、`_settings/`、`_files_meta.json`、`_storage_meta.json` 不出现在列表、搜索或任何公开端点
-- **S3 凭证加密**：Access Key / Secret 存 R2 前用 AES-GCM 加密，密钥由 `TOKEN_SECRET`（或 `ADMIN_PASSWORD`）派生；`/api/admin/settings` 只回显打码后的 Access Key，从不回传 Secret
+- **S3 凭证加密**：Access Key / Secret 存 D1 前用 AES-GCM 加密，密钥由 `TOKEN_SECRET`（或 `ADMIN_PASSWORD`）派生；`/api/admin/settings` 只回显打码后的 Access Key，从不回传 Secret
 
 **安全模型与边界**
 
@@ -513,6 +535,8 @@ node tools/hash-admin-password.mjs '密码'
 - **文档预览依赖 CDN**：首次预览需联网加载 pdf.js / marked / mammoth / jszip
 - **中国内地访问**：`.workers.dev` 域名不通，需绑自定义域名
 - **单次请求体 ~100MB**：普通上传一次提交的所有文件之和不能超；超过请用分片（登录用户可用）。文件请求的上传**不分片**，实际可用上限受此约束（额度标称 750MB）
+- **多源上传是全或无**：勾了多个上传目标时，只要有一个源写失败，这次上传就整体报错（不会「部分成功」而让人误以为都写进去了）
+- **WebDAV 单源**：只操作 `viewSrc` 那一个源，详见上面 WebDAV 一节
 - **用量条不做强制配额**：配了 CF 凭据就是真实桶用量（Analytics，有小时级延迟），没配则是本地累计计数；两种情况都只是显示，超了不会阻止上传
 - **桶用量查询要走 GraphQL**：需要额外配 `CF_ACCOUNT_ID` / `CF_API_TOKEN` / `R2_BUCKET_NAME`，且数据最多保留 31 天、按小时聚合
 - **S3 只搬文件字节**：用户、分享、文件索引这些控制面永远在 D1；换掉 `TOKEN_SECRET` 会导致已存的 S3 密钥解不开，需要去面板重新填一次 Secret

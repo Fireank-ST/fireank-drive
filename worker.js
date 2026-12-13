@@ -246,7 +246,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.13';
+const BUILD = '2026-12-13.14';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -650,8 +650,11 @@ async function davLockGuard(env, key, request) {
   return davEmpty(423);
 }
 
-async function davStatFile(env, key) {
-  const bucket = await bucketForKey(env, key);
+// WebDAV 这一期只在一个源上工作（settings.viewSrc）：
+// 挂载点里看不到别的源上的文件，写进去的文件也只落在 viewSrc。
+// src 由 handleWebdav 解析后显式传下来，避免每个函数各查一次设置。
+async function davStatFile(env, key, src) {
+  const bucket = await dataBucketFor(env, src);
   let info = null;
   try { info = await bucket.head(key); } catch (e) { info = null; }
   if (!info) {
@@ -663,17 +666,17 @@ async function davStatFile(env, key) {
   return info;
 }
 
-async function davExists(env, key) {
+async function davExists(env, key, src) {
   if (!key) return true; // 根
   if (key.endsWith('/')) {
-    const res = await listData(env, { prefix: key, delimiter: '/', limit: 1 });
+    const res = await listData(env, { prefix: key, delimiter: '/', limit: 1, src: src });
     if ((res.objects || []).length > 0 || (res.delimitedPrefixes || []).length > 0) return true;
-    const bucket = await bucketForKey(env, key);
+    const bucket = await dataBucketFor(env, src);
     let obj = null;
     try { obj = await bucket.head(key); } catch (e) { obj = null; }
     return !!obj;
   }
-  return !!(await davStatFile(env, key));
+  return !!(await davStatFile(env, key, src));
 }
 
 function davLockDiscovery(lock) {
@@ -718,11 +721,11 @@ function hashCode(str) {
   return h;
 }
 
-async function davListChildren(env, prefix, session, meta) {
+async function davListChildren(env, prefix, session, meta, src) {
   const out = [];
   let cursor = undefined;
   while (out.length < DAV_MAX_CHILDREN) {
-    const opts = { prefix: prefix, delimiter: '/', limit: 1000 };
+    const opts = { prefix: prefix, delimiter: '/', limit: 1000, src: src };
     if (cursor) opts.cursor = cursor;
     const res = await listData(env, opts);
     const prefixes = res.delimitedPrefixes || [];
@@ -747,21 +750,21 @@ async function davListChildren(env, prefix, session, meta) {
   return out;
 }
 
-async function davPropfind(request, env, key, session) {
+async function davPropfind(request, env, key, session, src) {
   const depth = String(request.headers.get('Depth') || '1').toLowerCase();
-  const meta = await loadFileMeta(env);
+  const meta = await loadFileMeta(env, src);
   let body = '<?xml version="1.0" encoding="utf-8"?>\n<D:multistatus xmlns:D="DAV:">';
 
   if (key && !key.endsWith('/')) {
-    const info = await davStatFile(env, key);
+    const info = await davStatFile(env, key, src);
     if (!info) return davEmpty(404);
     if (!canAccessFile(meta, key, session.username, session.role)) return davEmpty(403);
     body += davPropResponse(key, info, await davActiveLockFor(env, key));
   } else {
-    if (!(await davExists(env, key))) return davEmpty(404);
+    if (!(await davExists(env, key, src))) return davEmpty(404);
     body += davPropResponse(key, null, await davActiveLockFor(env, key));
     if (depth !== '0') {
-      const children = await davListChildren(env, key, session, meta);
+      const children = await davListChildren(env, key, session, meta, src);
       for (let i = 0; i < children.length; i++) {
         body += davPropResponse(children[i].key, children[i].info, await davActiveLockFor(env, children[i].key));
       }
@@ -772,12 +775,12 @@ async function davPropfind(request, env, key, session) {
   return davXmlResponse(body, 207);
 }
 
-async function davGet(request, env, key, session, headOnly) {
+async function davGet(request, env, key, session, headOnly, src) {
   if (!key || key.endsWith('/')) return davEmpty(404);
-  const meta = await loadFileMeta(env);
+  const meta = await loadFileMeta(env, src);
   if (!canAccessFile(meta, key, session.username, session.role)) return davEmpty(404);
   if (headOnly) {
-    const info = await davStatFile(env, key);
+    const info = await davStatFile(env, key, src);
     if (!info) return davEmpty(404);
     return new Response(null, {
       status: 200,
@@ -788,104 +791,93 @@ async function davGet(request, env, key, session, headOnly) {
       })
     });
   }
-  return await serveR2Object(request, env, key);
+  return await serveR2Object(request, env, key, { src: src });
 }
 
-async function davPut(request, env, key, session) {
+async function davPut(request, env, key, session, src) {
   if (!key || key.endsWith('/')) return davEmpty(409);
   if (isInternalKey(key)) return davEmpty(403);
   const guard = await davLockGuard(env, key, request);
   if (guard) return guard;
 
-  const meta = await loadFileMeta(env);
+  const meta = await loadFileMeta(env, src);
   const existing = (meta.files || {})[key];
   if (existing && session.role !== 'admin' && existing.owner !== session.username) return davEmpty(403);
 
-  const target = await uploadTarget(env);
+  const bucket = await dataBucketFor(env, src);
   const contentType = request.headers.get('Content-Type') || davMime(key);
   const declared = parseInt(request.headers.get('Content-Length') || '0', 10) || 0;
   let size = declared;
   try {
-    const obj = await target.bucket.put(key, request.body, { httpMetadata: { contentType: contentType } });
+    const obj = await bucket.put(key, request.body, { httpMetadata: { contentType: contentType } });
     if (obj && typeof obj.size === 'number') size = obj.size;
   } catch (e) {
     return davEmpty(507);
   }
   // 有些实现 put 不回 size（测试用的内存桶就是），补一次 head，别把元数据记成 0
   if (!size) {
-    const info = await davStatFile(env, key);
+    const info = await davStatFile(env, key, src);
     if (info && typeof info.size === 'number') size = info.size;
   }
 
   await upsertFileMeta(env, key, {
     owner: existing && existing.owner ? existing.owner : session.username,
     uploaded: new Date().toISOString(),
-    src: target.src,
+    src: src,
     published: existing ? existing.published : 0
   }, size);
 
   return davEmpty(existing ? 204 : 201);
 }
 
-async function davDelete(env, key, session) {
+async function davDelete(env, key, session, src) {
   if (!key) return davEmpty(403);           // 不能删根
   if (isInternalKey(key)) return davEmpty(403);
 
-  const meta = await loadFileMeta(env);
+  const bucket = await dataBucketFor(env, src);
+  const meta = await loadFileMeta(env, src);
 
   if (key.endsWith('/')) {
     // 文件夹递归删除：仅管理员（和网页端一致）
     if (session.role !== 'admin') return davEmpty(403);
-    if (!(await davExists(env, key))) return davEmpty(404);
+    if (!(await davExists(env, key, src))) return davEmpty(404);
     for (let round = 0; round < 200; round++) {
-      const listed = await listData(env, { prefix: key, limit: 1000 });
+      const listed = await listData(env, { prefix: key, limit: 1000, src: src });
       const objects = listed.objects || [];
       if (!objects.length) break;
-      const bySrc = { r2: [], s3: [] };
-      for (let i = 0; i < objects.length; i++) {
-        const k = objects[i].key;
-        const fm = (meta.files || {})[k];
-        bySrc[fm && fm.src === 's3' ? 's3' : 'r2'].push(k);
-      }
-      const keys = [];
-      for (const src of ['r2', 's3']) {
-        if (!bySrc[src].length) continue;
-        const bucket = await dataBucketFor(env, src);
-        await bucket.delete(bySrc[src]);
-        keys.push.apply(keys, bySrc[src]);
-      }
-      await deleteFileMeta(env, keys);
+      const keys = objects.map(function(o) { return o.key; });
+      await bucket.delete(keys);
+      await deleteFileMeta(env, keys, src);
       if (objects.length < 1000) break;
     }
-    const ownBucket = await bucketForKey(env, key);
-    await ownBucket.delete(key);
+    await bucket.delete(key);
+    await deleteFileMeta(env, key, src);
     return davEmpty(204);
   }
 
   const existing = (meta.files || {})[key];
   if (!existing) {
-    if (!(await davStatFile(env, key))) return davEmpty(404);
+    if (!(await davStatFile(env, key, src))) return davEmpty(404);
     if (session.role !== 'admin') return davEmpty(403);
   } else if (session.role !== 'admin' && existing.owner !== session.username) {
     return davEmpty(403);
   }
-  const bucket = await bucketForKey(env, key);
   await bucket.delete(key);
-  await deleteFileMeta(env, [key]);
+  await deleteFileMeta(env, key, src);
   return davEmpty(204);
 }
 
-async function davMkcol(env, key, session) {
+async function davMkcol(env, key, session, src) {
   if (!key) return davEmpty(405);
   if (!key.endsWith('/')) key += '/';
   if (isInternalKey(key)) return davEmpty(403);
-  if (await davExists(env, key)) return davEmpty(405);
-  const target = await uploadTarget(env);
-  await target.bucket.put(key, new Uint8Array(0), { httpMetadata: { contentType: 'application/x-directory' } });
+  if (await davExists(env, key, src)) return davEmpty(405);
+  const bucket = await dataBucketFor(env, src);
+  await bucket.put(key, new Uint8Array(0), { httpMetadata: { contentType: 'application/x-directory' } });
   return davEmpty(201);
 }
 
-async function davMoveCopy(request, env, key, session, isCopy) {
+async function davMoveCopy(request, env, key, session, isCopy, src) {
   if (!key) return davEmpty(403);
   if (isInternalKey(key)) return davEmpty(403);
 
@@ -905,13 +897,14 @@ async function davMoveCopy(request, env, key, session, isCopy) {
   if (isFolder && destKey.indexOf(key) === 0) return davEmpty(409);
 
   const overwrite = String(request.headers.get('Overwrite') || 'T').toUpperCase() !== 'F';
-  if (!overwrite && (await davExists(env, destKey))) return davEmpty(412);
+  if (!overwrite && (await davExists(env, destKey, src))) return davEmpty(412);
 
   const guard = await davLockGuard(env, key, request);
   if (guard) return guard;
 
-  const meta = await loadFileMeta(env);
-  const created = !(await davExists(env, key));
+  const meta = await loadFileMeta(env, src);
+  const bucket = await dataBucketFor(env, src);
+  const created = !(await davExists(env, key, src));
 
   if (isFolder) {
     if (session.role !== 'admin') return davEmpty(403);
@@ -921,66 +914,54 @@ async function davMoveCopy(request, env, key, session, isCopy) {
 
     let moved = 0;
     for (let round = 0; round < 200; round++) {
-      const listed = await listData(env, { prefix: key, limit: 1000 });
+      const listed = await listData(env, { prefix: key, limit: 1000, src: src });
       const objects = listed.objects || [];
       if (!objects.length) break;
+      const movedKeys = [];
       for (let i = 0; i < objects.length; i++) {
         const srcKey = objects[i].key;
         const nextKey = destKey + srcKey.slice(key.length);
-        const fm = (meta.files || {})[srcKey];
-        const src = fm && fm.src === 's3' ? 's3' : 'r2';
-        const bucket = await dataBucketFor(env, src);
         const obj = await bucket.get(srcKey);
         if (!obj) continue;
         await bucket.put(nextKey, obj.body, { httpMetadata: obj.httpMetadata });
-        if (fm) await renameFileMeta(env, srcKey, nextKey);
-        if (!isCopy) await bucket.delete(srcKey);
+        await renameFileMeta(env, srcKey, nextKey, src);
+        movedKeys.push(srcKey);
         moved++;
       }
+      if (!isCopy) await bucket.delete(movedKeys);
       if (objects.length < 1000) break;
     }
     if (!isCopy) {
-      const oldBucket = await bucketForKey(env, key);
-      await oldBucket.delete(key);
+      await bucket.delete(key);
       await fixupSharesForMove(env, key, destKey, true);
     }
-    const target = await uploadTarget(env);
-    await target.bucket.put(destKey, new Uint8Array(0), { httpMetadata: { contentType: 'application/x-directory' } });
+    await bucket.put(destKey, new Uint8Array(0), { httpMetadata: { contentType: 'application/x-directory' } });
     return davEmpty(isCopy ? 201 : (moved ? 201 : 204));
   }
 
-  const info = await davStatFile(env, key);
+  const info = await davStatFile(env, key, src);
   if (!info) return davEmpty(404);
   const fm = (meta.files || {})[key];
   if (session.role !== 'admin' && (!fm || fm.owner !== session.username)) {
     if (!(fm && fm.published)) return davEmpty(403);
   }
 
-  const src = fm && fm.src === 's3' ? 's3' : 'r2';
-  const bucket = await dataBucketFor(env, src);
   const obj = await bucket.get(key);
   if (!obj) return davEmpty(404);
 
-  // 复制留在原存储源；移动写当前上传源
-  let putter = bucket;
-  let putSrc = src;
-  if (!isCopy) {
-    const target = await uploadTarget(env);
-    putter = target.bucket;
-    putSrc = target.src;
-  }
-  const putResult = await putter.put(destKey, obj.body, { httpMetadata: obj.httpMetadata });
+  const putResult = await bucket.put(destKey, obj.body, { httpMetadata: obj.httpMetadata });
   const size = putResult && typeof putResult.size === 'number' ? putResult.size : (info.size || 0);
+  // COPY/MOVE 都留在同一个源内（WebDAV 只操作 viewSrc）
   await upsertFileMeta(env, destKey, {
     owner: fm && fm.owner ? fm.owner : session.username,
     uploaded: new Date().toISOString(),
-    src: putSrc,
+    src: src,
     published: fm ? fm.published : 0
   }, size);
 
   if (!isCopy) {
     await bucket.delete(key);
-    await deleteFileMeta(env, [key]);
+    await deleteFileMeta(env, key, src);
     await fixupSharesForMove(env, key, destKey, false);
   }
   return davEmpty(201);
@@ -1065,17 +1046,20 @@ async function handleWebdav(request, env, path) {
   if (key === null) return davEmpty(400);
   if (key && isInternalKey(key)) return davEmpty(403);
 
+  // WebDAV 只在一个源上工作：设置里的 viewSrc（见 AGENTS.md §13 的限制说明）
+  const davSrc = (await loadStorageSettings(env)).viewSrc;
+
   const method = request.method;
 
-  if (method === 'PROPFIND') return await davPropfind(request, env, key, auth);
+  if (method === 'PROPFIND') return await davPropfind(request, env, key, auth, davSrc);
   if (method === 'PROPPATCH') return await davProppatch(env, key, request);
-  if (method === 'GET') return await davGet(request, env, key, auth, false);
-  if (method === 'HEAD') return await davGet(request, env, key, auth, true);
-  if (method === 'PUT') return await davPut(request, env, key, auth);
-  if (method === 'DELETE') return await davDelete(env, key, auth);
-  if (method === 'MKCOL') return await davMkcol(env, key, auth);
-  if (method === 'MOVE') return await davMoveCopy(request, env, key, auth, false);
-  if (method === 'COPY') return await davMoveCopy(request, env, key, auth, true);
+  if (method === 'GET') return await davGet(request, env, key, auth, false, davSrc);
+  if (method === 'HEAD') return await davGet(request, env, key, auth, true, davSrc);
+  if (method === 'PUT') return await davPut(request, env, key, auth, davSrc);
+  if (method === 'DELETE') return await davDelete(env, key, auth, davSrc);
+  if (method === 'MKCOL') return await davMkcol(env, key, auth, davSrc);
+  if (method === 'MOVE') return await davMoveCopy(request, env, key, auth, false, davSrc);
+  if (method === 'COPY') return await davMoveCopy(request, env, key, auth, true, davSrc);
   if (method === 'LOCK') return await davLock(request, env, key, auth);
   if (method === 'UNLOCK') return await davUnlock(request, env, key);
 
@@ -1171,14 +1155,16 @@ CREATE TABLE IF NOT EXISTS passkeys (
 );
 CREATE INDEX IF NOT EXISTS idx_passkeys_user ON passkeys(username);
 CREATE TABLE IF NOT EXISTS files (
-  key TEXT PRIMARY KEY,
+  key TEXT NOT NULL,
   owner TEXT,
   published INTEGER NOT NULL DEFAULT 0,
   uploaded TEXT,
   src TEXT NOT NULL DEFAULT 'r2',
-  size INTEGER NOT NULL DEFAULT 0
+  size INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (key, src)
 );
 CREATE INDEX IF NOT EXISTS idx_files_owner ON files(owner);
+CREATE INDEX IF NOT EXISTS idx_files_src ON files(src);
 CREATE TABLE IF NOT EXISTS shares (
   id TEXT PRIMARY KEY,
   file_key TEXT NOT NULL,
@@ -1190,7 +1176,8 @@ CREATE TABLE IF NOT EXISTS shares (
   expires_at TEXT,
   expire_hours INTEGER NOT NULL DEFAULT 0,
   passcode_hash TEXT NOT NULL DEFAULT '',
-  passcode_salt TEXT NOT NULL DEFAULT ''
+  passcode_salt TEXT NOT NULL DEFAULT '',
+  src TEXT NOT NULL DEFAULT 'r2'
 );
 CREATE INDEX IF NOT EXISTS idx_shares_creator ON shares(created_by);
 CREATE TABLE IF NOT EXISTS requests (
@@ -1202,7 +1189,8 @@ CREATE TABLE IF NOT EXISTS requests (
   expires_at TEXT,
   expire_hours INTEGER NOT NULL DEFAULT 0,
   file_count INTEGER NOT NULL DEFAULT 0,
-  bytes_used INTEGER NOT NULL DEFAULT 0
+  bytes_used INTEGER NOT NULL DEFAULT 0,
+  src TEXT NOT NULL DEFAULT 'r2'
 );
 CREATE INDEX IF NOT EXISTS idx_requests_creator ON requests(created_by);
 CREATE TABLE IF NOT EXISTS attempts (
@@ -1244,10 +1232,91 @@ CREATE TABLE IF NOT EXISTS mpu (
 );
 `;
 
-// 按 DB 实例记录「建过表 / 查过旧数据」，而不是全局布尔：
+// 按 DB 实例记录「建过表 / 查过旧数据 / 做过结构迁移」，而不是全局布尔：
 // 同一个 isolate 里可能会拿到不同的 DB 绑定（测试、灰度切换），全局标记会误判。
 const d1Ready = new WeakSet();
 const d1LegacyChecked = new WeakSet();
+const d1Migrated = new WeakSet();
+
+// —— 结构迁移（多存储源） ——
+// SQLite 不能改主键，所以 files 要从 (key) 升到 (key, src) 只能「建新表 → 搬数据 → drop → rename」。
+// 判断依据是 sqlite_master 里的建表语句；整个流程可重入（中途失败下次接着跑，数据在中间表里）。
+async function d1TableSql(database, name) {
+  try {
+    const r = await database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").bind(name).first();
+    return r ? String(r.sql || '') : '';
+  } catch (e) { return ''; }
+}
+
+async function d1ColumnNames(database, table) {
+  try {
+    const res = await database.prepare('PRAGMA table_info(' + table + ')').all();
+    return (res.results || []).map(function(r) { return String(r.name); });
+  } catch (e) { return []; }
+}
+
+const FILES_PK_UPGRADE_SQL =
+  'CREATE TABLE IF NOT EXISTS files_pk_upgrade (' +
+  'key TEXT NOT NULL, owner TEXT, published INTEGER NOT NULL DEFAULT 0, ' +
+  'uploaded TEXT, src TEXT NOT NULL DEFAULT \'r2\', size INTEGER NOT NULL DEFAULT 0, ' +
+  'PRIMARY KEY (key, src))';
+
+async function migrateFilesPrimaryKey(database) {
+  const sql = await d1TableSql(database, 'files');
+  if (!sql) return;                                     // 表还没建（首次请求）→ D1_SCHEMA 已是新形状
+  // 已经是复合主键就直接过。写法固定为 PRIMARY KEY (key, src)，这里宽松匹配空白与列序。
+  if (/primary\s+key\s*\(\s*key\s*,\s*src\s*\)/i.test(sql)) return;
+
+  await database.prepare(FILES_PK_UPGRADE_SQL).run();
+
+  // 老库可能连 src 列都没有（更早的版本），按实际列拼 SELECT
+  const cols = await d1ColumnNames(database, 'files');
+  const has = function(c) { return cols.indexOf(c) >= 0; };
+  const pick = function(c, fallback) { return has(c) ? c : (fallback + ' AS ' + c); };
+  const select = [
+    'key',
+    pick('owner', 'NULL'),
+    pick('published', '0'),
+    pick('uploaded', 'NULL'),
+    has('src') ? "COALESCE(NULLIF(src, ''), 'r2')" : "'r2'",
+    pick('size', '0')
+  ].join(', ');
+  await database.prepare('INSERT OR IGNORE INTO files_pk_upgrade (key, owner, published, uploaded, src, size) ' +
+    'SELECT ' + select + ' FROM files').run();
+
+  await database.prepare('DROP TABLE files').run();
+  await database.prepare('ALTER TABLE files_pk_upgrade RENAME TO files').run();
+  await database.prepare('CREATE INDEX IF NOT EXISTS idx_files_owner ON files(owner)').run();
+  await database.prepare('CREATE INDEX IF NOT EXISTS idx_files_src ON files(src)').run();
+}
+
+// 加一列（幂等）：先试 PRAGMA，不支持 PRAGMA 的实现退回「SELECT 该列」探测。
+async function d1EnsureColumn(database, table, column, ddl) {
+  const cols = await d1ColumnNames(database, table);
+  if (cols.length) {
+    if (cols.indexOf(column) >= 0) return false;
+  } else {
+    try {
+      await database.prepare('SELECT ' + column + ' FROM ' + table + ' LIMIT 1').first();
+      return false;                                     // 能查出来说明列已存在
+    } catch (e) { /* 查不出来 → 认为缺列，往下加 */ }
+  }
+  try {
+    await database.prepare('ALTER TABLE ' + table + ' ADD COLUMN ' + ddl).run();
+    return true;
+  } catch (e) {
+    // 并发下另一个请求已经加过：再探测一次，已存在就当成功
+    const again = await d1ColumnNames(database, table);
+    if (again.indexOf(column) >= 0) return false;
+    throw e;
+  }
+}
+
+async function runSchemaMigrations(database) {
+  await migrateFilesPrimaryKey(database);
+  await d1EnsureColumn(database, 'shares', 'src', "src TEXT NOT NULL DEFAULT 'r2'");
+  await d1EnsureColumn(database, 'requests', 'src', "src TEXT NOT NULL DEFAULT 'r2'");
+}
 
 // 所有元数据访问的唯一入口：确保有绑定、建好表、旧数据已导入
 async function db(env) {
@@ -1261,6 +1330,17 @@ async function db(env) {
       .map(function(sql) { return env.DB.prepare(sql); });
     await env.DB.batch(stmts);
     d1Ready.add(env.DB);
+  }
+  if (!d1Migrated.has(env.DB)) {
+    // 先加标记再迁移：迁移抛错时本次请求会失败，但下一次请求不会再跑一遍
+    // （迁移本身可重入，靠 files_pk_upgrade 中间表兜底）。
+    d1Migrated.add(env.DB);
+    try {
+      await runSchemaMigrations(env.DB);
+    } catch (e) {
+      d1Migrated.delete(env.DB);                        // 失败就允许重试
+      throw e;
+    }
   }
   if (!d1LegacyChecked.has(env.DB)) {
     d1LegacyChecked.add(env.DB);
@@ -1386,6 +1466,18 @@ async function importLegacyR2(env) {
   for (let i = 0; i < statements.length; i += 40) {
     await env.DB.batch(statements.slice(i, i + 40));
   }
+
+  // 旧元数据里的 src 只有 'r2'|'s3' 两值。上面刚把旧的 storage 设置原样写进 settings，
+  // 这里把它按新形状迁一次，拿到那个 S3 源的真实 id，再把 src='s3' 的记录改过去。
+  // （没有 S3 源就保持原样：宁可读不出来报「源已被移除」，也不要猜一个错的后端去读。）
+  try {
+    const migrated = await loadStorageSettings(env);
+    const s3Source = migrated.sources.filter(function(s) { return s.type === 's3'; })[0];
+    if (s3Source) {
+      await env.DB.prepare('UPDATE files SET src = ? WHERE src = ?').bind(s3Source.id, 's3').run();
+      await env.DB.prepare('UPDATE mpu SET src = ? WHERE src = ?').bind(s3Source.id, 's3').run();
+    }
+  } catch (e) { /* 迁移失败不影响导入本身 */ }
 }
 
 // ============ 用户管理（D1 users） ============
@@ -1417,55 +1509,89 @@ async function saveUsers(env, users) {
 }
 
 // ============ 文件元数据（所有权 & 公开状态 & 存储来源） ============
+// 主键是 (key, src)：同一路径可以在多个源上各有一条记录，各自独立（大小、归属、公开状态）。
+// src 现在存的是**存储源 id**（'r2' 或 's3-xxxxxxxx'），不再是老的 'r2'|'s3' 两值。
 
 function fileRowToMeta(r) {
   return {
     owner: r.owner || '',
     published: !!r.published,
     uploaded: r.uploaded || '',
-    src: r.src === 's3' ? 's3' : 'r2'
+    size: Number(r.size) || 0,
+    src: String(r.src || R2_SOURCE_ID)
   };
 }
 
-// 全量（列表 / 搜索 / 管理端需要）
-async function loadFileMeta(env) {
+const FILE_META_COLS = 'key, owner, published, uploaded, src, size';
+
+// 全量（列表 / 搜索 / 管理端需要）。带 src 只取该源；不带 src 取全部源。
+// 不带 src 时同一个 key 会出现多条，后写的覆盖前面的 —— 只用于「存在性/权限」这类
+// 与源无关的判断；要按源区分必须显式传 src。
+async function loadFileMeta(env, src) {
   const database = await db(env);
-  const res = await database.prepare('SELECT key, owner, published, uploaded, src FROM files').all();
+  let res;
+  if (src) {
+    res = await database.prepare('SELECT ' + FILE_META_COLS + ' FROM files WHERE src = ?').bind(src).all();
+  } else {
+    res = await database.prepare('SELECT ' + FILE_META_COLS + ' FROM files').all();
+  }
   const files = {};
   for (const r of (res.results || [])) files[r.key] = fileRowToMeta(r);
   return { files: files };
 }
 
-// 单个（下载 / 详情 / 分享 / 删除 / 移动等热路径，O(1)）
-async function getFileMeta(env, key) {
+// 单个（下载 / 详情 / 分享 / 删除 / 移动等热路径，O(1)）。
+// 带 src → 精确那一条；不带 src → 优先 viewSrc 那条，再退到任意一条（决定「裸 key 该读哪个源」）。
+async function getFileMeta(env, key, src) {
   const database = await db(env);
-  const r = await database.prepare('SELECT key, owner, published, uploaded, src FROM files WHERE key = ?').bind(key).first();
-  return r ? fileRowToMeta(r) : null;
+  if (src) {
+    const r = await database.prepare('SELECT ' + FILE_META_COLS + ' FROM files WHERE key = ? AND src = ?')
+      .bind(key, src).first();
+    return r ? fileRowToMeta(r) : null;
+  }
+  const settings = await loadStorageSettings(env);
+  const preferred = await database.prepare('SELECT ' + FILE_META_COLS + ' FROM files WHERE key = ? AND src = ?')
+    .bind(key, settings.viewSrc).first();
+  if (preferred) return fileRowToMeta(preferred);
+  const any = await database.prepare('SELECT ' + FILE_META_COLS + ' FROM files WHERE key = ? ' +
+    'ORDER BY CASE WHEN src = \'' + R2_SOURCE_ID + '\' THEN 0 ELSE 1 END, src LIMIT 1').bind(key).first();
+  return any ? fileRowToMeta(any) : null;
 }
 
 async function upsertFileMeta(env, key, entry, size) {
   const database = await db(env);
+  const src = String((entry && entry.src) || R2_SOURCE_ID);
   await database.prepare(
     'INSERT INTO files (key, owner, published, uploaded, src, size) VALUES (?, ?, ?, ?, ?, ?) ' +
-    'ON CONFLICT(key) DO UPDATE SET owner = excluded.owner, published = excluded.published, ' +
-    'uploaded = excluded.uploaded, src = excluded.src, size = excluded.size'
+    'ON CONFLICT(key, src) DO UPDATE SET owner = excluded.owner, published = excluded.published, ' +
+    'uploaded = excluded.uploaded, size = excluded.size'
   ).bind(key, (entry && entry.owner) || '', entry && entry.published ? 1 : 0,
-    (entry && entry.uploaded) || '', entry && entry.src === 's3' ? 's3' : 'r2', Number(size) || 0).run();
+    (entry && entry.uploaded) || '', src, Number(size) || 0).run();
 }
 
-async function deleteFileMeta(env, keys) {
+// 带 src → 只删该源那份；不带 src → 把这个 key 在所有源上的记录都删掉
+// （网页端「删文件不带 src」= 彻底删掉这个路径的全部副本，行为固定可预期）
+async function deleteFileMeta(env, keys, src) {
   const database = await db(env);
   const list = Array.isArray(keys) ? keys : [keys];
   if (!list.length) return;
-  const stmts = list.map(function(k) { return database.prepare('DELETE FROM files WHERE key = ?').bind(k); });
+  const sql = src ? 'DELETE FROM files WHERE key = ? AND src = ?' : 'DELETE FROM files WHERE key = ?';
+  const stmts = list.map(function(k) {
+    return src ? database.prepare(sql).bind(k, src) : database.prepare(sql).bind(k);
+  });
   for (let i = 0; i < stmts.length; i += 50) {
     await database.batch(stmts.slice(i, i + 50));
   }
 }
 
-async function renameFileMeta(env, oldKey, newKey) {
+// 带 src → 只改该源那条；不带 src → 改这个 key 的所有副本（重命名要一起动，否则副本会分叉）
+async function renameFileMeta(env, oldKey, newKey, src) {
   const database = await db(env);
-  await database.prepare('UPDATE files SET key = ? WHERE key = ?').bind(newKey, oldKey).run();
+  if (src) {
+    await database.prepare('UPDATE files SET key = ? WHERE key = ? AND src = ?').bind(newKey, oldKey, src).run();
+  } else {
+    await database.prepare('UPDATE files SET key = ? WHERE key = ?').bind(newKey, oldKey).run();
+  }
 }
 
 async function setFilePublished(env, key, published) {
@@ -1486,9 +1612,12 @@ async function loadStorageMeta(env) {
   };
 }
 
-// 按来源加减用量，并同步 totalBytes
+// 按来源加减用量，并同步 totalBytes。
+// 注意：storage 表只有 r2_bytes / s3_bytes 两列（历史形状，不改），所以**所有非 R2 源
+// 都汇总进 s3Bytes**。这个本地计数只是 R2 的兜底（未配 CF 凭据时）与调试用；
+// 每个 S3 源自己的真实用量由 computeS3Usage 现算，不依赖这张表。
 function addStorageBytes(store, src, delta) {
-  const field = src === 's3' ? 's3Bytes' : 'r2Bytes';
+  const field = String(src || R2_SOURCE_ID) === R2_SOURCE_ID ? 'r2Bytes' : 's3Bytes';
   store[field] = Math.max(0, (store[field] || 0) + delta);
   store.totalBytes = Math.max(0, (store.totalBytes || 0) + delta);
   return store;
@@ -1623,22 +1752,26 @@ async function loadShare(env, shareId) {
     expireHours: Number(r.expire_hours) || 0,
     expiresAt: r.expires_at || null,
     passcodeHash: r.passcode_hash || '',
-    passcodeSalt: r.passcode_salt || ''
+    passcodeSalt: r.passcode_salt || '',
+    // 分享钉在创建时那个源上：同一个 key 可能在多个源各有一份，
+    // 固定住才能保证分享链接长期稳定（不会因为切了 viewSrc 就指向另一份）。
+    src: String(r.src || R2_SOURCE_ID)
   };
 }
 
 async function saveShare(env, shareId, data) {
   const database = await db(env);
   await database.prepare(
-    'INSERT INTO shares (id, file_key, file_name, file_size, file_type, created_by, created, expires_at, expire_hours, passcode_hash, passcode_salt) ' +
-    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+    'INSERT INTO shares (id, file_key, file_name, file_size, file_type, created_by, created, expires_at, expire_hours, passcode_hash, passcode_salt, src) ' +
+    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
     'ON CONFLICT(id) DO UPDATE SET file_key = excluded.file_key, file_name = excluded.file_name, ' +
     'file_size = excluded.file_size, file_type = excluded.file_type, created_by = excluded.created_by, ' +
     'created = excluded.created, expires_at = excluded.expires_at, expire_hours = excluded.expire_hours, ' +
-    'passcode_hash = excluded.passcode_hash, passcode_salt = excluded.passcode_salt'
+    'passcode_hash = excluded.passcode_hash, passcode_salt = excluded.passcode_salt, src = excluded.src'
   ).bind(shareId, data.fileKey || '', data.fileName || '', Number(data.fileSize) || 0,
     data.fileType || '', data.createdBy || '', data.created || '', data.expiresAt || null,
-    Number(data.expireHours) || 0, data.passcodeHash || '', data.passcodeSalt || '').run();
+    Number(data.expireHours) || 0, data.passcodeHash || '', data.passcodeSalt || '',
+    String(data.src || R2_SOURCE_ID)).run();
 }
 
 async function deleteShare(env, shareId) {
@@ -2280,23 +2413,23 @@ async function handleDeleteUser(request, env) {
   return jsonResponse({ success: true, username: username });
 }
 
-// 管理员：列出所有文件（含元数据）
+// 管理员：列出所有文件（含元数据）。
+// 按 (key, src) 逐行列：同一个路径在多个源上各有副本，两行都要看得到。
 async function handleAdminListFiles(env) {
-  const meta = await loadFileMeta(env);
-  const fileList = [];
-  const files = meta.files || {};
-  for (const key in files) {
-    if (files.hasOwnProperty(key)) {
-      fileList.push({
-        key: key,
-        owner: files[key].owner || '',
-        published: files[key].published || false,
-        uploaded: files[key].uploaded || ''
-      });
-    }
-  }
+  const database = await db(env);
+  const res = await database.prepare('SELECT ' + FILE_META_COLS + ' FROM files').all();
+  const fileList = (res.results || []).map(function(r) {
+    return {
+      key: r.key,
+      src: String(r.src || R2_SOURCE_ID),
+      owner: r.owner || '',
+      published: !!r.published,
+      uploaded: r.uploaded || '',
+      size: Number(r.size) || 0
+    };
+  });
   // 按上传时间倒序
-  fileList.sort(function(a, b) { return b.uploaded.localeCompare(a.uploaded); });
+  fileList.sort(function(a, b) { return String(b.uploaded).localeCompare(String(a.uploaded)); });
   return jsonResponse({ files: fileList });
 }
 
@@ -2319,44 +2452,58 @@ async function handleAdminPublishFile(request, env) {
 
 // ============ 设置面板 API（仅管理员） ============
 
+// 每个存储源上「有多少条文件记录、占多少字节」——直接按 files.src 聚合，
+// 比列桶更准（列桶连没登记的孤儿对象也会算进去）。
+async function storageSourceStats(env) {
+  const database = await db(env);
+  const map = {};
+  try {
+    const res = await database.prepare(
+      'SELECT src, COUNT(*) AS files, COALESCE(SUM(size), 0) AS bytes FROM files GROUP BY src'
+    ).all();
+    for (const r of (res.results || [])) {
+      map[String(r.src || R2_SOURCE_ID)] = { files: Number(r.files) || 0, bytes: Number(r.bytes) || 0 };
+    }
+  } catch (e) { /* 统计失败不影响设置读取 */ }
+  return map;
+}
+
 async function handleGetSettings(env) {
   const settings = await loadStorageSettings(env);
   const store = await loadStorageMeta(env);
-  const counts = await db(env).then(function(database) {
-    return database.prepare(
-      "SELECT SUM(CASE WHEN src = 's3' THEN 1 ELSE 0 END) AS s3_files, SUM(CASE WHEN src = 's3' THEN 0 ELSE 1 END) AS r2_files FROM files"
-    ).first();
-  }).catch(function() { return null; });
-  const r2Files = Number(counts && counts.r2_files) || 0;
-  const s3Files = Number(counts && counts.s3_files) || 0;
-  const s3 = settings.s3;
+  const stats = await storageSourceStats(env);
+  const sources = settings.sources.map(function(s) {
+    return publicSource(s, Object.assign({ files: 0, bytes: 0 }, stats[s.id] || {}, {
+      usable: sourceUsable(env, s),
+      isTarget: settings.uploadTo.indexOf(s.id) >= 0,
+      isView: settings.viewSrc === s.id
+    }));
+  });
   return jsonResponse({
     build: BUILD,
     storage: {
-      source: settings.source,
-      r2: { bound: !!env.MY_BUCKET, files: r2Files, bytes: store.r2Bytes || 0 },
-      s3: s3 ? {
-        configured: true,
-        endpoint: s3.endpoint,
-        region: s3.region,
-        bucket: s3.bucket,
-        accessKeyId: maskAccessKey(s3.accessKeyId),
-        pathStyle: s3.pathStyle !== false,
-        updatedAt: s3.updatedAt || ''
-      } : { configured: false },
-      s3Files: s3Files,
-      s3Bytes: store.s3Bytes || 0,
-      totalBytes: store.totalBytes || 0
+      sources: sources,
+      uploadTo: settings.uploadTo,
+      viewSrc: settings.viewSrc,
+      r2Bound: !!env.MY_BUCKET,
+      totalBytes: store.totalBytes || 0,
+      localCounters: { r2Bytes: store.r2Bytes || 0, s3Bytes: store.s3Bytes || 0 }
     },
     appearance: await loadAppearance(env),
     security: await adminSecurityInfo(env)
   });
 }
 
-async function handleSaveStorage(request, env) {
-  const body = await request.json().catch(function() { return {}; });
-  const wantsS3 = body.source === 's3';
-  const settings = await loadStorageSettings(env);
+// 校验 + 合并一个 S3 源的字段。
+// 成功 { ok:true, source, created }；失败 { ok:false, status, error }（调用方直接回这个错）。
+async function buildS3SourceFromBody(env, settings, body) {
+  const srcId = String(body.id || '').trim();
+  let target = null;
+  if (srcId) {
+    target = pickSource(settings, srcId);
+    if (!target) return { ok: false, status: 404, error: '存储源不存在' };
+    if (target.type === 'r2') return { ok: false, status: 400, error: 'R2 是内置源，不能修改' };
+  }
 
   const endpoint = String(body.endpoint || '').trim().replace(/\/+$/, '');
   const region = String(body.region || '').trim() || 'auto';
@@ -2364,32 +2511,28 @@ async function handleSaveStorage(request, env) {
   const accessKeyIdInput = String(body.accessKeyId || '').trim();
   const secretAccessKey = String(body.secretAccessKey || '').trim();
   const pathStyle = body.pathStyle !== false;
-  const touchedS3 = !!(endpoint || bucket || accessKeyIdInput || secretAccessKey);
+  const name = String(body.name || '').trim().slice(0, 40);
 
-  // 「保存 S3 配置」和「把新上传切到 S3」是两件事：
-  // 面板上填了 S3 字段就要存下来（哪怕写入源还留在 R2），否则用户会以为保存成功了，
-  // 结果用量栏一直显示「尚未接入」。
-  if (!touchedS3 && wantsS3 && !settings.s3) {
-    return jsonResponse({ error: '首次接入 S3 需要填写 Endpoint / 桶名 / Access Key / Secret' }, 400);
+  if (!/^https:\/\/[^\s?#]+$/i.test(endpoint)) {
+    return { ok: false, status: 400, error: 'Endpoint 必须是 https:// 开头的地址（不能带查询串）' };
   }
-  if (touchedS3) {
-    if (!/^https:\/\/[^\s?#]+$/i.test(endpoint)) {
-      return jsonResponse({ error: 'Endpoint 必须是 https:// 开头的地址（不能带查询串）' }, 400);
-    }
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/.test(bucket)) {
-      return jsonResponse({ error: '桶名不合法' }, 400);
-    }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,254}$/.test(bucket)) {
+    return { ok: false, status: 400, error: '桶名不合法' };
+  }
+  // 面板回显的是打码值，输入框留空表示「沿用已保存的 Access Key / Secret」
+  const accessKeyId = accessKeyIdInput || (target && target.accessKeyId) || '';
+  if (!accessKeyId) return { ok: false, status: 400, error: '请填写 Access Key ID' };
+  let sealed = (target && target.secret) ? target.secret : null;
+  if (secretAccessKey) sealed = await sealSecret(env, secretAccessKey);
+  if (!sealed) return { ok: false, status: 400, error: '第一次保存需要填写 Secret Access Key' };
 
-    const prev = settings.s3;
-    // 面板回显的是打码值，输入框留空表示「沿用已保存的 Access Key」
-    const accessKeyId = accessKeyIdInput || (prev && prev.accessKeyId) || '';
-    if (!accessKeyId) return jsonResponse({ error: '请填写 Access Key ID' }, 400);
-
-    let sealed = prev && prev.secret ? prev.secret : null;
-    if (secretAccessKey) sealed = await sealSecret(env, secretAccessKey);
-    if (!sealed) return jsonResponse({ error: '首次接入需要填写 Secret Access Key' }, 400);
-
-    settings.s3 = {
+  return {
+    ok: true,
+    created: !target,
+    source: {
+      id: target ? target.id : newS3SourceId(),
+      type: 's3',
+      name: name || (target && target.name) || ('S3 · ' + bucket),
       endpoint: endpoint,
       region: region,
       bucket: bucket,
@@ -2397,20 +2540,173 @@ async function handleSaveStorage(request, env) {
       secret: sealed,
       pathStyle: pathStyle,
       updatedAt: new Date().toISOString()
-    };
-  }
-
-  settings.source = wantsS3 ? 's3' : 'r2';
-  await saveStorageSettings(env, settings);
-  return jsonResponse({ success: true, source: settings.source, s3Configured: !!settings.s3 });
+    }
+  };
 }
 
-// 连通性测试：优先用请求里带的配置（未保存也能测），缺的字段回落到已保存配置
+// action: save-source —— 新增或编辑一个 S3 源。**不会**改 uploadTo（「保存配置」≠「切写入源」）
+async function storageSaveSource(env, settings, body) {
+  const built = await buildS3SourceFromBody(env, settings, body);
+  if (!built.ok) return jsonResponse({ error: built.error }, built.status);
+  const next = {
+    sources: built.created
+      ? settings.sources.concat([built.source])
+      : settings.sources.map(function(s) { return s.id === built.source.id ? built.source : s; }),
+    uploadTo: settings.uploadTo.slice(),
+    viewSrc: settings.viewSrc
+  };
+  const saved = await saveStorageSettings(env, next);
+  return jsonResponse({
+    success: true,
+    created: built.created,
+    source: publicSource(built.source, { usable: sourceUsable(env, built.source) }),
+    uploadTo: saved.uploadTo,
+    viewSrc: saved.viewSrc
+  });
+}
+
+// action: delete-source —— 删源。R2 不可删。
+// 该源上的文件记录与字节都**保留**（不制造数据丢失），只是界面不再列出；orphanFiles 告知数量。
+async function storageDeleteSource(env, settings, body) {
+  const id = String(body.id || '').trim();
+  if (!id || id === R2_SOURCE_ID) return jsonResponse({ error: 'R2 是内置源，不能删除' }, 400);
+  const target = pickSource(settings, id);
+  if (!target) return jsonResponse({ error: '存储源不存在' }, 404);
+
+  const next = {
+    sources: settings.sources.filter(function(s) { return s.id !== id; }),
+    uploadTo: settings.uploadTo.filter(function(x) { return x !== id; }),
+    viewSrc: settings.viewSrc === id ? R2_SOURCE_ID : settings.viewSrc
+  };
+  if (!next.uploadTo.length) next.uploadTo = [R2_SOURCE_ID];
+  const saved = await saveStorageSettings(env, next);
+
+  let orphanFiles = 0;
+  try {
+    const database = await db(env);
+    const row = await database.prepare('SELECT COUNT(*) AS n FROM files WHERE src = ?').bind(id).first();
+    orphanFiles = Number(row && row.n) || 0;
+  } catch (e) { orphanFiles = 0; }
+
+  return jsonResponse({
+    success: true,
+    deleted: id,
+    orphanFiles: orphanFiles,
+    uploadTo: saved.uploadTo,
+    viewSrc: saved.viewSrc
+  });
+}
+
+// action: set-targets —— 改「上传写哪些源」
+async function storageSetTargets(env, settings, body) {
+  if (!Array.isArray(body.uploadTo)) return jsonResponse({ error: '缺少 uploadTo 列表' }, 400);
+  const ids = [];
+  for (let i = 0; i < body.uploadTo.length; i++) {
+    const id = String(body.uploadTo[i] || '');
+    const s = pickSource(settings, id);
+    if (!s) return jsonResponse({ error: '存储源 ' + id + ' 不存在' }, 400);
+    if (ids.indexOf(id) < 0) ids.push(id);
+  }
+  if (!ids.length) return jsonResponse({ error: '至少要选一个上传目标' }, 400);
+  const saved = await saveStorageSettings(env, {
+    sources: settings.sources, uploadTo: ids, viewSrc: settings.viewSrc
+  });
+  return jsonResponse({ success: true, uploadTo: saved.uploadTo, viewSrc: saved.viewSrc });
+}
+
+// action: set-view —— 改「列表默认显示哪个源」
+async function storageSetView(env, settings, body) {
+  const id = String(body.id || body.src || '').trim();
+  const target = pickSource(settings, id);
+  if (!target) return jsonResponse({ error: '存储源不存在' }, 404);
+  const saved = await saveStorageSettings(env, {
+    sources: settings.sources, uploadTo: settings.uploadTo, viewSrc: id
+  });
+  return jsonResponse({ success: true, viewSrc: saved.viewSrc, uploadTo: saved.uploadTo });
+}
+
+// 老形状兼容：{ source:'r2'|'s3', endpoint, region, bucket, accessKeyId, secretAccessKey, pathStyle }
+// 「保存 S3 配置」与「把新上传切到 S3」是两件事，这里保持旧语义：
+//   - 填了任一 S3 字段 → 存/更新那个 S3 源
+//   - source='s3' → 上传目标切成该 S3 源；source='r2' → 上传目标回到 R2
+async function storageLegacySave(env, settings, body) {
+  const wantsS3 = body.source === 's3';
+  const endpoint = String(body.endpoint || '').trim().replace(/\/+$/, '');
+  const bucket = String(body.bucket || '').trim();
+  const touchedS3 = !!(endpoint || bucket ||
+    String(body.accessKeyId || '').trim() || String(body.secretAccessKey || '').trim());
+  const s3List = settings.sources.filter(function(s) { return s.type === 's3'; });
+
+  if (!touchedS3 && wantsS3 && !s3List.length) {
+    return jsonResponse({ error: '首次接入 S3 需要填写 Endpoint / 桶名 / Access Key / Secret' }, 400);
+  }
+
+  let sources = settings.sources.slice();
+  let uploadTo = settings.uploadTo.slice();
+  let viewSrc = settings.viewSrc;
+  let activeS3 = s3List.length ? s3List[0] : null;
+
+  if (touchedS3) {
+    const built = await buildS3SourceFromBody(env, settings, Object.assign({}, body, {
+      id: activeS3 ? activeS3.id : ''
+    }));
+    if (!built.ok) return jsonResponse({ error: built.error }, built.status);
+    activeS3 = built.source;
+    sources = built.created
+      ? sources.concat([activeS3])
+      : sources.map(function(s) { return s.id === activeS3.id ? activeS3 : s; });
+  }
+
+  // viewSrc 跟写入目标保持一致：老调用方说 source='r2' 就是「我在用 R2」，
+  // 那列表/WebDAV 也该看 R2；只有 source='s3' 才把视图切到那个 S3 源。
+  if (wantsS3) {
+    if (!activeS3) return jsonResponse({ error: '尚未配置 S3 存储源' }, 400);
+    uploadTo = [activeS3.id];
+    viewSrc = activeS3.id;
+  } else {
+    uploadTo = [R2_SOURCE_ID];
+    viewSrc = R2_SOURCE_ID;
+  }
+
+  const saved = await saveStorageSettings(env, { sources: sources, uploadTo: uploadTo, viewSrc: viewSrc });
+  return jsonResponse({
+    success: true,
+    source: saved.uploadTo[0] === R2_SOURCE_ID ? 'r2' : 's3',
+    s3Configured: saved.sources.some(function(s) { return s.type === 's3'; }),
+    uploadTo: saved.uploadTo,
+    viewSrc: saved.viewSrc,
+    sources: saved.sources.map(function(s) { return publicSource(s); })
+  });
+}
+
+async function handleSaveStorage(request, env) {
+  const body = await request.json().catch(function() { return {}; });
+  const settings = await loadStorageSettings(env);
+  const action = String(body.action || '').trim();
+
+  if (action === 'save-source') return await storageSaveSource(env, settings, body);
+  if (action === 'delete-source') return await storageDeleteSource(env, settings, body);
+  if (action === 'set-targets') return await storageSetTargets(env, settings, body);
+  if (action === 'set-view') return await storageSetView(env, settings, body);
+  // 没带 action → 老调用方，按旧语义处理
+  return await storageLegacySave(env, settings, body);
+}
+
+// 连通性测试：优先用请求里带的配置（未保存也能测），缺的字段回落到已保存的那个源。
+// body.id 指定测哪个已保存的源（编辑框里测「老密钥还通不通」也靠它）。
 async function buildTestS3Config(env, body) {
-  const saved = await loadStorageSettings(env);
+  const settings = await loadStorageSettings(env);
+  const srcId = String((body && body.id) || '').trim();
+  let savedSource = null;
+  if (srcId) {
+    const s = pickSource(settings, srcId);
+    if (s && s.type === 's3') savedSource = s;
+  } else {
+    savedSource = settings.sources.filter(function(s) { return s.type === 's3'; })[0] || null;
+  }
   let savedCfg = null;
-  if (saved.s3) {
-    try { savedCfg = await resolveS3Config(env, saved); } catch (e) { savedCfg = null; }
+  if (savedSource) {
+    try { savedCfg = await resolveS3Config(env, savedSource); } catch (e) { savedCfg = null; }
   }
   const pick = function(field) {
     const v = body && body[field] !== undefined ? String(body[field]).trim() : '';
@@ -2470,13 +2766,16 @@ async function handleCreateShare(request, env, session) {
   if (isInternalKey(key)) return jsonResponse({ error: '不能分享系统文件' }, 403);
 
   // 权限：管理员任意；普通用户仅自己上传的或已公开的文件
-  const permEntry = await getFileMeta(env, key);
+  const askedSrc = String(body.src || '').trim();
+  const permSettings = await loadStorageSettings(env);
+  const permSrc = askedSrc && pickSource(permSettings, askedSrc) ? askedSrc : permSettings.viewSrc;
+  const permEntry = await getFileMeta(env, key, permSrc);
   if (!canAccessEntry(permEntry, session.username, session.role)) {
     return jsonResponse({ error: '无权分享此文件', code: 'FORBIDDEN' }, 403);
   }
 
   // 检查文件是否存在（head 即可，无需拉取文件体）
-  const shareBucket = await bucketForKey(env, key);
+  const shareBucket = await bucketForKey(env, key, permSrc);
   const object = await shareBucket.head(key);
   if (!object) return jsonResponse({ error: '文件不存在' }, 404);
 
@@ -2506,7 +2805,9 @@ async function handleCreateShare(request, env, session) {
     expiresAt: expireHours > 0 ? new Date(now.getTime() + expireHours * 3600000).toISOString() : null,
     // 只存哈希，不存明文（复用普通用户密码那套 PBKDF2）
     passcodeHash: pcHashed ? pcHashed.hash : '',
-    passcodeSalt: pcHashed ? pcHashed.salt : ''
+    passcodeSalt: pcHashed ? pcHashed.salt : '',
+    // 钉住这个分享读哪个源（详见 loadShare 的注释）
+    src: permSrc
   };
 
   await saveShare(env, shareId, shareData);
@@ -2577,21 +2878,25 @@ async function loadRequest(env, id) {
     expiresAt: r.expires_at || null,
     expireHours: Number(r.expire_hours) || 0,
     fileCount: Number(r.file_count) || 0,
-    bytesUsed: Number(r.bytes_used) || 0
+    bytesUsed: Number(r.bytes_used) || 0,
+    // 记下创建时的主写入源，便于排查「这个请求收的文件落在哪」。
+    // 实际上传仍按当前 uploadTo 写所有目标（见 handleRequestUpload）。
+    src: String(r.src || R2_SOURCE_ID)
   };
 }
 
 async function saveRequest(env, id, data) {
   const database = await db(env);
   await database.prepare(
-    'INSERT INTO requests (id, title, target_prefix, created_by, created, expires_at, expire_hours, file_count, bytes_used) ' +
-    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
+    'INSERT INTO requests (id, title, target_prefix, created_by, created, expires_at, expire_hours, file_count, bytes_used, src) ' +
+    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ' +
     'ON CONFLICT(id) DO UPDATE SET title = excluded.title, target_prefix = excluded.target_prefix, ' +
     'created_by = excluded.created_by, created = excluded.created, expires_at = excluded.expires_at, ' +
-    'expire_hours = excluded.expire_hours, file_count = excluded.file_count, bytes_used = excluded.bytes_used'
+    'expire_hours = excluded.expire_hours, file_count = excluded.file_count, bytes_used = excluded.bytes_used, ' +
+    'src = excluded.src'
   ).bind(id, data.title || '', data.targetPrefix || '', data.createdBy || '', data.created || '',
     data.expiresAt || null, Number(data.expireHours) || 0, Number(data.fileCount) || 0,
-    Number(data.bytesUsed) || 0).run();
+    Number(data.bytesUsed) || 0, String(data.src || R2_SOURCE_ID)).run();
 }
 
 async function deleteRequest(env, id) {
@@ -2647,6 +2952,7 @@ async function handleCreateRequest(request, env, session) {
 
   const id = generateRequestId();
   const now = new Date();
+  const reqSettings = await loadStorageSettings(env);
   const reqData = {
     id: id,
     title: title,
@@ -2656,7 +2962,9 @@ async function handleCreateRequest(request, env, session) {
     expiresAt: expireHours > 0 ? new Date(now.getTime() + expireHours * 3600000).toISOString() : null,
     expireHours: expireHours,
     fileCount: 0,
-    bytesUsed: 0
+    bytesUsed: 0,
+    // 记下创建时的主写入源（仅作记录；实际上传按当前 uploadTo）
+    src: reqSettings.uploadTo[0] || R2_SOURCE_ID
   };
 
   await saveRequest(env, id, reqData);
@@ -2759,7 +3067,8 @@ async function handleRequestUpload(request, env, path) {
   }
 
   const store = await loadStorageMeta(env);
-  const target = await uploadTarget(env);
+  // 和普通上传一致：写 uploadTo 里的每一个源
+  const targets = await uploadTargets(env);
   const uploaded = [];
   let addedBytes = 0;
 
@@ -2770,30 +3079,39 @@ async function handleRequestUpload(request, env, path) {
     const base = sanitizeSegment(f.name);
     // 目标路径完全由请求创建者控制 + 上传者名/文件名都过 sanitizeSegment，防路径穿越
     let key = req.targetPrefix + namePrefix + base;
-    // 重名处理：追加短时间戳后缀
-    if (await target.bucket.head(key)) {
+    // 重名处理：追加短时间戳后缀（任一目标上已存在就算重名）
+    for (let t = 0; t < targets.length; t++) {
+      let exists = null;
+      try { exists = await targets[t].bucket.head(key); } catch (e) { exists = null; }
+      if (!exists) continue;
       const dot = base.lastIndexOf('.');
       const stem = dot > 0 ? base.slice(0, dot) : base;
       const ext = dot > 0 ? base.slice(dot) : '';
       key = req.targetPrefix + namePrefix + stem + '-' + Date.now().toString(36).slice(-4) + ext;
+      break;
     }
     if (isInternalKey(key)) continue;
-    await target.bucket.put(key, f.stream(), {
-      httpMetadata: { contentType: f.type || 'application/octet-stream' }
-    });
-    // 文件归请求创建者所有；不自动公开（创建者稍后可手动公开）
-    await upsertFileMeta(env, key, {
-      owner: req.createdBy,
-      published: false,
-      uploaded: new Date().toISOString(),
-      src: target.src
-    }, f.size);
+    const bytes = await f.arrayBuffer();
+    const wroteSrcs = [];
+    for (let t = 0; t < targets.length; t++) {
+      await targets[t].bucket.put(key, bytes, {
+        httpMetadata: { contentType: f.type || 'application/octet-stream' }
+      });
+      // 文件归请求创建者所有；不自动公开（创建者稍后可手动公开）
+      await upsertFileMeta(env, key, {
+        owner: req.createdBy,
+        published: false,
+        uploaded: new Date().toISOString(),
+        src: targets[t].src
+      }, f.size);
+      addStorageBytes(store, targets[t].src, f.size);
+      wroteSrcs.push(targets[t].src);
+    }
     // addedBytes 已在循环开头（任何可能 continue 的语句之前）累加，此处不再重复加，否则总用量会翻倍
-    uploaded.push({ name: key.split('/').pop(), size: f.size });
+    uploaded.push({ name: key.split('/').pop(), size: f.size, src: wroteSrcs[0], srcs: wroteSrcs });
   }
 
   if (uploaded.length > 0) {
-    addStorageBytes(store, target.src, addedBytes);
     req.fileCount = (req.fileCount || 0) + uploaded.length;
     // 累计用量只增不减：删除已收到的文件不会释放额度（防止"传满-删除-再传"绕过上限）
     // 注意：这里**不能**用 addedBytes。addedBytes 是在 await 之后累加的，而 await 之后 req 可能
@@ -2964,7 +3282,10 @@ async function handleShareDownload(request, env, path) {
   const blocked = await requireSharePass(request, env, shareId, share);
   if (blocked) return blocked;
 
-  return serveR2Object(request, env, share.fileKey, { downloadName: share.fileName });
+  return serveR2Object(request, env, share.fileKey, {
+    downloadName: share.fileName,
+    src: share.src
+  });
 }
 
 // ============ 公开文件 API（无需登录） ============
@@ -3016,41 +3337,196 @@ async function handlePublicDownload(request, env, path) {
   });
 }
 
-// ============ 存储源（R2 / 兼容 S3） ============
+// ============ 存储源（多源：内置 R2 + N 个兼容 S3） ============
 // 设计要点（改之前先读）：
-//   1) **控制面永远在 R2**：_users / _shares / _requests / _files_meta / _storage_meta / _settings
-//      都放在 MY_BUCKET。接入 S3 只搬「文件字节」，所以切换存储源不会丢用户、分享和元数据。
-//   2) **每个文件记 src**：_files_meta.json 里 src='r2'|'s3'，读取时按它选后端 —— 双源共存，
-//      旧文件原地不动。列表页是两边合并的结果。
-//   3) **S3 Secret 加密后存 R2**：AES-GCM，密钥材料来自 TOKEN_SECRET（或 ADMIN_PASSWORD）。
+//   1) **控制面永远在 D1**：用户 / 通行密钥 / 文件索引 / 分享 / 请求 / 分片记录都在 D1。
+//      接入存储源只搬「文件字节」，所以增删源、换目标都不会丢用户、分享和元数据。
+//   2) **每个文件记 (key, src)**：同一路径可以在多个源上各有一条记录，互不影响。
+//      读取永远按记录里的 src 选后端，与「当前写入目标」无关 —— 切 uploadTo 不会让旧文件失联。
+//   3) **S3 Secret 加密后存 D1**：AES-GCM，密钥材料来自 TOKEN_SECRET（或 ADMIN_PASSWORD）。
 //      换掉 TOKEN_SECRET 会导致解不开 —— 面板里会明确提示「重新填写 Secret」，不是数据损坏。
-//   4) 上传写哪个源由设置里的 source 决定；读永远按文件自己的 src 走，不看当前设置。
+//   4) 上传写 uploadTo 里的**每一个**源；viewSrc 只决定界面默认显示哪个源的文件列表。
+//
+// settings.storage 的形状：
+//   { sources: [{id, type:'r2'|'s3', name, endpoint?, region?, bucket?, accessKeyId?,
+//                secret?{iv,data}, pathStyle?, updatedAt?}],
+//     uploadTo: [id...], viewSrc: id }
+//   - r2 是内置源：id 固定 'r2'、永远排第一、不可删改
+//   - S3 源 id 形如 's3-<8hex>'
+// 老形状 { source:'r2'|'s3', s3:{...} } 读到就迁移并写回（幂等）。
 
+const R2_SOURCE_ID = 'r2';
+
+function defaultR2Source() {
+  return { id: R2_SOURCE_ID, type: 'r2', name: 'R2（内置）' };
+}
 
 function defaultStorageSettings() {
-  return { source: 'r2', s3: null };
+  return { sources: [defaultR2Source()], uploadTo: [R2_SOURCE_ID], viewSrc: R2_SOURCE_ID };
+}
+
+function newS3SourceId() {
+  const b = new Uint8Array(4);
+  crypto.getRandomValues(b);
+  const hex = Array.prototype.map.call(b, function(x) { return x.toString(16).padStart(2, '0'); }).join('');
+  return 's3-' + hex;
+}
+
+// 老配置迁移用的稳定 id：同一份 {endpoint,bucket} 每次算出同一个 id，
+// 这样并发读不会一人造一个源。（只用于迁移，新建源走 newS3SourceId。）
+function legacyS3SourceId(cfg) {
+  const seed = String((cfg && cfg.endpoint) || '') + '|' + String((cfg && cfg.bucket) || '');
+  let h = 0;
+  for (let i = 0; i < seed.length; i++) h = ((h << 5) - h + seed.charCodeAt(i)) | 0;
+  return 's3-' + (Math.abs(h) >>> 0).toString(16).padStart(8, '0').slice(0, 8);
+}
+
+// 单个源对象 → 规范化。形状不对返回 null（宁可不认，也不要半残的源）。
+function normalizeSource(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const type = raw.type === 's3' ? 's3' : (raw.type === 'r2' ? 'r2' : null);
+  if (!type) return null;
+  if (type === 'r2') return defaultR2Source();
+  const id = String(raw.id || '').trim();
+  if (!/^s3-[0-9a-f]{8}$/.test(id)) return null;
+  const out = {
+    id: id,
+    type: 's3',
+    name: String(raw.name || '').trim().slice(0, 40) || 'S3 存储源',
+    endpoint: String(raw.endpoint || '').trim().replace(/\/+$/, ''),
+    region: String(raw.region || '').trim() || 'auto',
+    bucket: String(raw.bucket || '').trim(),
+    accessKeyId: String(raw.accessKeyId || '').trim(),
+    pathStyle: raw.pathStyle !== false
+  };
+  if (raw.secret && raw.secret.iv && raw.secret.data) {
+    out.secret = { iv: String(raw.secret.iv), data: String(raw.secret.data) };
+  }
+  if (raw.updatedAt) out.updatedAt = String(raw.updatedAt);
+  return out;
+}
+
+// 新形状规范化：R2 永远在第一位；丢掉形状坏/重复的源；引用失效的 id 从 uploadTo 里剔除
+function normalizeStorageSettings(raw) {
+  const sources = [defaultR2Source()];
+  const seen = {};
+  seen[R2_SOURCE_ID] = true;
+  const list = (raw && Array.isArray(raw.sources)) ? raw.sources : [];
+  for (let i = 0; i < list.length; i++) {
+    const s = normalizeSource(list[i]);
+    if (!s || seen[s.id]) continue;
+    seen[s.id] = true;
+    sources.push(s);
+  }
+  let uploadTo = [];
+  const want = (raw && Array.isArray(raw.uploadTo)) ? raw.uploadTo : [];
+  for (let i = 0; i < want.length; i++) {
+    const id = String(want[i] || '');
+    if (seen[id] && uploadTo.indexOf(id) < 0) uploadTo.push(id);
+  }
+  if (!uploadTo.length) uploadTo = [R2_SOURCE_ID];
+  const viewSrc = (raw && seen[raw.viewSrc]) ? raw.viewSrc : R2_SOURCE_ID;
+  return { sources: sources, uploadTo: uploadTo, viewSrc: viewSrc };
+}
+
+// 老形状 { source, s3 } → 新形状。纯函数（不碰 env），方便单测与幂等写回。
+function migrateLegacyStorageSettings(raw) {
+  if (!raw || typeof raw !== 'object') return defaultStorageSettings();
+  if (Array.isArray(raw.sources)) return normalizeStorageSettings(raw);
+  const s3 = (raw.s3 && typeof raw.s3 === 'object') ? raw.s3 : null;
+  if (!s3) return defaultStorageSettings();
+  const one = normalizeSource(Object.assign({}, s3, {
+    id: legacyS3SourceId(s3),
+    type: 's3',
+    name: s3.name || 'S3 兼容存储'
+  }));
+  if (!one) return defaultStorageSettings();
+  const onS3 = raw.source === 's3';
+  return {
+    sources: [defaultR2Source(), one],
+    uploadTo: [onS3 ? one.id : R2_SOURCE_ID],
+    viewSrc: onS3 ? one.id : R2_SOURCE_ID
+  };
 }
 
 async function loadStorageSettings(env) {
   const database = await db(env);
   const row = await database.prepare("SELECT value FROM settings WHERE key = 'storage'").first();
   if (!row || !row.value) return defaultStorageSettings();
-  try {
-    const raw = JSON.parse(row.value);
-    return {
-      source: raw && raw.source === 's3' ? 's3' : 'r2',
-      s3: (raw && raw.s3) || null
-    };
-  } catch (e) {
-    return defaultStorageSettings();
+  let raw = null;
+  try { raw = JSON.parse(row.value); } catch (e) { return defaultStorageSettings(); }
+  if (!raw || typeof raw !== 'object') return defaultStorageSettings();
+  if (!Array.isArray(raw.sources)) {
+    // 老形状：迁移成新形状并写回（幂等 —— 下次读到的就是新形状，不会反复迁）
+    const migrated = migrateLegacyStorageSettings(raw);
+    try { await saveStorageSettings(env, migrated); } catch (e) { /* 写不回去也先按迁移结果用 */ }
+    return migrated;
   }
+  return normalizeStorageSettings(raw);
 }
 
 async function saveStorageSettings(env, settings) {
   const database = await db(env);
+  const normalized = normalizeStorageSettings(settings);
   await database.prepare(
     "INSERT INTO settings (key, value) VALUES ('storage', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
-  ).bind(JSON.stringify(settings)).run();
+  ).bind(JSON.stringify(normalized)).run();
+  return normalized;
+}
+
+// 按 id 取源。找不到返回 null —— 不静默回退 r2，否则「以为在写 A，结果写进 R2」更难查。
+function pickSource(settings, id) {
+  const want = String(id == null ? '' : id);
+  const list = (settings && settings.sources) || [];
+  for (let i = 0; i < list.length; i++) if (list[i].id === want) return list[i];
+  return null;
+}
+
+// 这个源现在能不能用：面板用它打「不可用」，上传路径用它做前置校验
+function sourceUsable(env, source) {
+  if (!source) return false;
+  if (source.type === 'r2') return !!env.MY_BUCKET;
+  return !!(source.endpoint && source.bucket && source.accessKeyId && source.secret);
+}
+
+// 源 → 可直接用于发请求的形状（不含 secret）
+function resolveSourceConfig(source) {
+  if (!source) return null;
+  if (source.type === 'r2') return { id: R2_SOURCE_ID, type: 'r2', name: source.name };
+  return {
+    id: source.id,
+    type: 's3',
+    name: source.name,
+    endpoint: String(source.endpoint || '').replace(/\/+$/, ''),
+    region: source.region || 'auto',
+    bucket: source.bucket,
+    accessKeyId: source.accessKeyId,
+    pathStyle: source.pathStyle !== false
+  };
+}
+
+// 源 → 给前端的公开形状（永不带 secret）。字段规范化复用 resolveSourceConfig，
+// 免得「面板上显示的 endpoint」和「真正发请求用的 endpoint」出现两套规则。
+function publicSource(source, stats) {
+  const cfg = resolveSourceConfig(source);
+  if (!cfg) return null;
+  const out = {
+    id: cfg.id,
+    type: cfg.type,
+    name: cfg.name,
+    builtin: cfg.id === R2_SOURCE_ID
+  };
+  if (cfg.type === 's3') {
+    out.endpoint = cfg.endpoint;
+    out.region = cfg.region;
+    out.bucket = cfg.bucket;
+    out.accessKeyId = maskAccessKey(cfg.accessKeyId);
+    out.pathStyle = cfg.pathStyle;
+    out.updatedAt = source.updatedAt || '';
+    out.hasSecret = !!source.secret;
+  }
+  if (stats) Object.assign(out, stats);
+  return out;
 }
 
 // —— S3 凭证加密：AES-GCM，密钥由 TOKEN_SECRET/ADMIN_PASSWORD 派生 ——
@@ -3142,12 +3618,12 @@ function xmlEscape(s) {
   return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-// 由设置解析出可直接发请求的 S3 配置（含解密后的 secret）
-async function resolveS3Config(env, settings) {
-  const s = settings || await loadStorageSettings(env);
-  if (!s || !s.s3) throw new Error('尚未配置 S3 存储源');
-  const c = s.s3;
+// 由一个 S3 存储源解析出可直接发请求的配置（含解密后的 secret）
+async function resolveS3Config(env, source) {
+  const c = source;
+  if (!c || c.type !== 's3') throw new Error('尚未配置 S3 存储源');
   if (!c.endpoint || !c.bucket || !c.accessKeyId) throw new Error('S3 配置不完整');
+  if (!c.secret) throw new Error('该 S3 存储源还没有保存 Secret Access Key');
   let secret = '';
   try {
     secret = await openSecret(env, c.secret);
@@ -3418,114 +3894,95 @@ function s3Backend(cfg) {
   };
 }
 
-// 按 src 取后端：'r2' 用绑定本身，'s3' 现场构造适配器
+// 按源 id 取后端：'r2' 用绑定本身，其它 id 现场构造 S3 适配器。
+// 源被删掉/配置不全时明确报错 —— 让调用方看到「文件所在源已不可用」，而不是静默读空。
 async function dataBucketFor(env, src) {
-  if (src !== 's3') return env.MY_BUCKET;
-  const settings = await loadStorageSettings(env);
-  if (!settings.s3) throw new Error('该文件存放在 S3，但存储源配置已被移除');
-  return s3Backend(await resolveS3Config(env, settings));
-}
-
-// 读某个 key 应该走哪个后端（看 _files_meta 里记的 src）
-async function bucketForKey(env, key) {
-  const fm = await getFileMeta(env, key);
-  return dataBucketFor(env, fm && fm.src === 's3' ? 's3' : 'r2');
-}
-
-// 新上传写哪个后端（看当前设置）
-async function uploadTarget(env) {
-  const settings = await loadStorageSettings(env);
-  if (settings.source === 's3') {
-    return { src: 's3', bucket: await dataBucketFor(env, 's3') };
+  const id = String(src || R2_SOURCE_ID);
+  if (id === R2_SOURCE_ID) {
+    if (!env.MY_BUCKET) throw new Error('未绑定 R2 桶：请添加名为 MY_BUCKET 的 R2 绑定');
+    return env.MY_BUCKET;
   }
-  return { src: 'r2', bucket: env.MY_BUCKET };
+  const settings = await loadStorageSettings(env);
+  const source = pickSource(settings, id);
+  if (!source) throw new Error('存储源 ' + id + ' 已被移除，无法读取该源上的文件');
+  return s3Backend(await resolveS3Config(env, source));
 }
 
-// 合并 R2 + S3 的列表（光标是复合的：base64url(JSON{r2,r2done,s3,s3done})）
+// 读某个 key 应该走哪个后端。
+//   带 src  → 直接用它（列表/下载/删除带上 ?src= 时走这条）
+//   不带 src → 先按 viewSrc 找这条记录，再退到「这个 key 任意一条记录」，最后退 r2
+// 注意：这里选的是**记录里的 src**，不是当前 uploadTo —— 切写入目标不会让旧文件失联。
+async function bucketForKey(env, key, src) {
+  if (src) {
+    const settings = await loadStorageSettings(env);
+    if (!pickSource(settings, src)) {
+      throw new Error('存储源 ' + src + ' 不存在');
+    }
+    return dataBucketFor(env, src);
+  }
+  const settings = await loadStorageSettings(env);
+  const fm = await getFileMeta(env, key, settings.viewSrc);
+  if (fm) return dataBucketFor(env, fm.src);
+  const any = await getFileMeta(env, key);
+  return dataBucketFor(env, any ? any.src : R2_SOURCE_ID);
+}
+
+// 新上传要写哪些后端（看设置里的 uploadTo）。
+// 解析不出来就抛错：宁可整个上传失败，也不要「以为写了两份、其实只写了一份」。
+async function uploadTargets(env) {
+  const settings = await loadStorageSettings(env);
+  const ids = (settings.uploadTo && settings.uploadTo.length) ? settings.uploadTo : [R2_SOURCE_ID];
+  const out = [];
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    const source = pickSource(settings, id);
+    if (!source) throw new Error('上传目标 ' + id + ' 已被移除，请到设置里重新选择');
+    if (!sourceUsable(env, source)) throw new Error('上传目标「' + source.name + '」配置不完整，请到设置里检查');
+    out.push({ src: id, bucket: await dataBucketFor(env, id) });
+  }
+  if (!out.length) out.push({ src: R2_SOURCE_ID, bucket: await dataBucketFor(env, R2_SOURCE_ID) });
+  return out;
+}
+
+// 列一个源的对象（单源，不再合并）。
+// 光标就是该后端的原生 cursor（R2 绑定与 S3 适配器都返回不透明字符串）。
 async function listData(env, opts) {
   opts = opts || {};
-  let cur = { r2: null, r2done: false, s3: null, s3done: false };
-  if (opts.cursor) {
-    try { cur = Object.assign(cur, JSON.parse(decoder.decode(base64urlDecode(opts.cursor)))); }
-    catch (e) { /* 光标坏了就当第一页 */ }
-  }
-  const settings = await loadStorageSettings(env);
-  const wantS3 = !!settings.s3;
+  const src = String(opts.src || R2_SOURCE_ID);
   const per = Math.max(1, Math.min(opts.limit || 100, 1000));
-
-  const jobs = [];
-  if (!cur.r2done) {
-    jobs.push(env.MY_BUCKET.list({
+  const bucket = await dataBucketFor(env, src);
+  let res;
+  try {
+    res = await bucket.list({
       prefix: opts.prefix || '', delimiter: opts.delimiter, limit: per,
-      cursor: cur.r2 || undefined
-    }).then(function(r) { return { who: 'r2', res: r }; })
-      .catch(function(e) { return { who: 'r2', res: { objects: [], delimitedPrefixes: [], truncated: false, cursor: null }, error: e && e.message }; }));
-  }
-  if (wantS3 && !cur.s3done) {
-    jobs.push(dataBucketFor(env, 's3').then(function(b) {
-      return b.list({
-        prefix: opts.prefix || '', delimiter: opts.delimiter, limit: per,
-        cursor: cur.s3 || undefined
-      });
-    }).then(function(r) { return { who: 's3', res: r }; })
-      .catch(function(e) { return { who: 's3', res: { objects: [], delimitedPrefixes: [], truncated: false, cursor: null }, error: e && e.message }; }));
-  }
-
-  const results = await Promise.all(jobs);
-  const byWho = { r2: null, s3: null };
-  let firstError = '';
-  results.forEach(function(item) {
-    byWho[item.who] = item.res;
-    if (item.error && !firstError) firstError = item.who.toUpperCase() + ': ' + item.error;
-  });
-
-  const seen = {};
-  const objects = [];
-  function pushObjects(res) {
-    (res && res.objects || []).forEach(function(o) {
-      if (seen[o.key]) return;
-      seen[o.key] = true;
-      objects.push(o);
+      cursor: opts.cursor || undefined
     });
+  } catch (e) {
+    return {
+      src: src, objects: [], delimitedPrefixes: [], truncated: false, cursor: null,
+      error: String((e && e.message) || e)
+    };
   }
-  pushObjects(byWho.r2);
-  pushObjects(byWho.s3);
-
-  const prefixSeen = {};
-  const prefixes = [];
-  [byWho.r2, byWho.s3].forEach(function(res) {
-    (res && res.delimitedPrefixes || []).forEach(function(p) {
-      if (prefixSeen[p]) return;
-      prefixSeen[p] = true;
-      prefixes.push(p);
-    });
-  });
-
-  const r2Res = byWho.r2 || { truncated: false, cursor: null };
-  const s3Res = byWho.s3 || { truncated: false, cursor: null };
-  const next = {
-    r2: r2Res.truncated ? (r2Res.cursor || null) : null,
-    r2done: !r2Res.truncated || cur.r2done,
-    s3: s3Res.truncated ? (s3Res.cursor || null) : null,
-    s3done: !wantS3 || !s3Res.truncated || cur.s3done
-  };
-  const truncated = !next.r2done || (wantS3 && !next.s3done);
+  const truncated = !!(res && res.truncated);
   return {
-    objects: objects,
-    delimitedPrefixes: prefixes,
+    src: src,
+    objects: (res && res.objects) || [],
+    delimitedPrefixes: (res && res.delimitedPrefixes) || [],
     truncated: truncated,
-    cursor: truncated ? base64urlEncode(encoder.encode(JSON.stringify(next))) : null,
-    error: firstError
+    cursor: truncated ? ((res && res.cursor) || null) : null,
+    error: ''
   };
 }
 
 // 分片上传的 src 旁路记录：uploadId → { src, key }
+// src 是存储源 id（'r2' 或 's3-xxxxxxxx'）—— complete/part/abort 都靠它找后端，
+// 所以上传过程中改设置也不会把分片写到别处去。
 async function saveMpuSidecar(env, uploadId, data) {
   const database = await db(env);
   await database.prepare(
     'INSERT INTO mpu (upload_id, src, key, created) VALUES (?, ?, ?, ?) ' +
     'ON CONFLICT(upload_id) DO UPDATE SET src = excluded.src, key = excluded.key, created = excluded.created'
-  ).bind(uploadId, data.src === 's3' ? 's3' : 'r2', data.key || '', data.created || '').run();
+  ).bind(uploadId, String((data && data.src) || R2_SOURCE_ID), data.key || '', data.created || '').run();
 }
 
 async function loadMpuSidecar(env, uploadId) {
@@ -3533,7 +3990,7 @@ async function loadMpuSidecar(env, uploadId) {
     const database = await db(env);
     const r = await database.prepare('SELECT src, key, created FROM mpu WHERE upload_id = ?').bind(uploadId).first();
     if (!r) return null;
-    return { src: r.src === 's3' ? 's3' : 'r2', key: r.key, created: r.created };
+    return { src: String(r.src || R2_SOURCE_ID), key: r.key, created: r.created };
   } catch (e) { return null; }
 }
 
@@ -3655,22 +4112,27 @@ async function fetchBucketUsageFromCloudflare(env) {
 
 // 存储用量：优先取 CF 的真实桶用量，取不到（未配置 / 报错 / 无数据）回退本地累计计数
 // S3 兼容存储没有统一的「用量统计」接口，只能分页列对象累加（每页 1000，最多 200 页）。
-// 结果在 isolate 内缓存 5 分钟，避免每次刷新/切源都把整个桶扫一遍。
-let s3UsageCache = { at: 0, bytes: 0, objects: 0, error: '', truncated: false };
+// 缓存按**源 id** 分开（不是全局一份）：多个 S3 源各有自己的用量，混用缓存会串数字。
+const s3UsageCaches = new Map(); // srcId → { at, bytes, objects, error, truncated }
 const S3_USAGE_TTL = 5 * 60 * 1000;
 
-async function computeS3Usage(env, force) {
-  const st = await loadStorageSettings(env);
-  if (!st.s3) return { configured: false, bytes: 0, objects: 0 };
+async function computeS3Usage(env, srcId, force) {
+  const id = String(srcId || '');
+  if (!id || id === R2_SOURCE_ID) return { configured: false, bytes: 0, objects: 0 };
+  const settings = await loadStorageSettings(env);
+  const source = pickSource(settings, id);
+  if (!source) return { configured: false, bytes: 0, objects: 0 };
+
   const now = Date.now();
-  if (!force && s3UsageCache.at && now - s3UsageCache.at < S3_USAGE_TTL) {
+  const hit = s3UsageCaches.get(id);
+  if (!force && hit && hit.at && now - hit.at < S3_USAGE_TTL) {
     return {
-      configured: true, bytes: s3UsageCache.bytes, objects: s3UsageCache.objects,
-      error: s3UsageCache.error, truncated: s3UsageCache.truncated, cached: true
+      configured: true, bytes: hit.bytes, objects: hit.objects,
+      error: hit.error, truncated: hit.truncated, cached: true
     };
   }
   try {
-    const bucket = await dataBucketFor(env, 's3');
+    const bucket = await dataBucketFor(env, id);
     let bytes = 0, objects = 0, cursor = undefined, pages = 0;
     while (pages < 200) {
       const res = await bucket.list({ prefix: '', limit: 1000, cursor: cursor });
@@ -3680,11 +4142,11 @@ async function computeS3Usage(env, force) {
       if (!res || !res.truncated || !res.cursor) break;
       cursor = res.cursor;
     }
-    s3UsageCache = { at: now, bytes: bytes, objects: objects, error: '', truncated: pages >= 200 };
-    return { configured: true, bytes: bytes, objects: objects, error: '', truncated: s3UsageCache.truncated };
+    s3UsageCaches.set(id, { at: now, bytes: bytes, objects: objects, error: '', truncated: pages >= 200 });
+    return { configured: true, bytes: bytes, objects: objects, error: '', truncated: pages >= 200 };
   } catch (e) {
     const msg = String((e && e.message) || e);
-    s3UsageCache = { at: now, bytes: 0, objects: 0, error: msg, truncated: false };
+    s3UsageCaches.set(id, { at: now, bytes: 0, objects: 0, error: msg, truncated: false });
     return { configured: true, bytes: 0, objects: 0, error: msg };
   }
 }
@@ -3695,19 +4157,26 @@ async function handleStorageUsage(env, url) {
 
   // 一次请求只返回一个存储源的用量；sources 告诉前端有哪些源可切
   const settings = await loadStorageSettings(env);
-  const s3On = !!settings.s3;
-  const wantS3 = !!url && url.searchParams.get('src') === 's3';
   const force = !!url && !!url.searchParams.get('fresh');
-  const sources = [{ id: 'r2', label: 'R2' }];
-  if (s3On) sources.push({ id: 's3', label: 'S3' });
+  const sources = settings.sources.map(function(s) {
+    return { id: s.id, label: s.name, type: s.type, usable: sourceUsable(env, s) };
+  });
+  const requested = (url && url.searchParams.get('src')) || settings.viewSrc;
+  const current = pickSource(settings, requested) ? requested : R2_SOURCE_ID;
+  const currentSource = pickSource(settings, current);
 
-  if (s3On && wantS3) {
-    const u = await computeS3Usage(env, force);
+  if (current !== R2_SOURCE_ID) {
+    const u = await computeS3Usage(env, current, force);
     const used = u.bytes || 0;
     const pct = limit > 0 ? (used / limit) * 100 : 0;
     return jsonResponse({
       source: 's3',
-      current: 's3',
+      current: current,
+      currentType: 's3',
+      currentName: currentSource ? currentSource.name : current,
+      // uploadTo 让前端能标出「哪些源是写入目标」
+      uploadTo: settings.uploadTo,
+      viewSrc: settings.viewSrc,
       sources: sources,
       usedBytes: used,
       limitBytes: limit,
@@ -3732,15 +4201,13 @@ async function handleStorageUsage(env, url) {
   }
 
   const store = await loadStorageMeta(env);
-  const s3Bytes = store.s3Bytes || 0;
   let usedBytes;
   const payload = {};
   if (live) {
-    // 统计只覆盖 R2 桶；S3 的用量走独立查询（见上面的 src=s3 分支）
+    // 统计只覆盖 R2 桶；其它源的用量走各自的 computeS3Usage
     usedBytes = live.usedBytes;
     payload.source = 'cloudflare';
     payload.r2Bytes = live.usedBytes;
-    payload.s3Bytes = s3Bytes;
     payload.asOf = live.asOf;
     payload.objectCount = live.objectCount;
     payload.uploadCount = live.uploadCount;
@@ -3750,7 +4217,6 @@ async function handleStorageUsage(env, url) {
     usedBytes = store.r2Bytes || 0;
     payload.source = 'local';
     payload.r2Bytes = store.r2Bytes || 0;
-    payload.s3Bytes = s3Bytes;
   }
 
   const rawPercent = limit > 0 ? (usedBytes / limit) * 100 : 0;
@@ -3763,7 +4229,11 @@ async function handleStorageUsage(env, url) {
     percent: Math.min(100, Math.round(rawPercent * 100) / 100),
     rawPercent: Math.round(rawPercent * 100) / 100,
     warning: warning || undefined,
-    current: 'r2',
+    current: R2_SOURCE_ID,
+    currentType: 'r2',
+    currentName: currentSource ? currentSource.name : 'R2',
+    uploadTo: settings.uploadTo,
+    viewSrc: settings.viewSrc,
     sources: sources
   }));
 }
@@ -3776,9 +4246,10 @@ function formatBytes(bytes) {
 }
 
 // 统一的文件下载响应（支持 HTTP Range：视频/音频拖动播放、下载断点续传）
+// opts.src：显式指定从哪个存储源读（接口层带 ?src= 时用）；不传就按文件的记录自动选。
 async function serveR2Object(request, env, key, opts) {
   opts = opts || {};
-  const bucket = opts.bucket || await bucketForKey(env, key);
+  const bucket = opts.bucket || await bucketForKey(env, key, opts.src);
   let object = null;
   let ranged = false; // 仅当客户端真的带了 Range 且后端成功按范围读取时，才允许回 206
 
@@ -3834,18 +4305,30 @@ async function serveR2Object(request, env, key, opts) {
   return new Response(object.body, { status: status, headers: headers });
 }
 
-// 列出文件
+// 从查询串解析「要看哪个源」：显式 ?src= 优先，否则用设置里的 viewSrc。
+// 返回 {id, source}；id 一定存在（不存在就退回 viewSrc / r2），避免路径上莫名 500。
+async function resolveRequestedSource(env, url) {
+  const settings = await loadStorageSettings(env);
+  const asked = url ? url.searchParams.get('src') : '';
+  const id = (asked && pickSource(settings, asked)) ? asked : settings.viewSrc;
+  return { id: id, source: pickSource(settings, id), settings: settings };
+}
+
+// 列出文件（单源：默认 viewSrc，?src= 可覆盖）
 async function handleListFiles(request, env, session) {
   const url = new URL(request.url);
   const prefix = url.searchParams.get('prefix') || '';
   const cursor = url.searchParams.get('cursor') || undefined;
   const limit = Math.min(parseInt(url.searchParams.get('limit') || '100'), 1000);
+  const wanted = await resolveRequestedSource(env, url);
+  const src = wanted.id;
 
-  const opts = { prefix: prefix, delimiter: '/', limit: limit };
+  const opts = { prefix: prefix, delimiter: '/', limit: limit, src: src };
   if (cursor) opts.cursor = cursor;
 
   const result = await listData(env, opts);
-  const meta = await loadFileMeta(env);
+  // 只取这个源的元数据：同一个 key 在别的源上的记录不该影响这页的归属/公开状态
+  const meta = await loadFileMeta(env, src);
 
   // 解析目录列表
   const folders = (result.delimitedPrefixes || [])
@@ -3877,29 +4360,35 @@ async function handleListFiles(request, env, session) {
         size: o.size,
         updated: o.uploaded,
         owner: fileMeta.owner || '',
-        published: fileMeta.published || false
+        published: fileMeta.published || false,
+        src: src
       };
     });
 
   return jsonResponse({
     prefix: prefix,
+    src: src,
+    srcName: wanted.source ? wanted.source.name : src,
     folders: folders,
     files: files,
     truncated: result.truncated || false,
-    cursor: result.cursor || null
+    cursor: result.cursor || null,
+    warning: result.error ? ('读取存储源失败：' + result.error) : undefined
   });
 }
 
-// 搜索文件（全桶按文件名匹配；权限与列表口径一致：管理员搜全部，普通用户只搜自己的 + 已公开的）
+// 搜索文件（单源全桶按文件名匹配；?src= 覆盖 viewSrc）
 async function handleSearchFiles(request, env, session) {
   const url = new URL(request.url);
   const raw = (url.searchParams.get('q') || '').trim();
   if (!raw) return jsonResponse({ query: '', results: [], scanned: 0, truncated: false });
   if (raw.length > 100) return jsonResponse({ error: '搜索词过长（最多 100 字）' }, 400);
 
+  const wanted = await resolveRequestedSource(env, url);
+  const src = wanted.id;
   // 多关键词空格分隔，全部命中才返回（AND 语义）
   const terms = raw.toLowerCase().split(/\s+/).filter(function(t) { return t; });
-  const meta = await loadFileMeta(env);
+  const meta = await loadFileMeta(env, src);
   const results = [];
   let cursor;
   let scanned = 0;
@@ -3908,7 +4397,7 @@ async function handleSearchFiles(request, env, session) {
   const MAX_RESULTS = 200;
 
   do {
-    const opts = { limit: 1000 };
+    const opts = { limit: 1000, src: src };
     if (cursor) opts.cursor = cursor;
     const page = await listData(env, opts);
     const objects = page.objects || [];
@@ -3939,6 +4428,7 @@ async function handleSearchFiles(request, env, session) {
         updated: o.uploaded,
         owner: fileMeta.owner || '',
         published: fileMeta.published || false,
+        src: src,
         parent: parts.length > 1 ? parts.slice(0, -1).join('/') + '/' : '/'
       });
       if (results.length >= MAX_RESULTS) { truncated = true; break; }
@@ -3950,10 +4440,10 @@ async function handleSearchFiles(request, env, session) {
 
   if (cursor && scanned >= MAX_SCAN) truncated = true;
 
-  return jsonResponse({ query: raw, results: results, scanned: scanned, truncated: truncated });
+  return jsonResponse({ query: raw, src: src, results: results, scanned: scanned, truncated: truncated });
 }
 
-// 上传文件
+// 上传文件（写入 uploadTo 里的**每一个**源，各源各一条元数据记录）
 async function handleUpload(request, env, session) {
   const formData = await request.formData();
   const files = formData.getAll('file');
@@ -3963,10 +4453,9 @@ async function handleUpload(request, env, session) {
     return jsonResponse({ error: 'No file provided' }, 400);
   }
 
+  const targets = await uploadTargets(env);
   const store = await loadStorageMeta(env);
-  const target = await uploadTarget(env);
   const uploaded = [];
-  let addedBytes = 0;
   for (let i = 0; i < files.length; i++) {
     const f = files[i];
     if (!f || !f.name) continue;
@@ -3974,21 +4463,33 @@ async function handleUpload(request, env, session) {
     if (!fileName) continue;
     const key = prefix ? prefix.replace(/\/$/, '') + '/' + fileName : fileName;
     if (isInternalKey(key)) continue;
-    await target.bucket.put(key, f.stream(), {
-      httpMetadata: { contentType: f.type || 'application/octet-stream' }
+
+    // 多目标要写同一份字节：流只能消费一次，所以先整体读进内存再逐源 put。
+    // 普通上传本来就受 100MB 请求体限制，单文件缓冲可接受（逐个文件处理，峰值不超过一个文件）。
+    const bytes = await f.arrayBuffer();
+    const wroteSrcs = [];
+    for (let t = 0; t < targets.length; t++) {
+      const target = targets[t];
+      await target.bucket.put(key, bytes, {
+        httpMetadata: { contentType: f.type || 'application/octet-stream' }
+      });
+      // 记录文件元数据：所有者 + 公开状态（管理员上传默认公开）+ 存储源
+      await upsertFileMeta(env, key, {
+        owner: session.username,
+        published: session.role === 'admin',
+        uploaded: new Date().toISOString(),
+        src: target.src
+      }, f.size);
+      // 每份副本都占各自桶的空间，所以按副本分别累加
+      addStorageBytes(store, target.src, f.size);
+      wroteSrcs.push(target.src);
+    }
+    uploaded.push({
+      name: fileName, key: key, size: f.size, owner: session.username,
+      src: wroteSrcs[0], srcs: wroteSrcs
     });
-    // 记录文件元数据：所有者 + 公开状态（管理员上传默认公开）+ 存储来源
-    await upsertFileMeta(env, key, {
-      owner: session.username,
-      published: session.role === 'admin',
-      uploaded: new Date().toISOString(),
-      src: target.src
-    }, f.size);
-    addedBytes += f.size;
-    uploaded.push({ name: fileName, key: key, size: f.size, owner: session.username, src: target.src });
   }
 
-  addStorageBytes(store, target.src, addedBytes);
   await saveStorageMeta(env, store);
   return jsonResponse({ success: true, uploaded: uploaded });
 }
@@ -4011,18 +4512,39 @@ async function handleMultipartInit(request, env, session) {
   const key = prefix ? prefix + '/' + fileName : fileName;
   if (isInternalKey(key)) return jsonResponse({ error: '不能上传到系统路径' }, 403);
 
-  const target = await uploadTarget(env);
-  const mpu = await target.bucket.createMultipartUpload(key, {
-    httpMetadata: { contentType: contentType }
-  });
-  // 记住这次分片上传写的是哪个源（complete/abort 时要用；中途改设置也不受影响）
-  await saveMpuSidecar(env, mpu.uploadId, { src: target.src, key: key, created: new Date().toISOString() });
+  // 每个上传目标各建一个 multipart 会话，各自的 uploadId + 旁路记录（记 src）
+  const targets = await uploadTargets(env);
+  const created = [];
+  try {
+    for (let t = 0; t < targets.length; t++) {
+      const target = targets[t];
+      const mpu = await target.bucket.createMultipartUpload(key, {
+        httpMetadata: { contentType: contentType }
+      });
+      await saveMpuSidecar(env, mpu.uploadId, {
+        src: target.src, key: key, created: new Date().toISOString()
+      });
+      created.push({ src: target.src, uploadId: mpu.uploadId });
+    }
+  } catch (e) {
+    // 有一个目标建不起来就把已经建好的收掉，不留孤儿分片
+    for (let i = 0; i < created.length; i++) {
+      try {
+        const b = await dataBucketFor(env, created[i].src);
+        await b.resumeMultipartUpload(key, created[i].uploadId).abort();
+      } catch (e2) { /* 收不掉就靠后端生命周期规则 */ }
+      await deleteMpuSidecar(env, created[i].uploadId);
+    }
+    throw e;
+  }
 
   return jsonResponse({
     success: true,
     key: key,
-    uploadId: mpu.uploadId,
-    src: target.src
+    // 兼容只认单个 uploadId 的老客户端
+    uploadId: created[0].uploadId,
+    src: created[0].src,
+    targets: created
   });
 }
 
@@ -4037,7 +4559,7 @@ async function handleMultipartPart(request, env, session) {
   if (!request.body) return jsonResponse({ error: 'No body' }, 400);
 
   const sidecar = await loadMpuSidecar(env, uploadId);
-  const bucket = await dataBucketFor(env, sidecar && sidecar.src === 's3' ? 's3' : 'r2');
+  const bucket = await dataBucketFor(env, sidecar ? sidecar.src : R2_SOURCE_ID);
   const mpu = bucket.resumeMultipartUpload(key, uploadId);
   const part = await mpu.uploadPart(partNumber, request.body);
   const size = parseInt(request.headers.get('Content-Length') || '0', 10) || 0;
@@ -4058,11 +4580,12 @@ async function handleMultipartStatus(env, url) {
   return jsonResponse({
     success: true,
     key: sidecar.key,
-    src: sidecar.src === 's3' ? 's3' : 'r2',
+    src: sidecar.src,
     parts: parts
   }, 200, { 'Cache-Control': 'no-store' });
 }
 
+// 一个 uploadId 对应一个目标源；多源上传时客户端对每个 target 各调一次 complete。
 async function handleMultipartComplete(request, env, session) {
   const body = await request.json().catch(function() { return {}; });
   const key = (body.key || '').trim();
@@ -4073,7 +4596,7 @@ async function handleMultipartComplete(request, env, session) {
   if (isInternalKey(key)) return jsonResponse({ error: 'Forbidden' }, 403);
 
   const sidecar = await loadMpuSidecar(env, uploadId);
-  const src = sidecar && sidecar.src === 's3' ? 's3' : 'r2';
+  const src = sidecar ? sidecar.src : R2_SOURCE_ID;
   const bucket = await dataBucketFor(env, src);
   const mpu = bucket.resumeMultipartUpload(key, uploadId);
   await mpu.complete(parts);
@@ -4116,7 +4639,7 @@ async function handleMultipartAbort(request, env, session) {
   if (isInternalKey(key)) return jsonResponse({ error: 'Forbidden' }, 403);
 
   const sidecar = await loadMpuSidecar(env, uploadId);
-  const bucket = await dataBucketFor(env, sidecar && sidecar.src === 's3' ? 's3' : 'r2');
+  const bucket = await dataBucketFor(env, sidecar ? sidecar.src : R2_SOURCE_ID);
   const mpu = bucket.resumeMultipartUpload(key, uploadId);
   await mpu.abort();
   await deleteMpuSidecar(env, uploadId);
@@ -4125,27 +4648,37 @@ async function handleMultipartAbort(request, env, session) {
   return jsonResponse({ success: true });
 }
 
-// 下载文件
+// 下载文件（?src= 指定从哪个源读；不带则按记录自动选）
 async function handleDownload(request, env, path, session) {
   const key = decodeURIComponent(path.replace('/api/file/', ''));
   if (!key) return jsonResponse({ error: 'Invalid path' }, 400);
 
+  const url = new URL(request.url);
+  const wanted = await resolveRequestedSource(env, url);
+  const askedSrc = url.searchParams.get('src') || '';
+  const src = askedSrc && pickSource(wanted.settings, askedSrc) ? askedSrc : '';
+
   // 检查访问权限（单行查，O(1)）
-  const entry = await getFileMeta(env, key);
+  const entry = await getFileMeta(env, key, src || undefined);
   if (!canAccessEntry(entry, session.username, session.role)) {
     return jsonResponse({ error: '无权访问此文件', code: 'FORBIDDEN' }, 403);
   }
 
   // 强制下载（可通过 ?inline=1 改为预览）
-  const url = new URL(request.url);
   const opts = { cacheControl: 'public, max-age=3600' };
   if (!url.searchParams.has('inline')) {
     opts.downloadName = key.split('/').pop();
   }
+  if (src) opts.src = src;
   return serveR2Object(request, env, key, opts);
 }
 
 // 删除文件（管理员可删全部；普通用户仅可删自己上传的文件；文件夹仅管理员）
+//
+// 多源语义（固定、可预期）：
+//   ?src=<id>  → 只删这个源上的那份（别的源上的同名副本不动）
+//   不带 src   → 把这个 key 在**所有**源上的副本一起删掉（= 彻底删掉这个路径）
+// 普通用户只删得掉自己拥有的副本：别的源上若被别人拥有，会跳过它（不越权）。
 async function handleDelete(request, env, path, session) {
   const key = decodeURIComponent(path.replace('/api/file/', ''));
   if (!key) return jsonResponse({ error: 'Invalid path' }, 400);
@@ -4159,84 +4692,122 @@ async function handleDelete(request, env, path, session) {
     return jsonResponse({ error: '仅管理员可删除文件夹', code: 'FORBIDDEN' }, 403);
   }
 
-  const meta = await loadFileMeta(env);
+  const url = new URL(request.url);
+  const settings = await loadStorageSettings(env);
+  const askedSrc = url.searchParams.get('src') || '';
+  if (askedSrc && !pickSource(settings, askedSrc)) {
+    return jsonResponse({ error: '存储源不存在' }, 404);
+  }
+  const srcs = askedSrc ? [askedSrc] : settings.sources.map(function(s) { return s.id; });
   const store = await loadStorageMeta(env);
-  const srcOf = function(k) {
-    const fm = meta.files && meta.files[k];
-    return fm && fm.src === 's3' ? 's3' : 'r2';
-  };
-  const ownSrc = srcOf(key);
-  const ownBucket = await dataBucketFor(env, ownSrc);
 
-  // 检查是否存在（在文件自己的存储源上查）
-  const object = await ownBucket.get(key);
-  if (!object) return jsonResponse({ error: 'File not found' }, 404);
+  // ===== 文件夹：在每个源上按前缀递归删 =====
+  if (key.endsWith('/')) {
+    let deleted = 0;
+    const touched = [];
+    for (let i = 0; i < srcs.length; i++) {
+      const id = srcs[i];
+      let bucket;
+      try { bucket = await dataBucketFor(env, id); } catch (e) { continue; }
+      const removedKeys = [];
+      let bytes = 0;
+      let cursor = undefined;
+      do {
+        const listResult = await listData(env, { prefix: key, limit: 1000, cursor: cursor, src: id });
+        const keys = [];
+        for (let j = 0; j < listResult.objects.length; j++) {
+          const o = listResult.objects[j];
+          keys.push(o.key);
+          removedKeys.push(o.key);
+          bytes += o.size || 0;
+        }
+        if (keys.length) {
+          await bucket.delete(keys);
+          deleted += keys.length;
+        }
+        cursor = listResult.truncated ? listResult.cursor : undefined;
+      } while (cursor);
 
-  // 普通用户只能删除自己上传的文件
-  if (!key.endsWith('/') && session.role !== 'admin') {
-    const fm = (meta.files || {})[key];
-    if (!fm || fm.owner !== session.username) {
-      return jsonResponse({ error: '只能删除自己上传的文件', code: 'FORBIDDEN' }, 403);
+      await bucket.delete(key);                     // 目录占位对象本身
+      if (removedKeys.length) await deleteFileMeta(env, removedKeys, id);
+      await deleteFileMeta(env, key, id);
+      if (bytes) addStorageBytes(store, id, -bytes);
+      touched.push(id);
+    }
+    await saveStorageMeta(env, store);
+    return jsonResponse({ success: true, deleted: deleted + 1, srcs: touched });
+  }
+
+  // ===== 单文件：先看清每个源上有什么 =====
+  const found = [];     // 存在副本的源
+  const targets = [];   // 有权限删的副本
+  for (let i = 0; i < srcs.length; i++) {
+    const id = srcs[i];
+    let bucket;
+    try { bucket = await dataBucketFor(env, id); } catch (e) { continue; }
+    let object = null;
+    try { object = await bucket.get(key); } catch (e) { object = null; }
+    if (!object) continue;
+    found.push(id);
+    const entry = await getFileMeta(env, key, id);
+    if (session.role === 'admin' || (entry && entry.owner === session.username)) {
+      targets.push({ src: id, bucket: bucket, size: object.size || 0 });
     }
   }
 
-  // 如果是文件夹（以 / 结尾），需要删除下面所有文件（跨两个存储源）
-  if (key.endsWith('/')) {
-    let deleted = 0;
-    const removed = { r2: 0, s3: 0 };
-    const removedKeys = [];
-    let cursor = undefined;
-    do {
-      const listResult = await listData(env, { prefix: key, limit: 1000, cursor: cursor });
-      const groups = { r2: [], s3: [] };
-      for (let i = 0; i < listResult.objects.length; i++) {
-        const o = listResult.objects[i];
-        const src = srcOf(o.key);
-        groups[src].push(o.key);
-        removed[src] += o.size || 0;
-        removedKeys.push(o.key);
-      }
-      for (const src of ['r2', 's3']) {
-        if (!groups[src].length) continue;
-        const b = await dataBucketFor(env, src);
-        await b.delete(groups[src]);
-        deleted += groups[src].length;
-      }
-      cursor = listResult.truncated ? listResult.cursor : undefined;
-    } while (cursor);
-    await ownBucket.delete(key);
-    addStorageBytes(store, 'r2', -removed.r2);
-    addStorageBytes(store, 's3', -removed.s3);
-    await deleteFileMeta(env, removedKeys.concat([key]));
-    await saveStorageMeta(env, store);
-    return jsonResponse({ success: true, deleted: deleted + 1 });
+  if (!found.length) return jsonResponse({ error: 'File not found' }, 404);
+  if (!targets.length) {
+    return jsonResponse({ error: '只能删除自己上传的文件', code: 'FORBIDDEN' }, 403);
   }
 
-  const fileSize = object.size || 0;
-  await ownBucket.delete(key);
-  addStorageBytes(store, ownSrc, -fileSize);
-  await deleteFileMeta(env, key);
+  for (let i = 0; i < targets.length; i++) {
+    const t = targets[i];
+    await t.bucket.delete(key);
+    addStorageBytes(store, t.src, -t.size);
+    await deleteFileMeta(env, key, t.src);
+  }
   await saveStorageMeta(env, store);
-  return jsonResponse({ success: true, deleted: 1 });
+  return jsonResponse({
+    success: true,
+    deleted: 1,
+    srcs: targets.map(function(t) { return t.src; }),
+    // 有些源上有副本但没权限删 → 告诉前端还剩哪些，别让人以为删干净了
+    skipped: found.filter(function(id) {
+      return !targets.some(function(t) { return t.src === id; });
+    })
+  });
 }
 
-// 获取文件信息（校验访问权限）
+// 获取文件信息（校验访问权限；?src= 指定看哪个源）
 async function handleFileInfo(request, env, session) {
   const url = new URL(request.url);
   const key = url.searchParams.get('key') || '';
   if (!key) return jsonResponse({ error: 'Missing key parameter' }, 400);
 
   if (isInternalKey(key)) return jsonResponse({ error: 'Forbidden' }, 403);
-  const entry = await getFileMeta(env, key);
+  const askedSrc = url.searchParams.get('src') || '';
+  const settings = await loadStorageSettings(env);
+  if (askedSrc && !pickSource(settings, askedSrc)) {
+    return jsonResponse({ error: '存储源不存在' }, 404);
+  }
+  const src = askedSrc || settings.viewSrc;
+
+  const entry = await getFileMeta(env, key, src);
   if (!canAccessEntry(entry, session.username, session.role)) {
+    // 这个源上没有记录时，别把「别的源上有」说出去
     return jsonResponse({ error: '无权访问此文件', code: 'FORBIDDEN' }, 403);
   }
 
-  const object = await bucketForKey(env, key).then(function(b) { return b.head(key); });
+  let object = null;
+  try {
+    const bucket = await dataBucketFor(env, src);
+    object = await bucket.head(key);
+  } catch (e) { object = null; }
   if (!object) return jsonResponse({ error: 'File not found' }, 404);
 
   return jsonResponse({
     key: key,
+    src: src,
     size: object.size,
     type: object.httpMetadata ? object.httpMetadata.contentType : 'unknown',
     etag: object.httpEtag,
@@ -4259,11 +4830,14 @@ async function handleMkdir(request, env) {
   if (isInternalKey(key)) {
     return jsonResponse({ error: '不能在此路径创建文件夹' }, 403);
   }
-  // 目录占位对象写到当前上传源，这样列表里才看得到（列表是两边合并的）
-  const mkTarget = await uploadTarget(env);
-  await mkTarget.bucket.put(key, new Uint8Array(0), {
-    httpMetadata: { contentType: 'application/x-directory' }
-  });
+  // 目录占位对象写到每个上传目标：这样每个源的视图里都能看到这个空目录
+  // （列表里的目录来自 delimitedPrefixes，空目录只能靠占位对象）
+  const mkTargets = await uploadTargets(env);
+  for (let i = 0; i < mkTargets.length; i++) {
+    await mkTargets[i].bucket.put(key, new Uint8Array(0), {
+      httpMetadata: { contentType: 'application/x-directory' }
+    });
+  }
 
   return jsonResponse({ success: true, key: key });
 }
@@ -4294,11 +4868,20 @@ async function fixupSharesForMove(env, oldKey, newKey, isFolder) {
 // 文件：管理员或所有者；文件夹：仅管理员。
 // 文件夹分批处理（每次 8 个对象，规避免费版 50 子请求/请求上限），
 // 未完成时返回 done:false，前端带 cont:true 续调直到 done:true。
+//
+// 多源语义：每个副本**在自己的源内**搬（R2 的还留 R2、每个 S3 源各自原样），
+// 这样移动不会悄悄改变数据的落点。body.src 可以只搬某一个源上的那份。
 async function handleMove(request, env, session) {
   const body = await request.json().catch(function() { return {}; });
   let oldKey = (body.oldKey || '').trim().replace(/^\/+/, '');
   let newKey = (body.newKey || '').trim().replace(/^\/+/, '');
   const isContinuation = body.cont === true;
+  const settings = await loadStorageSettings(env);
+  const askedSrc = String(body.src || '').trim();
+  if (askedSrc && !pickSource(settings, askedSrc)) {
+    return jsonResponse({ error: '存储源不存在' }, 404);
+  }
+  const srcs = askedSrc ? [askedSrc] : settings.sources.map(function(s) { return s.id; });
 
   if (!oldKey || !newKey) return jsonResponse({ error: '缺少 oldKey / newKey 参数' }, 400);
   if (isInternalKey(oldKey) || isInternalKey(newKey)) {
@@ -4320,69 +4903,105 @@ async function handleMove(request, env, session) {
     if (session.role !== 'admin') {
       return jsonResponse({ error: '仅管理员可重命名/移动文件夹', code: 'FORBIDDEN' }, 403);
     }
-    // 首次调用检查目标位置是否已被占用（两个存储源都要看）
+    // 首次调用检查目标位置是否已被占用（每个源都要看）
     if (!isContinuation) {
-      const destCheck = await listData(env, { prefix: newKey, limit: 1 });
-      if (destCheck.objects.length > 0) {
-        return jsonResponse({ error: '目标位置已存在同名文件夹' }, 409);
+      for (let i = 0; i < srcs.length; i++) {
+        let destCheck;
+        try { destCheck = await listData(env, { prefix: newKey, limit: 1, src: srcs[i] }); }
+        catch (e) { continue; }
+        if ((destCheck.objects || []).length > 0) {
+          return jsonResponse({ error: '目标位置已存在同名文件夹' }, 409);
+        }
       }
     }
 
-    const listResult = await listData(env, { prefix: oldKey, limit: 8 });
-    if (listResult.objects.length === 0) {
-      return jsonResponse({ success: true, done: true, moved: 0 });
+    // 第一轮只处理「第一个还有对象的源」的一小批；done:false 让前端续调。
+    // 每轮搬完就把那批对象删掉，所以下一轮会自然落到下一个源，直到所有源都空。
+    let movedCount = 0;
+    let moreWork = false;
+    for (let i = 0; i < srcs.length; i++) {
+      const id = srcs[i];
+      let bucket;
+      try { bucket = await dataBucketFor(env, id); } catch (e) { continue; }
+      let listResult;
+      try { listResult = await listData(env, { prefix: oldKey, limit: 8, src: id }); }
+      catch (e) { continue; }
+      const objects = listResult.objects || [];
+      if (!objects.length) continue;
+
+      const movedKeys = [];
+      for (let j = 0; j < objects.length; j++) {
+        const srcKey = objects[j].key;
+        const destKey = newKey + srcKey.slice(oldKey.length);
+        const obj = await bucket.get(srcKey);
+        if (!obj) continue;
+        await bucket.put(destKey, obj.body, { httpMetadata: obj.httpMetadata });
+        await renameFileMeta(env, srcKey, destKey, id);
+        movedKeys.push(srcKey);
+      }
+      if (movedKeys.length) await bucket.delete(movedKeys);
+      movedCount += movedKeys.length;
+      if (listResult.truncated) moreWork = true;
+      break;                                     // 这一轮只动一个源，避免单请求子请求超限
     }
 
-    const movedBySrc = { r2: [], s3: [] };
-    for (let i = 0; i < listResult.objects.length; i++) {
-      const srcKey = listResult.objects[i].key;
-      const destKey = newKey + srcKey.slice(oldKey.length);
-      // 搬动保持文件原有的存储源：R2 的还在 R2，S3 的还在 S3
-      const entry = await getFileMeta(env, srcKey);
-      const src = entry && entry.src === 's3' ? 's3' : 'r2';
-      const bucket = await dataBucketFor(env, src);
-      const obj = await bucket.get(srcKey);
-      if (!obj) continue;
-      await bucket.put(destKey, obj.body, { httpMetadata: obj.httpMetadata });
-      if (entry) await renameFileMeta(env, srcKey, destKey);
-      movedBySrc[src].push(srcKey);
-    }
-    const movedCount = movedBySrc.r2.length + movedBySrc.s3.length;
-    for (const src of ['r2', 's3']) {
-      if (!movedBySrc[src].length) continue;
-      const bucket = await dataBucketFor(env, src);
-      await bucket.delete(movedBySrc[src]);
-    }
-
-    if (listResult.truncated) {
+    if (moreWork) {
       return jsonResponse({ success: true, done: false, moved: movedCount });
+    }
+    // 所有源都空了 → 清掉目录占位对象，并修分享链接
+    for (let i = 0; i < srcs.length; i++) {
+      try {
+        const b = await dataBucketFor(env, srcs[i]);
+        await b.delete(oldKey);
+      } catch (e) { /* 没有占位对象就算了 */ }
     }
     await fixupSharesForMove(env, oldKey, newKey, true);
     return jsonResponse({ success: true, done: true, moved: movedCount });
   }
 
-  // ===== 单文件 =====
+  // ===== 单文件：每个副本在自己的源内搬 =====
+  const found = [];
+  for (let i = 0; i < srcs.length; i++) {
+    const id = srcs[i];
+    let bucket;
+    try { bucket = await dataBucketFor(env, id); } catch (e) { continue; }
+    let object = null;
+    try { object = await bucket.get(oldKey); } catch (e) { object = null; }
+    if (!object) continue;
+    const entry = await getFileMeta(env, oldKey, id);
+    found.push({ src: id, bucket: bucket, object: object, entry: entry });
+  }
+  if (!found.length) return jsonResponse({ error: '文件不存在' }, 404);
+
+  // 普通用户：每个副本都得是自己的（否则拒绝，避免越权搬别人的文件）
   if (session.role !== 'admin') {
-    const fm = await getFileMeta(env, oldKey);
-    if (!fm || fm.owner !== session.username) {
-      return jsonResponse({ error: '只能重命名/移动自己上传的文件', code: 'FORBIDDEN' }, 403);
+    for (let i = 0; i < found.length; i++) {
+      if (!found[i].entry || found[i].entry.owner !== session.username) {
+        return jsonResponse({ error: '只能重命名/移动自己上传的文件', code: 'FORBIDDEN' }, 403);
+      }
     }
   }
 
-  const moveBucket = await bucketForKey(env, oldKey);
-  const existing = await moveBucket.head(newKey);
-  if (existing) return jsonResponse({ error: '目标位置已存在同名文件' }, 409);
+  // 目标位置占用检查（只看要动的那些源）
+  for (let i = 0; i < found.length; i++) {
+    let existing = null;
+    try { existing = await found[i].bucket.head(newKey); } catch (e) { existing = null; }
+    if (existing) return jsonResponse({ error: '目标位置已存在同名文件' }, 409);
+  }
 
-  const object = await moveBucket.get(oldKey);
-  if (!object) return jsonResponse({ error: '文件不存在' }, 404);
-
-  await moveBucket.put(newKey, object.body, { httpMetadata: object.httpMetadata });
-  await moveBucket.delete(oldKey);
-
-  await renameFileMeta(env, oldKey, newKey);
+  const movedSrcs = [];
+  for (let i = 0; i < found.length; i++) {
+    const item = found[i];
+    await item.bucket.put(newKey, item.object.body, { httpMetadata: item.object.httpMetadata });
+    await item.bucket.delete(oldKey);
+    await renameFileMeta(env, oldKey, newKey, item.src);
+    movedSrcs.push(item.src);
+  }
   await fixupSharesForMove(env, oldKey, newKey, false);
 
-  return jsonResponse({ success: true, done: true, oldKey: oldKey, newKey: newKey });
+  return jsonResponse({
+    success: true, done: true, oldKey: oldKey, newKey: newKey, srcs: movedSrcs
+  });
 }
 
 // ============ 前端页面 ============
@@ -5008,6 +5627,21 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 /* 键盘焦点：统一可见的焦点环（鼠标点击不显示） */
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px;}
 
+/* 存储源列表（设置 → 存储）：flex-wrap 自适应窄屏，不需要额外的媒体查询 */
+.src-list{display:flex;flex-direction:column;gap:8px;margin-top:10px;}
+.src-item{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid #2a2a2a;border-radius:6px;background:#141414;}
+.src-item .src-main{flex:1;min-width:170px;}
+.src-item .src-name{font-weight:600;color:#e6e6e6;display:flex;align-items:center;flex-wrap:wrap;gap:6px;}
+.src-item .src-meta{font-size:12px;color:#8b949e;margin-top:3px;word-break:break-all;}
+.src-item .src-actions{display:flex;gap:6px;flex-wrap:wrap;}
+.src-badge{font-size:11px;font-weight:500;padding:1px 6px;border-radius:3px;background:#21262d;color:#8b949e;border:1px solid #30363d;}
+.src-badge.on{background:var(--accent);color:#1a1a1a;border-color:var(--accent);}
+.src-badge.bad{background:#3d1f1f;color:#f85149;border-color:#5a2a2a;}
+.src-check{display:flex;align-items:center;gap:6px;font-size:12px;color:#c9d1d9;white-space:nowrap;}
+.src-check input{width:15px;height:15px;accent-color:var(--accent);cursor:pointer;}
+.src-check input:disabled{cursor:not-allowed;opacity:.5;}
+.src-empty{font-size:12px;color:#8b949e;padding:10px 0;}
+
 /* 对比度微调：原先的 #555 / #5f5f5f 在深色底上低于 4.5:1 */
 .modal input::placeholder{color:#808080;}
 .search-box input::placeholder{color:#8a8a8a;}
@@ -5300,18 +5934,14 @@ function buildBodyHtml() {
         <section class="settings-pane hidden" id="paneStorage">
           <div class="card">
             <h4>存储源</h4>
-            <p class="hint">用户、分享、文件索引这些「控制面」永远存在 R2；这里选的是<b>新上传的文件字节</b>写到哪里。已有文件按各自记录的来源读取，切换不会丢文件。</p>
-            <div class="field"><label>新上传写入</label>
-              <select id="storageSource">
-                <option value="r2">R2（默认，与 Worker 同账户）</option>
-                <option value="s3">S3 兼容存储</option>
-              </select>
-            </div>
-            <div id="storageUsage" class="kv-row"></div>
+            <p class="hint">用户、分享、文件索引这些「控制面」永远在 D1；这里管的是<b>文件字节</b>放在哪些源上。勾选「写入」的源会在每次上传时各写一份；已有文件按各自记录的源读取，改这里不会让旧文件失联。</p>
+            <div id="storageSourceList" class="src-list"></div>
+            <p class="hint" style="margin-top:10px;">勾选框改的是<b>上传目标</b>（立刻保存）。右上角进度条旁边的选择器改的是<b>当前显示哪个源</b>。</p>
           </div>
           <div class="card" id="s3Card">
-            <h4>S3 兼容存储</h4>
-            <p class="hint">支持 AWS S3、R2 的 S3 端点、MinIO、Backblaze B2 等。密钥用 AES-GCM 加密后存进 R2，页面只回显打码后的 Access Key。</p>
+            <h4 id="s3FormTitle">添加 S3 存储源</h4>
+            <p class="hint">支持 AWS S3、R2 的 S3 端点、MinIO、Backblaze B2 等。密钥用 AES-GCM 加密后存进 D1，页面只回显打码后的 Access Key。<b>保存配置不会自动切换上传目标</b>，要生效请在上面勾选它。</p>
+            <div class="field"><label>名字（用于区分多个源）</label><input type="text" id="s3Name" maxlength="40" placeholder="例如：备份桶" autocomplete="off"></div>
             <div class="field"><label>Endpoint</label><input type="text" id="s3Endpoint" placeholder="https://xxx.r2.cloudflarestorage.com" autocomplete="off"></div>
             <div class="field-row">
               <div class="field"><label>Region</label><input type="text" id="s3Region" placeholder="auto / us-east-1"></div>
@@ -5321,8 +5951,9 @@ function buildBodyHtml() {
             <div class="field"><label>Secret Access Key</label><input type="password" id="s3SecretKey" autocomplete="new-password" placeholder="留空 = 沿用已保存的密钥"></div>
             <label class="check-row"><input type="checkbox" id="s3PathStyle" checked> 使用 path-style 寻址（R2 / MinIO / B2 需要；AWS 可取消）</label>
             <div class="btn-row">
-              <button class="btn btn-primary btn-sm" id="storageSaveBtn" onclick="saveStorageSettings()">保存</button>
-              <button class="btn btn-outline btn-sm" id="storageTestBtn" onclick="testStorageConnection()">测试连接</button>
+              <button class="btn btn-primary btn-sm" id="storageSaveBtn">保存存储源</button>
+              <button class="btn btn-outline btn-sm" id="storageTestBtn">测试连接</button>
+              <button class="btn btn-outline btn-sm hidden" id="storageCancelBtn">取消编辑</button>
               <span id="storageMsg" class="form-msg"></span>
             </div>
           </div>
@@ -6000,8 +6631,11 @@ function showDetailView(fileKey, isShared) {
   document.querySelectorAll(".toolbar").forEach(function(el) { el.style.display = "none"; });
   // 用 class 而非内联 style：内联 display:none 会永久生效，之后即使回到列表页拖拽也再不会显示
   var dz = document.getElementById("dropZone"); if (dz) dz.classList.remove("active", "dragover");
-  // Use public API if not logged in
-  var apiUrl = isShared ? "/api/share/" + fileKey + "/info" : (currentUser ? "/api/info?key=" + encodeURIComponent(fileKey) : "/api/public/info?key=" + encodeURIComponent(fileKey));
+  // 分享页/公开页由服务端按分享记录取源；登录用户带上当前显示源
+  var apiUrl = isShared
+    ? "/api/share/" + fileKey + "/info"
+    : (currentUser ? withSrc("/api/info?key=" + encodeURIComponent(fileKey))
+                    : "/api/public/info?key=" + encodeURIComponent(fileKey));
   var fetchOpts = (isShared || !currentUser) ? {} : { credentials: "same-origin" };
   fetch(apiUrl, fetchOpts)
     .then(function(r) { return r.json(); })
@@ -6366,12 +7000,15 @@ function renderDetailView(info, key, isShared) {
   if (isShared) {
     downloadUrl = "/api/share/" + key + "/file";
   } else if (currentUser) {
-    downloadUrl = "/api/file/" + encodeURIComponent(fileKey);
+    // 带上当前显示源：同一路径可能在多个源各有一份，用户看到的是哪个源就下哪个
+    downloadUrl = withSrc("/api/file/" + encodeURIComponent(fileKey));
   } else {
     downloadUrl = "/api/public/file/" + encodeURIComponent(fileKey);
   }
   // 预览用 URL：登录态走 inline，避免 attachment 头
-  var previewUrl = (!isShared && currentUser) ? downloadUrl + "?inline=1" : downloadUrl;
+  var previewUrl = (!isShared && currentUser)
+    ? downloadUrl + (downloadUrl.indexOf("?") >= 0 ? "&" : "?") + "inline=1"
+    : downloadUrl;
   var isPdf = /\.pdf$/i.test(fileName) || fileType === "application/pdf";
   var isMarkdown = /\.(md|markdown)$/i.test(fileName) || /markdown/.test(fileType);
   var isDocx = /\.docx$/i.test(fileName) || /wordprocessingml\.document/.test(fileType);
@@ -6784,66 +7421,204 @@ function loadSettings() {
     .catch(function() {});
 }
 function renderStoragePane(st) {
-  var sel = document.getElementById("storageSource");
-  if (sel && st.source) { sel.value = st.source; syncNsel(sel); }
-  var s3 = st.s3 || {};
-  if (s3.configured) {
-    var ep = document.getElementById("s3Endpoint");
-    if (ep && !ep.value) ep.value = s3.endpoint || "";
-    var rg = document.getElementById("s3Region");
-    if (rg && !rg.value) rg.value = s3.region || "";
-    var bk = document.getElementById("s3Bucket");
-    if (bk && !bk.value) bk.value = s3.bucket || "";
-    var ak = document.getElementById("s3AccessKey");
-    if (ak) { ak.value = ""; ak.placeholder = "已保存：" + (s3.accessKeyId || ""); }
-    var ps = document.getElementById("s3PathStyle");
-    if (ps) ps.checked = s3.pathStyle !== false;
-  }
-  var usage = document.getElementById("storageUsage");
-  if (usage) {
-    var r2 = st.r2 || {};
-    usage.innerHTML = "R2：<b>" + (r2.files || 0) + "</b> 个文件 · <b>" + formatSize(r2.bytes || 0) + "</b><br>" +
-      "S3：<b>" + (st.s3Files || 0) + "</b> 个文件 · <b>" + formatSize(st.s3Bytes || 0) + "</b>" +
-      (s3.configured ? "" : "（尚未接入）");
-  }
+  storageSettings = st || { sources: [], uploadTo: [], viewSrc: "r2" };
+  renderStorageSourceList();
+  if (!editingSourceId) resetS3Form();
 }
+
+var storageSettings = null;
+var editingSourceId = "";   // "" = 正在「添加」；否则是正在编辑的源 id
+
+function renderStorageSourceList() {
+  var box = document.getElementById("storageSourceList");
+  if (!box) return;
+  var st = storageSettings || {};
+  var srcs = st.sources || [];
+  var targets = st.uploadTo || [];
+  if (!srcs.length) {
+    box.innerHTML = '<div class="src-empty">正在读取…</div>';
+    return;
+  }
+  var html = "";
+  for (var i = 0; i < srcs.length; i++) {
+    var s = srcs[i];
+    var isTarget = targets.indexOf(s.id) >= 0;
+    var usable = s.usable !== false;
+    var bits = [];
+    bits.push((s.files || 0) + " 个文件");
+    bits.push(formatSize(s.bytes || 0));
+    if (s.type === "s3") {
+      if (s.bucket) bits.push(s.bucket);
+      if (s.endpoint) bits.push(s.endpoint);
+    }
+    html += '<div class="src-item">' +
+      '<label class="src-check" title="勾选后新上传会写入这个源">' +
+        '<input type="checkbox" class="src-target-cb" data-src="' + escapeAttr(s.id) + '"' +
+          (isTarget ? " checked" : "") + (usable ? "" : " disabled") + '>' +
+        '写入' +
+      '</label>' +
+      '<div class="src-main">' +
+        '<div class="src-name">' + escapeHtml(s.name || s.id) +
+          '<span class="src-badge">' + (s.type === "r2" ? "内置 R2" : "S3") + '</span>' +
+          (usable ? "" : '<span class="src-badge bad">不可用</span>') +
+          (st.viewSrc === s.id ? '<span class="src-badge on">当前显示</span>' : '') +
+        '</div>' +
+        '<div class="src-meta">' + escapeHtml(bits.join(" · ")) + '</div>' +
+      '</div>' +
+      '<div class="src-actions">' +
+        (s.builtin
+          ? ''
+          : '<button class="btn btn-outline btn-sm src-edit" data-src="' + escapeAttr(s.id) + '">编辑</button>' +
+            '<button class="btn btn-outline btn-sm src-del" data-src="' + escapeAttr(s.id) + '">删除</button>') +
+      '</div>' +
+    '</div>';
+  }
+  box.innerHTML = html;
+}
+
+function storageSourceById(id) {
+  var srcs = (storageSettings && storageSettings.sources) || [];
+  for (var i = 0; i < srcs.length; i++) if (srcs[i].id === id) return srcs[i];
+  return null;
+}
+
 function settingsMsg(text, cls) {
   var el = document.getElementById("storageMsg");
   if (!el) return;
   el.textContent = text;
   el.className = "form-msg " + (cls || "");
 }
-function saveStorageSettings() {
-  var source = document.getElementById("storageSource").value;
-  var payload = { source: source };
-  if (source === "s3") {
-    payload.endpoint = document.getElementById("s3Endpoint").value.trim();
-    payload.region = document.getElementById("s3Region").value.trim();
-    payload.bucket = document.getElementById("s3Bucket").value.trim();
-    payload.accessKeyId = document.getElementById("s3AccessKey").value.trim();
-    payload.secretAccessKey = document.getElementById("s3SecretKey").value;
-    payload.pathStyle = document.getElementById("s3PathStyle").checked;
+
+function resetS3Form() {
+  editingSourceId = "";
+  var ids = ["s3Name", "s3Endpoint", "s3Region", "s3Bucket", "s3AccessKey", "s3SecretKey"];
+  for (var i = 0; i < ids.length; i++) {
+    var el = document.getElementById(ids[i]);
+    if (el) el.value = "";
   }
-  settingsMsg("保存中…");
-  fetch("/api/admin/settings/storage", {
+  var ak = document.getElementById("s3AccessKey");
+  if (ak) ak.placeholder = "";
+  var ps = document.getElementById("s3PathStyle");
+  if (ps) ps.checked = true;
+  var title = document.getElementById("s3FormTitle");
+  if (title) title.textContent = "添加 S3 存储源";
+  var save = document.getElementById("storageSaveBtn");
+  if (save) save.textContent = "保存存储源";
+  var cancel = document.getElementById("storageCancelBtn");
+  if (cancel) cancel.classList.add("hidden");
+}
+
+function editStorageSource(id) {
+  var s = storageSourceById(id);
+  if (!s || s.type !== "s3") return;
+  editingSourceId = id;
+  var set = function(elId, v) {
+    var el = document.getElementById(elId);
+    if (el) el.value = v == null ? "" : String(v);
+  };
+  set("s3Name", s.name || "");
+  set("s3Endpoint", s.endpoint || "");
+  set("s3Region", s.region || "");
+  set("s3Bucket", s.bucket || "");
+  set("s3AccessKey", "");
+  set("s3SecretKey", "");
+  var ak = document.getElementById("s3AccessKey");
+  if (ak) ak.placeholder = s.accessKeyId ? ("已保存：" + s.accessKeyId + "（留空沿用）") : "";
+  var ps = document.getElementById("s3PathStyle");
+  if (ps) ps.checked = s.pathStyle !== false;
+  var title = document.getElementById("s3FormTitle");
+  if (title) title.textContent = "编辑存储源：" + (s.name || s.id);
+  var save = document.getElementById("storageSaveBtn");
+  if (save) save.textContent = "保存修改";
+  var cancel = document.getElementById("storageCancelBtn");
+  if (cancel) cancel.classList.remove("hidden");
+  settingsMsg("正在编辑「" + (s.name || s.id) + "」，Secret 留空表示沿用已保存的密钥", "");
+}
+
+function postStorageSetting(payload) {
+  return fetch("/api/admin/settings/storage", {
     method: "POST", credentials: "same-origin", cache: "no-store",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload)
-  })
-    .then(function(r) { return r.json().then(function(d) { return { status: r.status, data: d }; }); })
+  }).then(function(r) { return r.json().then(function(d) { return { status: r.status, data: d }; }); });
+}
+
+function saveStorageSettings() {
+  var payload = {
+    action: "save-source",
+    name: document.getElementById("s3Name").value.trim(),
+    endpoint: document.getElementById("s3Endpoint").value.trim(),
+    region: document.getElementById("s3Region").value.trim(),
+    bucket: document.getElementById("s3Bucket").value.trim(),
+    accessKeyId: document.getElementById("s3AccessKey").value.trim(),
+    secretAccessKey: document.getElementById("s3SecretKey").value,
+    pathStyle: document.getElementById("s3PathStyle").checked
+  };
+  if (editingSourceId) payload.id = editingSourceId;
+  settingsMsg("保存中…");
+  postStorageSetting(payload)
     .then(function(res) {
       if (res.status !== 200) throw new Error(res.data.error || "保存失败");
-      settingsMsg(res.data.source === "s3"
-        ? "已保存：新上传写入 S3"
-        : (res.data.s3Configured ? "已保存 S3 配置（新上传仍写入 R2）" : "已保存：新上传写入 R2"), "ok");
-      var sk = document.getElementById("s3SecretKey");
-      if (sk) sk.value = "";
+      var nm = (res.data.source && res.data.source.name) || "存储源";
+      // 「保存配置」和「切写入源」是两件事，提示必须分清楚
+      settingsMsg("已保存配置：" + nm + "。它是上传目标：" +
+        ((res.data.uploadTo || []).indexOf(res.data.source.id) >= 0 ? "是" : "否（要生效请勾上左侧「写入」）"), "ok");
+      resetS3Form();
       loadSettings();
-      // 刚接入/改动了 S3：主页面用量条要重新拉一次，选择器才会跟着出现或消失
       loadStorage({ fresh: true, restart: true });
     })
     .catch(function(e) { settingsMsg(e.message || "保存失败", "bad"); });
 }
+
+function deleteStorageSource(id) {
+  var s = storageSourceById(id);
+  if (!s) return;
+  var okToGo = window.confirm("删除存储源「" + (s.name || id) + "」？\n\n" +
+    "已存在这个源上的文件不会被删除（桶里的字节和 D1 记录都保留），只是界面不再列出它们。\n" +
+    "如果之后想再访问，请用同样的 Endpoint / 桶名重新添加（id 会变，无法自动认回旧记录）。");
+  if (!okToGo) return;
+  settingsMsg("删除中…");
+  postStorageSetting({ action: "delete-source", id: id })
+    .then(function(res) {
+      if (res.status !== 200) throw new Error(res.data.error || "删除失败");
+      settingsMsg("已删除存储源。它在列表里不再可见" +
+        (res.data.orphanFiles ? "；该源上还有 " + res.data.orphanFiles + " 条文件记录（已保留，未删除）" : ""), "ok");
+      if (editingSourceId === id) resetS3Form();
+      loadSettings();
+      loadStorage({ fresh: true, restart: true });
+    })
+    .catch(function(e) { settingsMsg(e.message || "删除失败", "bad"); });
+}
+
+// 勾选/取消「写入」：立刻保存上传目标
+function toggleStorageTarget(id, on) {
+  var targets = ((storageSettings && storageSettings.uploadTo) || []).slice();
+  var i = targets.indexOf(id);
+  if (on && i < 0) targets.push(id);
+  if (!on && i >= 0) targets.splice(i, 1);
+  if (!targets.length) {
+    settingsMsg("至少要留一个上传目标", "bad");
+    renderStorageSourceList();   // 把复选框状态还原
+    return;
+  }
+  settingsMsg("切换写入源…");
+  postStorageSetting({ action: "set-targets", uploadTo: targets })
+    .then(function(res) {
+      if (res.status !== 200) throw new Error(res.data.error || "保存失败");
+      var names = (res.data.uploadTo || []).map(function(x) {
+        var s = storageSourceById(x);
+        return s ? (s.name || x) : x;
+      });
+      settingsMsg("已切换写入源：" + names.join("、") + "（新上传会同时写入这些源）", "ok");
+      loadSettings();
+      loadStorage({ fresh: true, restart: true });
+    })
+    .catch(function(e) {
+      settingsMsg(e.message || "保存失败", "bad");
+      renderStorageSourceList();
+    });
+}
+
 function testStorageConnection() {
   var payload = {
     endpoint: document.getElementById("s3Endpoint").value.trim(),
@@ -6853,6 +7628,7 @@ function testStorageConnection() {
     secretAccessKey: document.getElementById("s3SecretKey").value,
     pathStyle: document.getElementById("s3PathStyle").checked
   };
+  if (editingSourceId) payload.id = editingSourceId;   // 让服务端回退到已保存的密钥
   settingsMsg("测试中…");
   fetch("/api/admin/settings/storage/test", {
     method: "POST", credentials: "same-origin", cache: "no-store",
@@ -6866,6 +7642,34 @@ function testStorageConnection() {
     })
     .catch(function(e) { settingsMsg("连接失败：" + (e.message || "网络错误"), "bad"); });
 }
+
+// 存储面板里的事件：全部走委托，避免把源名拼进 onclick 属性
+(function bindStoragePane() {
+  var list = document.getElementById("storageSourceList");
+  if (!list) return;
+  list.addEventListener("click", function(ev) {
+    var t = ev.target;
+    if (!t || !t.getAttribute) return;
+    var edit = t.getAttribute("data-src");
+    if (!edit) return;
+    if (t.classList.contains("src-edit")) { editStorageSource(edit); return; }
+    if (t.classList.contains("src-del")) { deleteStorageSource(edit); return; }
+  });
+  list.addEventListener("change", function(ev) {
+    var t = ev.target;
+    if (!t || !t.classList || !t.classList.contains("src-target-cb")) return;
+    toggleStorageTarget(t.getAttribute("data-src"), t.checked);
+  });
+  var saveBtn = document.getElementById("storageSaveBtn");
+  if (saveBtn) saveBtn.addEventListener("click", saveStorageSettings);
+  var testBtn = document.getElementById("storageTestBtn");
+  if (testBtn) testBtn.addEventListener("click", testStorageConnection);
+  var cancelBtn = document.getElementById("storageCancelBtn");
+  if (cancelBtn) cancelBtn.addEventListener("click", function() {
+    resetS3Form();
+    settingsMsg("已取消编辑", "");
+  });
+})();
 function renderSecurityStatus(sec) {
   var el = document.getElementById("securityStatus");
   if (!el) return;
@@ -7700,12 +8504,15 @@ function loadFiles(prefix) {
   js += '  var params = new URLSearchParams();\n';
   js += '  if (prefix) params.set("prefix", prefix);\n';
   js += '  params.set("limit", "500");\n';
+  js += '  params.set("src", storageSrc);   // 列表跟着进度条右边选的那个源走\n';
 
   js += block(String.raw`
   apiFetch("/api/files?" + params.toString())
     .then(function(r) { return r.json(); })
     .then(function(data) {
       if (seq !== loadSeq) return;
+      // 存储源读不出来时别让人以为是「空目录」
+      if (data && data.warning) showToast(data.warning, "bad");
       var swap = function() {
         currentFiles = data.folders.concat(data.files);
         renderBreadcrumb(prefix);
@@ -7762,8 +8569,9 @@ function loadStorage(opts) {
         rollText(txt, data.usedFormatted + " / " + data.limitFormatted);
       }
       // title 说明这个数字的来源
-      if (data.source === "s3") {
-        var s3Tip = "S3 用量：按对象列表累加" + (data.s3Objects ? "（" + data.s3Objects + " 个对象）" : "");
+      if (data.currentType === "s3") {
+        var s3Tip = "S3 用量（" + (data.currentName || data.current) + "）：按对象列表累加" +
+          (data.s3Objects ? "（" + data.s3Objects + " 个对象）" : "");
         if (data.cached) s3Tip += "；5 分钟内缓存";
         if (data.truncated) s3Tip += "；对象过多，统计已截断";
         if (data.warning) s3Tip += "；" + data.warning;
@@ -7784,13 +8592,40 @@ function loadStorage(opts) {
     .catch(function() {});
 }
 
-// 存储源切换：只有接了 S3 才会显示；选择记在 localStorage
+// 存储源切换：源多于一个时显示；选择记在 localStorage。
+// storageSrc 是「当前显示哪个源」——列表、搜索、详情、下载都带它。
 var storageSrc = "r2";
-try { storageSrc = localStorage.getItem("storageSrc") === "s3" ? "s3" : "r2"; } catch (e) {}
+try {
+  var savedSrc = localStorage.getItem("storageSrc");
+  if (savedSrc) storageSrc = String(savedSrc);
+} catch (e) {}
+
+// 给 URL 补上当前源（分享页/公开页由服务端按分享记录取源，不用带）
+function withSrc(url) {
+  if (!url) return url;
+  var sep = url.indexOf("?") >= 0 ? "&" : "?";
+  return url + sep + "src=" + encodeURIComponent(storageSrc);
+}
 
 function setStorageSource(id) {
-  storageSrc = id === "s3" ? "s3" : "r2";
+  storageSrc = String(id || "r2");
   try { localStorage.setItem("storageSrc", storageSrc); } catch (e) {}
+}
+
+// 切「显示源」：客户端立刻生效（后续请求都带 ?src=），管理员再顺手把 viewSrc 持久化，
+// 这样刷新页面 / WebDAV 也跟着同一个源。
+function switchStorageSource(id) {
+  setStorageSource(id);
+  loadStorage({ restart: true });
+  loadFiles(currentPrefix);
+  fetch("/api/admin/settings/storage", {
+    method: "POST", credentials: "same-origin", cache: "no-store",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "set-view", id: id })
+  }).then(function(r) {
+    // 普通用户没有管理员权限：忽略即可，客户端状态已经切过了
+    if (r.status === 200 && settingsCache) loadSettings();
+  }).catch(function() {});
 }
 
 function renderStorageSources(sources, current) {
@@ -7801,7 +8636,7 @@ function renderStorageSources(sources, current) {
   var multi = list.length > 1;
   wrap.classList.toggle("hidden", !multi);
   if (!multi) return;
-  var sig = list.map(function(s) { return s.id + ":" + s.label; }).join("|");
+  var sig = list.map(function(s) { return s.id + ":" + s.label + ":" + (s.usable === false ? "0" : "1"); }).join("|");
   if (sel.dataset.sig !== sig) {
     // 选项变了才重建；重建前把旧的自定义下拉壳摘掉，避免叠两层
     if (sel._nsel && sel._nsel.wrap && sel._nsel.wrap.parentNode) sel._nsel.wrap.parentNode.removeChild(sel._nsel.wrap);
@@ -7812,7 +8647,7 @@ function renderStorageSources(sources, current) {
     for (var i = 0; i < list.length; i++) {
       var o = document.createElement("option");
       o.value = list[i].id;
-      o.textContent = list[i].label;
+      o.textContent = list[i].label + (list[i].usable === false ? "（不可用）" : "");
       sel.appendChild(o);
     }
     sel.dataset.sig = sig;
@@ -7820,13 +8655,14 @@ function renderStorageSources(sources, current) {
       sel._srcBound = true;
       // 自定义下拉选完会派发 change，这里统一收口
       sel.addEventListener("change", function() {
-        setStorageSource(this.value);
-        loadStorage({ restart: true });
+        switchStorageSource(this.value);
       });
     }
     enhanceSelects(wrap);
   }
-  var want = current === "s3" ? "s3" : "r2";
+  var want = current;
+  var known = list.some(function(s) { return s.id === want; });
+  if (!known) want = list[0].id;
   if (sel.value !== want) sel.value = want;
   syncNsel(sel);
 }
@@ -8511,7 +9347,7 @@ function renderFileRow(item, isFolder, idx) {
   if (isFolder) {
     actions += '<button class="btn btn-outline btn-sm m-only" data-action="open">' + menuIcon("open") + '打开</button>';
   } else {
-    actions += '<a class="btn btn-outline btn-sm" href="/api/file/' + encoded + '" download>' + menuIcon("download") + '下载</a>';
+    actions += '<a class="btn btn-outline btn-sm" href="' + withSrc("/api/file/" + encoded) + '" download>' + menuIcon("download") + '下载</a>';
     actions += '<button class="btn btn-outline btn-sm m-only" data-action="preview">' + menuIcon("preview") + '预览</button>';
   }
   `);
@@ -8615,7 +9451,7 @@ function showContextMenu(e, key, isFolder) {
   if (isFolder) {
     html += '<div class="menu-item" data-ctx="open">' + menuIcon("open") + '打开</div>';
   } else {
-    html += '<a class="menu-item" href="/api/file/' + encoded + '" download>' + menuIcon("download") + '下载</a>';
+    html += '<a class="menu-item" href="' + withSrc("/api/file/" + encoded) + '" download>' + menuIcon("download") + '下载</a>';
     html += '<button class="menu-item" data-ctx="preview">' + menuIcon("preview") + '预览</button>';
   }
   `);
