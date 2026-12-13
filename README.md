@@ -56,6 +56,7 @@
 
 **分享**
 - 分享链接：1 小时 / 1 天 / 7 天 / 30 天 / 永久
+- **自定义链接**：分享和文件请求都可以自己起名（`/s/my-report`、`/r/collect-2026`），3–64 位字母/数字/下划线/短横线，重名会返回 409
 - 提取码：勾选即由**服务端**生成 4 位随机数字；只存 PBKDF2 哈希，`/info` 和 `/file` 两个出口都在服务端校验，直接拿 URL 绕不过去
 - 文件请求（`/r/<id>`）：免登录上传入口，任何人可往指定目录提交文件，单链接累计上限 750MB（只增不减的计数器，删文件不返还额度）
 
@@ -373,6 +374,7 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 | POST | `/api/passkey/login/begin` | 通行密钥登录第一步，body `{username?}`（可省，免用户名） |
 | POST | `/api/passkey/login/finish` | 通行密钥登录第二步 |
 | GET | `/api/share/<id>/info` | 分享元信息；设了提取码且未校验返回 401 `needPasscode` |
+| POST | `/api/share` | 创建分享，body `{key, expireHours, autoPasscode?, passcode?, customId?}`；`customId` 自定义链接名（非法 400，重名 409 `ID_TAKEN`） |
 | POST | `/api/share/<id>/unlock` | 提交提取码，成功后种 12 小时通行证 cookie |
 | GET | `/api/share/<id>/file` | 下载分享文件（支持 Range）；**同样受提取码保护** |
 | GET | `/api/request/<id>/info` | 文件请求信息 + `usedBytes` / `limitBytes` |
@@ -400,7 +402,7 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 | POST | `/api/share` | 创建分享，body `{key, expireHours, autoPasscode?, passcode?}` |
 | GET | `/api/shares` | 我创建的分享（管理员看全部） |
 | DELETE | `/api/share/<id>` | 删除分享 |
-| POST | `/api/request` | 创建文件请求，body `{title, targetPrefix, expireHours}` |
+| POST | `/api/request` | 创建文件请求，body `{title, targetPrefix, expireHours, customId?}`；`customId` 自定义链接名（同分享的规则） |
 | GET | `/api/requests` | 我创建的文件请求 |
 | DELETE | `/api/request/<id>` | 删除文件请求 |
 | POST | `/api/passkey/register/begin` \| `finish` | 注册通行密钥 |

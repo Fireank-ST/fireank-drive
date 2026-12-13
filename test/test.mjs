@@ -1545,6 +1545,35 @@ ok(gs2.data.storage.sources.length === 1 && gs2.data.storage.sources[0].id === '
 
 await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { source: 'r2' } });
 
+// ============ 自定义分享 / 请求链接 ============
+console.log('== 自定义分享 / 请求链接 ==');
+await api('POST', '/api/upload', { cookie: bobCookie, form: mkForm([['custom-link.txt', 'hello custom']], '') });
+
+let custom = await api('POST', '/api/share', { cookie: bobCookie, json: { key: 'custom-link.txt', expireHours: 24, customId: 'my-report' } });
+ok(custom.status === 200 && custom.data.success && custom.data.url === '/s/my-report', '★ 分享可自定义链接（/s/my-report）', JSON.stringify(custom.data));
+ok((await api('GET', '/api/share/my-report/info')).status === 200, '★ 自定义分享链接能打开', 'info');
+
+let dup = await api('POST', '/api/share', { cookie: bobCookie, json: { key: 'custom-link.txt', customId: 'my-report' } });
+ok(dup.status === 409 && dup.data.code === 'ID_TAKEN', '★ 重复的自定义链接 → 409', dup.status + ' ' + JSON.stringify(dup.data));
+
+for (const bad of ['ab', 'has space', '中文链接', 'admin']) {
+  const r = await api('POST', '/api/share', { cookie: bobCookie, json: { key: 'custom-link.txt', customId: bad } });
+  ok(r.status === 400, '自定义链接非法被拒：' + JSON.stringify(bad), r.status + ' ' + JSON.stringify(r.data));
+}
+
+let auto = await api('POST', '/api/share', { cookie: bobCookie, json: { key: 'custom-link.txt' } });
+ok(auto.status === 200 && /^\/s\/[0-9a-f]{8}$/.test(auto.data.url), '不填自定义链接仍走随机 8 位', auto.data.url);
+
+let creq = await api('POST', '/api/request', { cookie: bobCookie, json: { title: '收作业', targetPrefix: 'homework', expireHours: 24, customId: 'collect-1' } });
+ok(creq.status === 200 && creq.data.url === '/r/collect-1', '★ 文件请求可自定义链接（/r/collect-1）', JSON.stringify(creq.data));
+ok((await api('GET', '/api/request/collect-1/info')).status === 200, '★ 自定义请求链接能打开', 'info');
+
+let dupReq = await api('POST', '/api/request', { cookie: bobCookie, json: { title: 'x', customId: 'collect-1' } });
+ok(dupReq.status === 409 && dupReq.data.code === 'ID_TAKEN', '★ 重复的请求链接 → 409', dupReq.status);
+
+let badReq = await api('POST', '/api/request', { cookie: bobCookie, json: { title: 'x', customId: 'a/b' } });
+ok(badReq.status === 400, '请求链接不允许带 /', badReq.status);
+
 // ============ 分片上传 / 断点续传 ============
 console.log('== 分片上传 / 断点续传 ==');
 const mpuPart = async (key, uploadId, n, body) => {

@@ -246,7 +246,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.14';
+const BUILD = '2026-12-13.15';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -1659,6 +1659,23 @@ function generateShareId() {
     Math.random().toString(36).slice(2, 10) + Math.random().toString(36).slice(2, 10);
 }
 
+// 自定义链接（/s/<id>、/r/<id> 里的那段）：
+// 只允许 URL 安全字符，长度 3–64；返回 { id } 或 { error }。
+// 不允许出现 "/"——客户端路由是按 pathname 前缀截取的，带斜杠会解析错。
+const RESERVED_LINK_IDS = ['api', 's', 'r', 'dav', 'admin', 'login', 'logout', 'static', 'media', 'new', 'edit', 'delete'];
+
+function normalizeCustomId(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return { id: '' };
+  if (!/^[A-Za-z0-9_-]{3,64}$/.test(s)) {
+    return { error: '自定义链接只能用 3–64 位字母、数字、下划线或短横线' };
+  }
+  if (RESERVED_LINK_IDS.indexOf(s.toLowerCase()) >= 0) {
+    return { error: '这个链接名是系统保留字，换一个' };
+  }
+  return { id: s };
+}
+
 // 读某个计数键的状态；过期自动视为清零
 async function loadAttempt(env, key) {
   const database = await db(env);
@@ -2779,7 +2796,14 @@ async function handleCreateShare(request, env, session) {
   const object = await shareBucket.head(key);
   if (!object) return jsonResponse({ error: '文件不存在' }, 404);
 
-  const shareId = generateShareId();
+  // 自定义链接（可选）：查重后再用，避免覆盖别人的分享
+  const customShare = normalizeCustomId(body.customId);
+  if (customShare.error) return jsonResponse({ error: customShare.error }, 400);
+  if (customShare.id && await loadShare(env, customShare.id)) {
+    return jsonResponse({ error: '这个链接名已被占用，换一个', code: 'ID_TAKEN' }, 409);
+  }
+
+  const shareId = customShare.id || generateShareId();
   const now = new Date();
   // 提取码（可选）：
   //   autoPasscode=true → 服务端生成 4 位随机数字（前端勾选「需提取码」复选框）
@@ -2950,7 +2974,14 @@ async function handleCreateRequest(request, env, session) {
     return jsonResponse({ error: '不能使用系统目录作为目标' }, 403);
   }
 
-  const id = generateRequestId();
+  // 自定义链接（可选），规则同分享
+  const customReq = normalizeCustomId(body.customId);
+  if (customReq.error) return jsonResponse({ error: customReq.error }, 400);
+  if (customReq.id && await loadRequest(env, customReq.id)) {
+    return jsonResponse({ error: '这个链接名已被占用，换一个', code: 'ID_TAKEN' }, 409);
+  }
+
+  const id = customReq.id || generateRequestId();
   const now = new Date();
   const reqSettings = await loadStorageSettings(env);
   const reqData = {
@@ -6063,6 +6094,7 @@ function buildBodyHtml() {
       <p style="font-size:13px;color:#8b949e;margin-bottom:10px;">新建请求</p>
       <input type="text" id="reqTitle" placeholder="标题（可选，如：收集班级照片）" maxlength="100" style="margin-bottom:8px;">
       <input type="text" id="reqFolder" placeholder="目标目录（留空 = 根目录）" maxlength="200" style="margin-bottom:8px;">
+      <input type="text" id="reqCustomId" placeholder="自定义链接（可选，如 collect-2026）" maxlength="64" spellcheck="false" style="margin-bottom:8px;">
       <select id="reqExpiry" style="width:100%;padding:8px 10px;background:#131313;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:14px;margin-bottom:8px;outline:none;">
         <option value="24">1 天</option>
         <option value="168" selected>7 天</option>
@@ -7075,6 +7107,7 @@ function renderDetailView(info, key, isShared) {
     html += '<option value="168">7 天</option><option value="720">30 天</option><option value="0">永久有效</option>';
     html += '</select>';
     html += '<label style="display:inline-flex;align-items:center;gap:5px;font-size:13px;color:#c9c9c9;cursor:pointer;white-space:nowrap;user-select:none;"><input type="checkbox" id="sharePasscodeChk" style="width:14px;height:14px;accent-color:var(--accent);cursor:pointer;margin:0;">需提取码</label>';
+    html += '<input type="text" id="shareCustomId" placeholder="自定义链接（可选，如 my-report）" maxlength="64" spellcheck="false" style="padding:6px 8px;background:#131313;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:13px;width:220px;">';
     html += '<button class="btn btn-outline btn-sm" id="genShareBtn" data-key="' + escapeAttr(fileKey) + '">生成分享链接</button>';
     html += '</div>';
     html += '<div id="shareResult" style="margin-top:8px;"></div>';
@@ -7119,7 +7152,7 @@ function createShareLink(fileKey) {
   var btn = document.getElementById("genShareBtn");
   btn.disabled = true;
   btn.textContent = "生成中...";
-  apiFetch("/api/share", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: fileKey, expireHours: selectedExpiryHours, autoPasscode: document.getElementById("sharePasscodeChk").checked }) })
+  apiFetch("/api/share", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: fileKey, expireHours: selectedExpiryHours, autoPasscode: document.getElementById("sharePasscodeChk").checked, customId: (document.getElementById("shareCustomId") || {}).value || "" }) })
     .then(function(r) { return r.json(); })
     .then(function(data) {
       if (data.success) {
@@ -7133,7 +7166,9 @@ function createShareLink(fileKey) {
         }
         var pcText = data.hasPasscode ? '<div style="font-size:12px;color:var(--accent);margin-top:4px;">提取码：<b>' + escapeHtml(data.passcode) + '</b>（请一并告知对方）</div>' : "";
         document.getElementById("shareResult").innerHTML = '<div class="share-link-box"><input type="text" value="' + fullUrl + '" readonly id="shareLinkInput"><button class="btn btn-primary btn-sm" onclick="copyShareLink()">复制</button></div><div style="font-size:12px;color:#8c8c8c;margin-top:4px;">' + expiryText + '</div>' + pcText;
-        showToast("分享链接已生成", "success");
+        var ci = document.getElementById("shareCustomId");
+    if (ci) ci.value = "";
+    showToast("分享链接已生成", "success");
       } else {
         showToast("生成失败: " + (data.error || "未知错误"), "error");
       }
@@ -7919,13 +7954,15 @@ function createRequestLink() {
   apiFetch("/api/request", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title: title, targetPrefix: folder, expireHours: parseInt(expiry) || 0 })
+    body: JSON.stringify({ title: title, targetPrefix: folder, expireHours: parseInt(expiry) || 0, customId: (document.getElementById("reqCustomId") || {}).value || "" })
   })
     .then(function(r) { return r.json(); })
     .then(function(data) {
       if (data.success) {
         var fullUrl = window.location.origin + data.url;
         document.getElementById("reqTitle").value = "";
+    var rci = document.getElementById("reqCustomId");
+    if (rci) rci.value = "";
         document.getElementById("reqList").insertAdjacentHTML("afterbegin", '<div class="share-link-box" style="margin:8px 0 14px;"><input type="text" value="' + escapeAttr(fullUrl) + '" readonly id="newReqLink"><button class="btn btn-primary btn-sm" onclick="copyRequestLink(\'newReqLink\')">复制</button></div>');
         showToast("请求链接已生成", "success");
         loadRequestList();
