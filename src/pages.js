@@ -392,7 +392,7 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .field label{font-size:12px;color:#8b949e;}
 .field-row{display:flex;gap:10px;}
 .check-row{display:flex;align-items:center;gap:6px;font-size:12px;color:#9d9d9d;margin:4px 0 12px;cursor:pointer;}
-.check-row input[type="checkbox"]{width:auto;flex:none;margin:0;padding:0;accent-color:var(--accent);}
+.check-row input[type="checkbox"]{flex:none;margin:0;padding:0;}
 .field select{width:100%;padding:8px 10px;background:#131313;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:14px;outline:none;box-sizing:border-box;}
 .btn-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
 .form-msg{font-size:12px;color:#8b949e;line-height:1.6;}
@@ -678,7 +678,7 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .src-badge.on{background:var(--accent);color:#1a1a1a;border-color:var(--accent);}
 .src-badge.bad{background:#3d1f1f;color:#f85149;border-color:#5a2a2a;}
 .src-check{display:flex;align-items:center;gap:6px;font-size:12px;color:#c9d1d9;white-space:nowrap;}
-.src-check input{width:15px;height:15px;accent-color:var(--accent);cursor:pointer;}
+.src-check input{cursor:pointer;}
 .src-check input:disabled{cursor:not-allowed;opacity:.5;}
 .src-empty{font-size:12px;color:#8b949e;padding:10px 0;}
 /* WebDAV 设置：每个存储源一行链接输入 */
@@ -692,6 +692,28 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 /* 对比度微调：原先的 #555 / #5f5f5f 在深色底上低于 4.5:1 */
 .modal input::placeholder{color:#808080;}
 .search-box input::placeholder{color:#8a8a8a;}
+
+/* ===== 复选框（全局统一自绘，替代原生控件）===== */
+/* HIG toggles.md › Checkboxes：未选是空方框、选中是打勾、混合态是横杠（形状+填色双通道）。
+   未选边框 #737373 对 #161616 约 3.5:1；选中填充 var(--accent) + 深色勾（#1a1a1a）。
+   视觉 16×16，::before 把命中区扩到 24×24（桌面最小 20×20）。 */
+input[type="checkbox"]{
+  -webkit-appearance:none;appearance:none;
+  position:relative;flex:none;
+  width:16px;height:16px;box-sizing:border-box;
+  margin:0;padding:0;
+  border:1.5px solid #737373;border-radius:4px;
+  background:#111;cursor:pointer;vertical-align:middle;
+  transition:background-color var(--dur-1) var(--ease-out),border-color var(--dur-1) var(--ease-out),box-shadow var(--dur-1) var(--ease-out),transform var(--dur-1) var(--ease-out);
+}
+input[type="checkbox"]::before{content:"";position:absolute;inset:-4px;}
+input[type="checkbox"]:hover:not(:disabled){border-color:#a3a3a3;background:#1b1b1b;}
+input[type="checkbox"]:checked,input[type="checkbox"]:indeterminate{background:var(--accent);border-color:var(--accent);}
+input[type="checkbox"]:checked:hover:not(:disabled),input[type="checkbox"]:indeterminate:hover:not(:disabled){background:var(--accent);border-color:var(--accent);filter:brightness(1.07);}
+input[type="checkbox"]:checked::after{content:"";position:absolute;left:4px;top:0;width:5px;height:9px;box-sizing:border-box;border:solid #1a1a1a;border-width:0 2px 2px 0;transform:rotate(45deg);}
+input[type="checkbox"]:indeterminate::after{content:"";position:absolute;left:3px;top:6px;width:8px;height:2px;border-radius:1px;background:#1a1a1a;}
+input[type="checkbox"]:active:not(:disabled){transform:scale(.92);}
+input[type="checkbox"]:disabled{opacity:.45;cursor:not-allowed;}
 
 @media (prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.001ms !important;animation-delay:0ms !important;animation-iteration-count:1 !important;transition-duration:.001ms !important;}
@@ -2621,7 +2643,7 @@ function renderDetailView(info, key, isShared) {
     html += '<option value="1">1 小时</option><option value="24" selected>1 天</option>';
     html += '<option value="168">7 天</option><option value="720">30 天</option><option value="0">永久有效</option>';
     html += '</select>';
-    html += '<label style="display:inline-flex;align-items:center;gap:5px;font-size:13px;color:#c9c9c9;cursor:pointer;white-space:nowrap;user-select:none;"><input type="checkbox" id="sharePasscodeChk" style="width:14px;height:14px;accent-color:var(--accent);cursor:pointer;margin:0;">需提取码</label>';
+    html += '<label style="display:inline-flex;align-items:center;gap:5px;font-size:13px;color:#c9c9c9;cursor:pointer;white-space:nowrap;user-select:none;"><input type="checkbox" id="sharePasscodeChk" style="cursor:pointer;margin:0;">需提取码</label>';
     html += '<input type="text" id="shareCustomId" placeholder="自定义链接（可选，如 my-report）" maxlength="64" spellcheck="false" style="padding:6px 8px;background:#131313;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:13px;width:220px;">';
     html += '<button class="btn btn-outline btn-sm" id="genShareBtn" data-key="' + escapeAttr(fileKey) + '">生成分享链接</button>';
     html += '</div>';
