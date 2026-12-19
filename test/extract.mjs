@@ -174,6 +174,7 @@ console.log((html.includes('backdrop-filter:blur(18px) saturate(120%)') && html.
 console.log((html.includes('.modal,.settings-panel{background:rgba(30,30,30,.86);backdrop-filter:blur(24px)') ? 'OK   ' : 'MISS ') + '★ 弹窗/设置面板本身也是玻璃');
 console.log((html.includes('.toast{background:rgba(40,40,40,.82);backdrop-filter:blur(16px)') && html.includes('.pdf-bar{background:rgba(19,19,19,.78);backdrop-filter:blur(14px)') ? 'OK   ' : 'MISS ') + '★ toast 与 PDF 工具条也有模糊');
 console.log((html.includes('@supports not ((backdrop-filter:blur(1px))') && html.includes('prefers-reduced-transparency:reduce') ? 'OK   ' : 'MISS ') + '★ 模糊有不支持回退 + reduced-transparency 降级');
+console.log((!html.includes('modal-overlay.resizing') && !clientJs.includes('classList.add("resizing")') ? 'OK   ' : 'FAIL ') + '★ 切换设置项时不关闭模糊（无 .resizing 去模糊）');
 // 登出必须清掉成功层 + 取消倒计时，否则会一直显示「登录成功」/ 被踢回首页
 const lfn = clientJs.slice(clientJs.indexOf('function showLogin()'), clientJs.indexOf('function showLoginSuccess'));
 console.log((lfn.includes('classList.remove("show")') ? 'OK   ' : 'FAIL ') + '★ showLogin 清掉成功层的 show 类');

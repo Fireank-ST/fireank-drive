@@ -622,9 +622,8 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .accent-dot:hover{transform:scale(1.1);}
 .accent-dot:active{transform:scale(.94);}
 .accent-dot.on{border-color:#e6e6e6;box-shadow:0 0 0 2px rgba(255,255,255,.16);}
-/* 高度动画期间临时关掉遮罩的 backdrop-filter：模糊底图会随面板尺寸每帧重新栅格化，
-   在手机 GPU 上很贵。只在桌面（有高度动画时）生效，动画结束自动恢复磨砂。 */
-@media (min-width:601px){.modal-overlay.resizing{backdrop-filter:none;-webkit-backdrop-filter:none;}}
+/* 高度动画期间不再关闭模糊：以前这里会在 .resizing 时把 backdrop-filter 关掉，
+   结果每次切设置项都会掉模糊 320ms。模糊要全程保留。 */
 /* 手机上不跑高度动画：屏小、GPU 弱，直接换高度反而更跟手；内容仍有淡入 */
 @media (max-width:600px){.settings-panel{transition:none;}}
 
@@ -2647,8 +2646,6 @@ function switchSettingsPane(name) {
   }
   try { localStorage.setItem("settingsPane", name); } catch (e) {}
   if (fromH > 0) {
-    var overlay = panel.closest(".modal-overlay");
-    if (overlay) overlay.classList.add("resizing");
     panel.style.height = "auto";
     var toH = panel.getBoundingClientRect().height;
     panel.style.height = fromH + "px";
@@ -2656,7 +2653,6 @@ function switchSettingsPane(name) {
     panel.style.height = toH + "px";
     setTimeout(function() {
       panel.style.height = "";
-      if (overlay) overlay.classList.remove("resizing");
     }, 320);
   }
   if (name === "users") loadUserList();
