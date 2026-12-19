@@ -322,6 +322,14 @@ for (const marker of ['function derToP1363', 'function cborDecode', 'function co
   console.log((wsrc.includes(marker) ? 'OK   ' : 'MISS ') + 'worker has ' + marker);
 }
 
+// 预览增强：文本/代码、图片灯箱、PDF 翻页缩放
+for (const marker of ['function renderTextPreview', 'function isTextLikeFile', 'id="textPreview"', 'highlightElement', 'var TEXT_PREVIEW_MAX', 'var TEXT_EXTS', 'function openLightbox', 'function closeLightbox', 'function lightboxStep', 'lightboxRotate', 'lightboxZoom', 'pdf-bar', 'pdfPageInput', 'pdfZoomLabel', 'data-pdf="next"', 'id="detailImage"']) {
+  console.log((clientJs.includes(marker) || html.includes(marker) ? 'OK   ' : 'MISS ') + 'preview: ' + marker);
+}
+console.log((!clientJs.includes('仅预览前 ') && !clientJs.includes('maxPages = 40') ? 'OK   ' : 'FAIL ') + 'PDF 预览不再限制前 40 页');
+console.log((clientJs.includes('getDocument({ url: url, withCredentials: true })') && clientJs.includes('st.page') ? 'OK   ' : 'MISS ') + 'PDF 查看器按页渲染');
+console.log((clientJs.includes('TextDecoder("gb18030")') ? 'OK   ' : 'MISS ') + '文本预览对非 UTF-8 有 gb18030 兜底');
+
 // ---------- 汇总 ----------
 console.log = rawLog;
 if (missCount || failCount) {

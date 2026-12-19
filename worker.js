@@ -259,7 +259,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.17';
+const BUILD = '2026-12-13.18';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -5624,6 +5624,31 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .html-preview-modes input[type=radio]{accent-color:var(--accent);cursor:pointer;margin:0;}
 .html-src{margin:0;padding:12px 14px;background:#0d1117;color:#c9d1d9;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.6;white-space:pre;overflow:auto;border-radius:4px;}
 .html-run-frame{width:100%;height:480px;border:0;background:#fff;border-radius:4px;}
+.pdf-bar{display:flex;align-items:center;gap:8px;padding:6px 2px 10px;position:sticky;top:0;background:#131313;z-index:2;}
+.pdf-btn{background:#21262d;border:1px solid #30363d;color:#e6e6e6;border-radius:4px;cursor:pointer;font-size:15px;line-height:1;padding:5px 10px;}
+.pdf-btn:hover:not(:disabled){border-color:var(--accent);color:var(--accent);}
+.pdf-btn:disabled{opacity:.35;cursor:default;}
+.pdf-info{font-size:13px;color:#c9d1d9;display:inline-flex;align-items:center;gap:6px;}
+.pdf-page-input{width:56px;padding:4px 6px;background:#0d1117;border:1px solid #30363d;border-radius:4px;color:#e6e6e6;font-size:13px;text-align:center;}
+.pdf-spacer{flex:1;}
+.pdf-zoom{font-size:12px;color:#8c8c8c;min-width:42px;text-align:center;}
+.pdf-stage{display:flex;justify-content:center;padding:2px 0 6px;}
+.pdf-canvas{display:block;border-radius:4px;background:#fff;max-width:none;}
+.text-preview{max-height:520px;overflow:auto;background:#131313;border:1px solid #2a2a2a;border-radius:6px;padding:0;}
+.text-src{margin:0;padding:12px 14px;background:#0d1117;color:#c9d1d9;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.6;white-space:pre;overflow:auto;max-height:520px;tab-size:4;}
+.text-src code{background:none;padding:0;color:inherit;font-family:inherit;font-size:inherit;}
+.lightbox{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.94);display:flex;align-items:center;justify-content:center;flex-direction:column;overflow:hidden;}
+.lightbox.hidden{display:none;}
+.lightbox-top{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;justify-content:space-between;padding:12px 16px;color:#e6e6e6;font-size:14px;z-index:2;pointer-events:none;}
+.lightbox-top .lightbox-btn{pointer-events:auto;}
+.lightbox-bar{position:absolute;bottom:16px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:10px;background:rgba(20,20,20,.85);padding:8px 14px;border-radius:24px;z-index:2;color:#e6e6e6;font-size:13px;white-space:nowrap;}
+.lightbox-btn{background:none;border:none;color:#e6e6e6;font-size:16px;cursor:pointer;padding:4px 10px;border-radius:6px;}
+.lightbox-btn:hover{background:rgba(255,255,255,.12);}
+.lightbox-nav{position:absolute;top:50%;transform:translateY(-50%);background:none;border:none;color:#fff;font-size:42px;cursor:pointer;padding:10px 18px;z-index:2;opacity:.75;line-height:1;}
+.lightbox-nav:hover{opacity:1;}
+.lightbox-prev{left:8px;}
+.lightbox-next{right:8px;}
+#lightboxImg{max-width:86vw;max-height:78vh;transition:transform .15s ease;cursor:zoom-in;border-radius:4px;user-select:none;}
 .detail-info{display:grid;grid-template-columns:auto 1fr;gap:8px 20px;font-size:14px;margin-bottom:20px;}
 .detail-info .label{color:#8c8c8c;}
 .detail-info .value{color:#e6e6e6;word-break:break-all;}
@@ -6989,7 +7014,8 @@ function uploadRequestFiles(rid, fileList) {
 var PREVIEW_LIBS = {
   pdf: ["https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"],
   md: ["https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"],
-  docx: ["https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js", "https://cdn.jsdelivr.net/npm/mammoth@1.7.0/mammoth.browser.min.js"]
+  docx: ["https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js", "https://cdn.jsdelivr.net/npm/mammoth@1.7.0/mammoth.browser.min.js"],
+  text: ["https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/highlight.min.js"]
 };
 var previewLibCache = {};
 function loadScriptOnce(url) {
@@ -7005,6 +7031,13 @@ function loadScriptOnce(url) {
 }
 function prefetchPreviewLib(kind) {
   var urls = PREVIEW_LIBS[kind] || [];
+  if (kind === "text" && !document.getElementById("hljs-theme")) {
+    // highlight.js 的暗色主题样式，跟脚本一起懒加载（加载失败也不影响纯文本预览）
+    var lk = document.createElement("link");
+    lk.id = "hljs-theme"; lk.rel = "stylesheet";
+    lk.href = "https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.9.0/styles/github-dark.min.css";
+    document.head.appendChild(lk);
+  }
   return urls.reduce(function(p, u) { return p.then(function() { return loadScriptOnce(u); }); }, Promise.resolve());
 }
 // 取原始字节：走已经带好权限的预览 URL，不再单独开后门接口
@@ -7031,36 +7064,89 @@ function renderPdfPreview(el, url) {
   if (!mod) throw new Error("PDF 组件未就绪");
   mod.GlobalWorkerOptions.workerSrc = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
   return mod.getDocument({ url: url, withCredentials: true }).promise.then(function(pdf) {
-    var maxPages = 40;
+    var total = pdf.numPages;
+    var st = { page: 1, zoom: 1, rendering: false, again: false };
     el.innerHTML = "";
-    var wrap = document.createElement("div");
-    wrap.style.cssText = "display:flex;flex-direction:column;gap:10px;align-items:center;";
-    el.appendChild(wrap);
-    var pages = Math.min(pdf.numPages, maxPages);
-    var chain = Promise.resolve();
-    for (var n = 1; n <= pages; n++) {
-      (function(pageNo) {
-        chain = chain.then(function() { return pdf.getPage(pageNo); }).then(function(page) {
-          var viewport = page.getViewport({ scale: 1 });
-          var targetWidth = Math.min(el.clientWidth ? el.clientWidth - 24 : 640, 760);
-          var scale = Math.max(0.2, targetWidth / viewport.width);
-          var vp = page.getViewport({ scale: scale });
-          var canvas = document.createElement("canvas");
-          canvas.width = Math.floor(vp.width); canvas.height = Math.floor(vp.height);
-          canvas.style.cssText = "width:100%;max-width:100%;border-radius:4px;background:#fff;";
-          wrap.appendChild(canvas);
-          return page.render({ canvasContext: canvas.getContext("2d"), viewport: vp }).promise;
-        });
-      })(n);
+    el.style.textAlign = "left";
+
+    var bar = document.createElement("div");
+    bar.className = "pdf-bar";
+    bar.innerHTML = '<button type="button" class="pdf-btn" data-pdf="prev" aria-label="上一页">‹</button>' +
+      '<span class="pdf-info"><input type="number" class="pdf-page-input" id="pdfPageInput" min="1" max="' + total + '" value="1" aria-label="页码"> / <span id="pdfPageTotal">' + total + '</span></span>' +
+      '<button type="button" class="pdf-btn" data-pdf="next" aria-label="下一页">›</button>' +
+      '<span class="pdf-spacer"></span>' +
+      '<button type="button" class="pdf-btn" data-pdf="out" aria-label="缩小">−</button>' +
+      '<span class="pdf-zoom" id="pdfZoomLabel">100%</span>' +
+      '<button type="button" class="pdf-btn" data-pdf="in" aria-label="放大">＋</button>';
+    el.appendChild(bar);
+
+    var stage = document.createElement("div");
+    stage.className = "pdf-stage";
+    var canvas = document.createElement("canvas");
+    canvas.className = "pdf-canvas";
+    stage.appendChild(canvas);
+    el.appendChild(stage);
+
+    var pageInput = bar.querySelector(".pdf-page-input");
+    var zoomLabel = bar.querySelector("#pdfZoomLabel");
+    var btnPrev = bar.querySelector('[data-pdf="prev"]');
+    var btnNext = bar.querySelector('[data-pdf="next"]');
+
+    function syncBar() {
+      pageInput.value = st.page;
+      zoomLabel.textContent = Math.round(st.zoom * 100) + "%";
+      btnPrev.disabled = st.page <= 1;
+      btnNext.disabled = st.page >= total;
     }
-    return chain.then(function() {
-      if (pdf.numPages > maxPages) {
-        var more = document.createElement("p");
-        more.style.cssText = "font-size:12px;color:#8c8c8c;margin:6px 0 0;";
-        more.textContent = "共 " + pdf.numPages + " 页，仅预览前 " + maxPages + " 页";
-        wrap.appendChild(more);
-      }
+
+    function paint() {
+      if (st.rendering) { st.again = true; return; }
+      st.rendering = true;
+      syncBar();
+      pdf.getPage(st.page).then(function(page) {
+        var base = page.getViewport({ scale: 1 });
+        var avail = Math.min(el.clientWidth ? el.clientWidth - 32 : 640, 760);
+        var fit = Math.max(0.2, avail / base.width);
+        var vp = page.getViewport({ scale: fit * st.zoom });
+        var dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.floor(vp.width * dpr);
+        canvas.height = Math.floor(vp.height * dpr);
+        canvas.style.width = Math.floor(vp.width) + "px";
+        canvas.style.height = Math.floor(vp.height) + "px";
+        return page.render({ canvasContext: canvas.getContext("2d"), viewport: vp, transform: dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : null }).promise;
+      }).then(function() {
+        st.rendering = false;
+        if (st.again) { st.again = false; paint(); }
+      }).catch(function(e) {
+        st.rendering = false;
+        renderPreviewFallback(el, e);
+      });
+    }
+
+    function go(n) {
+      n = Math.max(1, Math.min(total, n | 0));
+      if (n === st.page) { syncBar(); return; }
+      st.page = n;
+      paint();
+    }
+
+    bar.addEventListener("click", function(e) {
+      var b = e.target && e.target.closest ? e.target.closest("[data-pdf]") : null;
+      if (!b) return;
+      var act = b.getAttribute("data-pdf");
+      if (act === "prev") go(st.page - 1);
+      else if (act === "next") go(st.page + 1);
+      else if (act === "in") { st.zoom = Math.min(3, st.zoom + 0.25); paint(); }
+      else if (act === "out") { st.zoom = Math.max(0.5, st.zoom - 0.25); paint(); }
     });
+    pageInput.addEventListener("change", function() {
+      var n = parseInt(pageInput.value, 10);
+      if (!n || n < 1) n = 1;
+      if (n > total) n = total;
+      go(n);
+    });
+
+    paint();
   });
 }
 function renderMarkdownPreview(el, url) {
@@ -7134,6 +7220,157 @@ function renderDocxPreview(el, url) {
   });
 }
 
+// ===== 纯文本 / 代码预览 =====
+var TEXT_PREVIEW_MAX = 1024 * 1024;
+var TEXT_HL_MAX = 200 * 1024;
+var TEXT_EXTS = ["txt","text","log","json","jsonc","js","mjs","cjs","jsx","ts","tsx","css","scss","less","xml","yaml","yml","toml","ini","conf","cfg","env","sh","bash","zsh","ps1","bat","cmd","py","rb","go","rs","java","kt","c","h","cpp","hpp","cc","cs","php","sql","csv","tsv","lock","vue","svelte","graphql","proto","gitignore","dockerfile","makefile"];
+function isTextLikeFile(fileName, fileType) {
+  if (/^text\//.test(fileType) && !/text\/(html|markdown)/.test(fileType)) return true;
+  var ext = (String(fileName || "").split(".").pop() || "").toLowerCase();
+  return TEXT_EXTS.indexOf(ext) >= 0;
+}
+function renderTextPreview(el, url, fileName) {
+  return fetchPreviewBytes(url).then(function(buf) {
+    var bytes = new Uint8Array(buf);
+    var text = "";
+    try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+    catch (eUtf8) {
+      try { text = new TextDecoder("gb18030").decode(bytes); }
+      catch (eGb) { text = new TextDecoder("utf-8").decode(bytes); }
+    }
+    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    var pre = document.createElement("pre");
+    pre.className = "text-src";
+    var code = document.createElement("code");
+    code.textContent = text;
+    pre.appendChild(code);
+    el.innerHTML = "";
+    el.appendChild(pre);
+    if (window.hljs && buf.byteLength <= TEXT_HL_MAX) {
+      try {
+        var ext = (String(fileName || "").split(".").pop() || "").toLowerCase();
+        if (ext && window.hljs.getLanguage(ext)) code.className = "language-" + ext;
+        window.hljs.highlightElement(code);
+      } catch (eHl) { /* 高亮失败就保持纯文本 */ }
+    }
+  }).catch(function(e) { renderPreviewFallback(el, e); });
+}
+
+// ===== 图片灯箱（点击放大 / 滚轮缩放 / 左右切换 / 旋转 / Esc 关闭）=====
+var lightboxState = { items: [], index: 0, scale: 1, rot: 0 };
+
+function lightboxImageItems() {
+  var out = [];
+  if (typeof currentFiles !== "undefined" && currentFiles && currentFiles.length) {
+    for (var i = 0; i < currentFiles.length; i++) {
+      var f = currentFiles[i];
+      if (!f || f.type === "folder") continue;
+      var nm = f.name || f.key || "";
+      if (/\.(png|jpe?g|gif|webp|bmp|svg|avif|ico)$/i.test(nm)) {
+        var u = withSrc("/api/file/" + encodeURIComponent(f.key));
+        out.push({ name: nm, url: u + (u.indexOf("?") >= 0 ? "&" : "?") + "inline=1" });
+      }
+    }
+  }
+  return out;
+}
+
+function ensureLightboxDom() {
+  if (document.getElementById("lightbox")) return;
+  var d = document.createElement("div");
+  d.id = "lightbox";
+  d.className = "lightbox hidden";
+  d.innerHTML = '<div class="lightbox-top"><span id="lightboxName"></span><button type="button" class="lightbox-btn" id="lightboxClose" aria-label="关闭">✕</button></div>' +
+    '<img id="lightboxImg" alt="">' +
+    '<button type="button" class="lightbox-nav lightbox-prev" id="lightboxPrev" aria-label="上一张">‹</button>' +
+    '<button type="button" class="lightbox-nav lightbox-next" id="lightboxNext" aria-label="下一张">›</button>' +
+    '<div class="lightbox-bar"><button type="button" class="lightbox-btn" id="lightboxZoomOut" aria-label="缩小">−</button>' +
+    '<span id="lightboxZoomLabel">100%</span>' +
+    '<button type="button" class="lightbox-btn" id="lightboxZoomIn" aria-label="放大">＋</button>' +
+    '<button type="button" class="lightbox-btn" id="lightboxRotate">⟳ 旋转</button>' +
+    '<span id="lightboxCount"></span></div>';
+  document.body.appendChild(d);
+  var img = document.getElementById("lightboxImg");
+  document.getElementById("lightboxClose").addEventListener("click", closeLightbox);
+  document.getElementById("lightboxPrev").addEventListener("click", function() { lightboxStep(-1); });
+  document.getElementById("lightboxNext").addEventListener("click", function() { lightboxStep(1); });
+  document.getElementById("lightboxZoomIn").addEventListener("click", function() { lightboxZoom(1.2); });
+  document.getElementById("lightboxZoomOut").addEventListener("click", function() { lightboxZoom(1 / 1.2); });
+  document.getElementById("lightboxRotate").addEventListener("click", function() { lightboxState.rot = (lightboxState.rot + 90) % 360; lightboxApply(); });
+  d.addEventListener("click", function(e) { if (e.target === d) closeLightbox(); });
+  img.addEventListener("wheel", function(e) { e.preventDefault(); lightboxZoom(e.deltaY < 0 ? 1.15 : 1 / 1.15); }, { passive: false });
+  img.addEventListener("dblclick", function() { lightboxZoom(lightboxState.scale < 2 ? 2 : 0.5); });
+}
+
+function lightboxApply() {
+  var img = document.getElementById("lightboxImg");
+  if (!img) return;
+  img.style.transform = "scale(" + lightboxState.scale + ") rotate(" + lightboxState.rot + "deg)";
+  document.getElementById("lightboxZoomLabel").textContent = Math.round(lightboxState.scale * 100) + "%";
+  var it = lightboxState.items[lightboxState.index] || {};
+  document.getElementById("lightboxName").textContent = it.name || "";
+  var multi = lightboxState.items.length > 1;
+  document.getElementById("lightboxPrev").style.display = multi ? "" : "none";
+  document.getElementById("lightboxNext").style.display = multi ? "" : "none";
+  document.getElementById("lightboxCount").textContent = multi ? (lightboxState.index + 1) + " / " + lightboxState.items.length : "";
+}
+
+function lightboxShow(i) {
+  var it = lightboxState.items[i];
+  if (!it) return;
+  lightboxState.index = i;
+  lightboxState.scale = 1;
+  lightboxState.rot = 0;
+  var img = document.getElementById("lightboxImg");
+  img.src = it.url;
+  img.alt = it.name || "";
+  img.style.transform = "";
+  lightboxApply();
+}
+
+function lightboxZoom(f) {
+  lightboxState.scale = Math.max(0.2, Math.min(8, lightboxState.scale * f));
+  lightboxApply();
+}
+
+function lightboxStep(d) {
+  var n = lightboxState.items.length;
+  if (n < 2) return;
+  lightboxShow((lightboxState.index + d + n) % n);
+}
+
+function openLightbox(srcUrl, fileName, allowList) {
+  ensureLightboxDom();
+  var items = allowList ? lightboxImageItems() : [];
+  var idx = -1;
+  for (var i = 0; i < items.length; i++) { if (items[i].name === fileName) { idx = i; break; } }
+  if (idx < 0) { items = [{ name: fileName || "", url: srcUrl }]; idx = 0; }
+  lightboxState.items = items;
+  document.getElementById("lightbox").classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  lightboxShow(idx);
+}
+
+function closeLightbox() {
+  var d = document.getElementById("lightbox");
+  if (!d) return;
+  d.classList.add("hidden");
+  document.body.style.overflow = "";
+  var img = document.getElementById("lightboxImg");
+  if (img) { img.src = ""; img.style.transform = ""; }
+}
+
+document.addEventListener("keydown", function(e) {
+  var d = document.getElementById("lightbox");
+  if (!d || d.classList.contains("hidden")) return;
+  if (e.key === "Escape") { e.preventDefault(); closeLightbox(); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); lightboxStep(-1); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); lightboxStep(1); }
+  else if (e.key === "+" || e.key === "=") { e.preventDefault(); lightboxZoom(1.25); }
+  else if (e.key === "-") { e.preventDefault(); lightboxZoom(1 / 1.25); }
+  else if (e.key === "0") { e.preventDefault(); lightboxState.scale = 1; lightboxState.rot = 0; lightboxApply(); }
+});
+
 function renderDetailView(info, key, isShared) {
   var fileName = info.fileName || info.key.split("/").pop();
   var fileSize = info.fileSize || info.size || 0;
@@ -7159,6 +7396,7 @@ function renderDetailView(info, key, isShared) {
   var isMarkdown = /\.(md|markdown)$/i.test(fileName) || /markdown/.test(fileType);
   var isDocx = /\.docx$/i.test(fileName) || /wordprocessingml\.document/.test(fileType);
   var isHtml = /\.(html?|xhtml)$/i.test(fileName) || /text\/html/.test(fileType);
+  var isText = isTextLikeFile(fileName, fileType);
   // 文档太大就不自动预览（避免卡住浏览器），仍可下载
   var DOC_PREVIEW_MAX = 10 * 1024 * 1024;
   var DOCX_PREVIEW_MAX = 5 * 1024 * 1024;
@@ -7169,7 +7407,7 @@ function renderDetailView(info, key, isShared) {
 
   // Preview
   if (isImage) {
-    html += '<div class="detail-preview"><img src="' + previewUrl + '" alt="preview" onerror="this.parentElement.innerHTML=\'<p style=color:#8c8c8c>无法预览</p>\'"></div>';
+    html += '<div class="detail-preview"><img id="detailImage" src="' + previewUrl + '" alt="preview" style="cursor:zoom-in;" title="点击放大" onerror="this.parentElement.innerHTML=\'<p style=color:#8c8c8c>无法预览</p>\'"></div>';
   } else if (isVideo) {
     html += '<div class="detail-preview"><video controls src="' + previewUrl + '" style="max-width:100%;max-height:400px;"></video></div>';
   } else if (isAudio) {
@@ -7192,6 +7430,13 @@ function renderDetailView(info, key, isShared) {
     html += '<label class="pv-opt"><input type="radio" name="htmlPreviewMode" value="run" id="pvModeRun">运行模式</label>';
     html += '</div>';
     html += '<div id="htmlPreview" class="detail-preview doc-preview" style="text-align:left;padding:12px 16px;color:#8c8c8c;font-size:13px;">加载中…</div>';
+  } else if (isText) {
+    if (fileSize > TEXT_PREVIEW_MAX) {
+      html += '<div class="detail-preview" style="padding:32px 16px;color:#8c8c8c;">' + getFileIcon(fileName, 64);
+      html += '<p style="margin-top:12px;font-size:13px;">文本较大（' + formatSize(fileSize) + '，预览上限 1 MB），可直接下载查看</p></div>';
+    } else {
+      html += '<div id="textPreview" class="detail-preview text-preview" style="text-align:left;color:#8c8c8c;font-size:13px;">加载中…</div>';
+    }
   } else if ((isPdf || isMarkdown || isDocx) && !hasDocPreview) {
     // 超出预览体积上限：给出明确说明，而不是静默退化成图标
     html += '<div class="detail-preview" style="padding:32px 16px;color:#8c8c8c;">' + getFileIcon(fileName, 64);
@@ -7237,6 +7482,13 @@ function renderDetailView(info, key, isShared) {
     var docKind = isPdf ? "pdf" : (isMarkdown ? "md" : "docx");
     if (dp) { prefetchPreviewLib(docKind).then(function() { renderDocPreview(dp, docKind, previewUrl, fileName); }).catch(function(e) { renderPreviewFallback(dp, e); }); }
   }
+  // 纯文本 / 代码预览：highlight.js 尽力而为，加载失败也照样显示纯文本
+  if (isText) {
+    var tp = document.getElementById("textPreview");
+    if (tp) prefetchPreviewLib("text").catch(function() { return null; }).then(function() { return renderTextPreview(tp, previewUrl, fileName); });
+  }
+  var detailImg = document.getElementById("detailImage");
+  if (detailImg) detailImg.addEventListener("click", function() { openLightbox(previewUrl, fileName, !isShared && !!currentUser); });
   `);
   // HTML 预览：默认源码模式；切换单选按钮时重渲染
   js += block(String.raw`
