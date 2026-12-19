@@ -8,7 +8,7 @@ export const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempt
 export const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 src/ 后更新，用于确认浏览器加载的是哪个版本
-export const BUILD = '2026-12-13.21';
+export const BUILD = '2026-12-13.22';
 
 export function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {

@@ -168,7 +168,14 @@ const sfn = clientJs.slice(clientJs.indexOf('function showLoginSuccess'), client
 console.log((sfn.includes('showApp()') ? 'OK   ' : 'FAIL ') + '★ 倒计时结束调用 showApp');
 console.log((sfn.includes('if (!box) { showApp(); return; }') ? 'OK   ' : 'FAIL ') + '★ 兜底：结构异常时直接进首页');
 console.log((/\.login-success\{[^}]*position:absolute/.test(html) ? 'OK   ' : 'MISS ') + '★ 成功层覆盖登录卡片（绝对定位）');
-console.log((html.includes('@keyframes lsPop') ? 'OK   ' : 'MISS ') + '★ 对勾图标有弹出动画');
+console.log((!html.includes('@keyframes lsPop') && html.includes('@keyframes lsFade') ? 'OK   ' : 'FAIL ') + '★ 对勾图标只淡入，不再弹出回弹（去 AI 味）');
+// 动效重做（Apple HIG motion.md / materials.md）：去回弹缩放、去流光、去呼吸脉冲；只留淡入淡出 + 轻微位移
+console.log((!html.includes('--ease-spring') && !html.includes('@keyframes popIn') && !html.includes('@keyframes shimmer') && !html.includes('@keyframes dropPulse') && !html.includes('@keyframes dropSnap') ? 'OK   ' : 'FAIL ') + '★ 旧的回弹/缩放/流光/脉冲动画已移除');
+console.log((html.includes('@keyframes riseIn') && html.includes('@keyframes fadeIn') ? 'OK   ' : 'MISS ') + '★ 只保留 fade/rise 两套关键帧');
+console.log((!html.includes('.btn:active:not(:disabled){transform:scale') && html.includes('.btn:active:not(:disabled){opacity:.72;}') ? 'OK   ' : 'FAIL ') + '★ 按钮按下改为变暗，不再缩放回弹');
+console.log((html.includes('backdrop-filter:blur(18px) saturate(120%)') && html.includes('backdrop-filter:blur(16px) saturate(140%)') ? 'OK   ' : 'MISS ') + '★ 高斯模糊：遮罩 overlay + 顶栏 topstack');
+console.log((html.includes('prefers-reduced-transparency:reduce') && html.includes('@supports not ((backdrop-filter:blur(1px))') ? 'OK   ' : 'MISS ') + '★ 模糊有不支持 / reduced-transparency 降级');
+console.log((!html.includes('animation:rowIn') ? 'OK   ' : 'MISS ') + '文件列表不再逐行入场');
 // 登出必须清掉成功层 + 取消倒计时，否则会一直显示「登录成功」/ 被踢回首页
 const lfn = clientJs.slice(clientJs.indexOf('function showLogin()'), clientJs.indexOf('function showLoginSuccess'));
 console.log((lfn.includes('classList.remove("show")') ? 'OK   ' : 'FAIL ') + '★ showLogin 清掉成功层的 show 类');

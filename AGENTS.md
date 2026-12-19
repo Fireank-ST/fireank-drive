@@ -166,18 +166,21 @@ git show 45762f6^:worker.js > $env:TEMP\old-worker.mjs
 
 `test/client.js` 是生成的，也能直接对比：重构前后 `node test/run.mjs` 得到的 `client.js` 应当逐字节一致。**只要生成的 HTML/JS 有任何一个字节不同，就说明只是"看起来一样"，不是纯重构。**
 
-### 6.5 动效约定（2026-12）
+### 6.5 动效约定（2026-12 按 Apple HIG 重做）
 
-`buildCss()` 末尾有一段「动效系统」，集中放 duration / easing token 和 `@keyframes`：
+`buildCss()` 末尾的「动效系统」集中放 token 与 `@keyframes`。2026-12 按 Apple HIG `motion.md` / `materials.md` 重做过一次，**别再把它加回「AI 味」**：
 
-- token：`--dur-1:120ms`（按下）、`--dur-2:200ms`（淡入淡出）、`--dur-3:340ms`（弹窗升起）；`--ease-out`、`--ease-spring`
-- 只动 `transform` 与 `opacity`，不动 `width/top/left` 之类的布局属性
-- 常用类：`.pane-in`（分栏切换）、`.card` 的 `--i`、`.file-row` 的 `--i`（错峰入场）、`.leaving`（toast 退场）、`.closing`（弹窗退场）
-- 错峰序号由 JS 写进 `style="--i:N"`，**上限 12**：行数再多就都算第 12 行，否则大目录要等好几秒才显示完
-- 最后一段 `@media (prefers-reduced-motion:reduce)` 把动画/过渡压到 0.001ms——**新加动效不用单独处理，但别用 JS 定时器做动画**，那样这层兜不住
-- 原则来自 HIG `motion.md`：动效只表达「状态变了 / 层级变了」，频繁交互（悬停、滚动）不做大动作
+- token：`--dur-1:100ms`（按下/悬停）、`--dur-2:180ms`（淡入淡出）、`--dur-3:240ms`（弹窗）；`--ease-out: cubic-bezier(.25,.8,.25,1)`、`--ease-in-out`。**没有** `--ease-spring`（回弹）了
+- 只用 `opacity` 与 ≤6px 的 `translateY`；**不要**用 scale 做弹出/回弹/放大、不要加流光（shimmer）、呼吸脉冲（dropPulse）或逐张错峰（`--i`）
+- 只保留几套关键帧：`fadeIn/fadeOut`、`riseIn/riseOut`、`toastIn`；`.modal/.settings-panel` 用 `riseIn`，`.page-enter` 用 `fadeIn`，`.page-leave` 用 `fadeOut`
+- 按钮按下只 `opacity:.72`（不再 `transform:scale`），悬停靠基础样式里的底色变化，**不要**给按钮加彩色 box-shadow 发光
+- 文件列表 `.file-row` **不做**入场动画；`.card` 不再有错峰入场；只有 `.pane-in` 做 140ms 淡入
+- 传 `--i` 的 JS 可以留（无害），但 CSS 里已没有消费它的动画
+- **高斯模糊（backdrop-filter）只出现在功能层（浮层）**：`.modal-overlay` blur(18px) saturate(120%) + rgba(0,0,0,.45)（遮罩）、`.topstack` blur(16px)（吸顶头部）、`.context-menu` / `.action-menu` / `.nsel-list` blur(20px)、`.lightbox-bar`、`.drop-hint`。内容层（卡片、列表、正文）不要用毛玻璃
+- 模糊必须有回退：`@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px)))` 与 `@media (prefers-reduced-transparency:reduce)` 里把背景换回不透明实色；`@media (max-width:600px)` 下 settings 高度不做过渡
+- 最后一段 `@media (prefers-reduced-motion:reduce)` 把动画/过渡压到 0.001ms——**新加动效不用单独处理，但别用 JS 定时器做动画**，那样这层兜不住（用 `reducedMotion()` 判断）
 - **别给「默认隐藏、靠 class 才显示」的元素加 `animation`**：`fill-mode: both`/`forwards` 的终态会盖掉 `opacity:0`，元素会永远显示（手机上的 ⋯ 菜单就是这么坏的）。动画只加在 `.open` 这类展开态上
-- 带入场动画（`fill: both`）的列表行会各自建立层叠上下文，行内弹出的浮动菜单需要给该行抬 `z-index`（见 `.file-row.menu-open`）
+- 带入场动画（`fill: both`）的列表行会各自建立层叠上下文，行内弹出的浮动菜单需要给该行抬 `z-index`（见 `.file-row.menu-open`）——虽然 `.file-row` 已不做入场动画，这条保留以防日后加回
 
 ## 7. 本地调试
 

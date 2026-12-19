@@ -109,12 +109,11 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
   c += block(String.raw`
 .login-success{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;background:#1c1c1c;border-radius:8px;gap:14px;padding:24px;}
 .login-success.show{display:flex;animation:lsFade .22s ease-out;}
-.login-success .ls-icon{color:#3fb950;animation:lsPop .35s cubic-bezier(.2,.9,.3,1.4);}
+.login-success .ls-icon{color:#3fb950;animation:lsFade .22s ease-out;}
 .login-success .ls-icon svg{display:block;}
 .login-success .ls-text{font-size:16px;font-weight:600;color:#e6e6e6;}
 .login-success .ls-countdown{font-size:13px;color:#8c8c8c;}
 @keyframes lsFade{from{opacity:0;}to{opacity:1;}}
-@keyframes lsPop{0%{transform:scale(.5);opacity:0;}60%{transform:scale(1.08);}100%{transform:scale(1);opacity:1;}}
 .login-card .logo{font-size:22px;font-weight:600;color:#e6e6e6;margin-bottom:6px;display:flex;align-items:center;justify-content:center;gap:10px;}
 .login-card .logo svg{width:28px;height:28px;fill:var(--accent);}
 .login-card .logo .site-icon{width:28px;height:28px;border-radius:6px;object-fit:cover;flex:none;}
@@ -262,11 +261,10 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
   // Toast
   c += block(String.raw`
 .toast-container{position:fixed;top:20px;right:20px;z-index:9999;display:flex;flex-direction:column;gap:8px;}
-.toast{padding:12px 20px;border-radius:4px;font-size:14px;color:#fff;animation:slideIn .3s ease;box-shadow:0 4px 12px rgba(0,0,0,.3);max-width:380px;word-break:break-word;}
+.toast{padding:12px 20px;border-radius:4px;font-size:14px;color:#fff;box-shadow:0 4px 12px rgba(0,0,0,.3);max-width:380px;word-break:break-word;}
 .toast.success{background:#2ea043;}
 .toast.error{background:#da3633;}
 .toast.info{background:var(--accent);}
-@keyframes slideIn{from{transform:translateX(100%);opacity:0;}to{transform:translateX(0);opacity:1;}}
   `);
 
   // ===== 自定义下拉（统一替掉原生 select，见 buildClientJs 里的 upgradeSelect） =====
@@ -493,103 +491,98 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .move-error{font-size:12px;color:#f85149;min-height:18px;margin-top:8px;}
   `);
 
-  // ===== 动效系统 =====
-  // 原则（HIG motion.md）：动效只用来表达「状态变了 / 层级变了 / 谁引起的」，
-  // 时长 120–340ms，只动 transform 与 opacity，并且整段尊重 prefers-reduced-motion。
+  // ===== 动效系统（2026-12 按 Apple HIG motion.md / materials.md 重做）=====
+  // motion.md：动效要有目的、短促、克制；高频交互（按钮、列表行）不做入场动画。
+  //   → 只留 fade（透明度）与 rise（≤6px 的轻微位移）；删掉了回弹、缩放、流光、呼吸脉冲、逐张错峰。
+  //   → 按钮按下只变暗（opacity .72），不缩放、不回弹、不发光。
+  // materials.md / Liquid Glass：高斯模糊只用在浮于内容之上的功能层（遮罩、顶栏、菜单），不进内容层。
+  //   → 有 @supports 回退 与 prefers-reduced-transparency 降级；整段尊重 prefers-reduced-motion。
   c += block(String.raw`
 :root{--accent:__SITE_ACCENT__;--accent-2:__SITE_ACCENT_2__;--accent-dark:__SITE_ACCENT_DARK__;--accent-rgb:__SITE_ACCENT_RGB__;}
-:root{--ease-out:cubic-bezier(.22,1,.36,1);--ease-spring:cubic-bezier(.34,1.28,.64,1);--dur-1:120ms;--dur-2:200ms;--dur-3:340ms;}
+:root{--ease-out:cubic-bezier(.25,.8,.25,1);--ease-in-out:cubic-bezier(.4,0,.2,1);--dur-1:100ms;--dur-2:180ms;--dur-3:240ms;}
 @keyframes fadeIn{from{opacity:0;}to{opacity:1;}}
 @keyframes fadeOut{to{opacity:0;}}
-@keyframes popIn{from{opacity:0;transform:translateY(10px) scale(.97);}to{opacity:1;transform:none;}}
-@keyframes popOut{to{opacity:0;transform:translateY(4px) scale(.99);}}
-@keyframes fadeUp{from{opacity:0;transform:translateY(7px);}to{opacity:1;transform:none;}}
-@keyframes rowIn{from{opacity:0;}to{opacity:1;}}
-@keyframes toastIn{from{opacity:0;transform:translateY(-10px) scale(.96);}to{opacity:1;transform:none;}}
-@keyframes toastOut{to{opacity:0;transform:translateY(-6px) scale(.98);}}
-@keyframes shimmer{from{transform:translateX(-100%);}to{transform:translateX(100%);}}
-@keyframes dropPulse{0%,100%{box-shadow:0 0 0 0 rgba(var(--accent-rgb),.30);}50%{box-shadow:0 0 0 7px rgba(var(--accent-rgb),0);}}
+@keyframes riseIn{from{opacity:0;transform:translateY(6px);}to{opacity:1;transform:none;}}
+@keyframes riseOut{to{opacity:0;transform:translateY(3px);}}
+@keyframes toastIn{from{opacity:0;transform:translateY(-6px);}to{opacity:1;transform:none;}}
 
-/* 弹窗：遮罩淡入 + 面板带回弹的升起 */
+/* 弹窗：遮罩淡入；面板只做 6px 轻微上移 + 淡入（不缩放、不回弹） */
 .modal-overlay{animation:fadeIn var(--dur-2) var(--ease-out) both;}
-.modal,.settings-panel{animation:popIn var(--dur-3) var(--ease-spring) both;}
-.modal-overlay.closing{animation:fadeOut 160ms var(--ease-out) both;pointer-events:none;}
-.modal-overlay.closing .modal,.modal-overlay.closing .settings-panel{animation:popOut 160ms var(--ease-out) both;}
+.modal,.settings-panel{animation:riseIn var(--dur-3) var(--ease-out) both;}
+.modal-overlay.closing{animation:fadeOut 120ms var(--ease-out) both;pointer-events:none;}
+.modal-overlay.closing .modal,.modal-overlay.closing .settings-panel{animation:riseOut 120ms var(--ease-out) both;}
 
-/* 设置面板：分栏切换 + 卡片依次入场 */
-.pane-in{animation:fadeUp 260ms var(--ease-out) both;}
-.card{animation:fadeUp 320ms var(--ease-out) both;animation-delay:calc(var(--i,0) * 45ms);}
-.settings-nav-btn{transition:background var(--dur-2) var(--ease-out),color var(--dur-2),box-shadow var(--dur-2) var(--ease-out),transform var(--dur-1);}
-.settings-nav-btn:active{transform:scale(.98);}
+/* 设置面板：分栏切换只做淡入；卡片不再逐张入场（每次打开都演一遍是噪音） */
+.pane-in{animation:fadeIn 140ms var(--ease-out) both;}
+.settings-nav-btn{transition:background-color var(--dur-1) var(--ease-out),color var(--dur-1) var(--ease-out);}
 .settings-nav-btn.active{box-shadow:inset 2px 0 0 var(--accent);}
 
-/* 文件列表：错峰淡入（只做透明度，不做位移——文件名/状态那一列不跟着滑动） */
-.file-row{animation:rowIn 280ms var(--ease-out) both;animation-delay:calc(var(--i,0) * 16ms);transition:background-color 160ms var(--ease-out);position:relative;}
+/* 文件列表：不跑入场动画（高频列表不该每次都演一遍）；悬停只换底色 */
+.file-row{transition:background-color var(--dur-1) var(--ease-out);position:relative;}
 /* 行入场动画（fill:both）会给每行建立层叠上下文，⋯ 菜单展开时会被下一行盖住
    （手机上看起来是菜单半透明、行里的文字透出来）。展开时把当前行抬到兄弟行之上。 */
 .file-row.menu-open{z-index:5;}
 
-/* 弹窗遮罩带一点背景模糊，把后面的列表压下去一层（HIG materials：模糊只用在浮层） */
-.modal-overlay{backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);}
+/* 浮层材质：高斯模糊 + 半透明底（HIG materials：材质只用在浮于内容之上的功能层，不进内容层） */
+.modal-overlay{background:rgba(0,0,0,.45);backdrop-filter:blur(18px) saturate(120%);-webkit-backdrop-filter:blur(18px) saturate(120%);}
+.topstack{background:rgba(24,24,24,.78);backdrop-filter:blur(16px) saturate(140%);-webkit-backdrop-filter:blur(16px) saturate(140%);}
+.context-menu,.file-actions .action-menu,.nsel-list{background:rgba(28,28,28,.86);backdrop-filter:blur(20px) saturate(140%);-webkit-backdrop-filter:blur(20px) saturate(140%);}
+.lightbox-bar{backdrop-filter:blur(16px) saturate(130%);-webkit-backdrop-filter:blur(16px) saturate(130%);}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  .modal-overlay{background:rgba(0,0,0,.66);}
+  .topstack{background:#181818;}
+  .context-menu,.file-actions .action-menu,.nsel-list{background:#1c1c1c;}
+}
+@media (prefers-reduced-transparency:reduce){
+  .modal-overlay,.drop-hint,.topstack,.context-menu,.file-actions .action-menu,.nsel-list,.lightbox-bar{backdrop-filter:none;-webkit-backdrop-filter:none;}
+  .modal-overlay{background:rgba(0,0,0,.66);}
+  .topstack{background:#181818;}
+  .context-menu,.file-actions .action-menu,.nsel-list{background:#1c1c1c;}
+}
 
-/* 按钮：按下有回弹，主按钮悬停浮起一点阴影 */
-.btn{transition:transform var(--dur-1) var(--ease-out),background var(--dur-1),border-color var(--dur-1),color var(--dur-1),box-shadow var(--dur-2);}
-.btn:active:not(:disabled){transform:scale(.97);}
-.btn-primary:hover:not(:disabled){box-shadow:0 4px 14px rgba(var(--accent-rgb),.28);}
-.btn-outline:hover:not(:disabled){box-shadow:0 2px 10px rgba(0,0,0,.35);}
+/* 按钮：按下只是变暗一点（不缩放、不回弹、不发光）；悬停用底色变化（基础样式里已有） */
+.btn{transition:background-color var(--dur-1) var(--ease-out),border-color var(--dur-1) var(--ease-out),color var(--dur-1) var(--ease-out),opacity var(--dur-1) var(--ease-out);}
+.btn:active:not(:disabled){opacity:.72;}
 
-/* 上传进度：条本身的宽度补间 + 一道流动高光 */
-.progress-bar-fill{transition:width 320ms var(--ease-out);position:relative;overflow:hidden;}
-.progress-bar-fill::after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent,rgba(255,255,255,.42),transparent);animation:shimmer 1.3s linear infinite;}
+/* 上传进度：只对宽度做补间（没有流光扫过） */
+.progress-bar-fill{transition:width 320ms var(--ease-out);}
 
-/* 右键菜单 / 下拉菜单：从触发点缩放出现 */
-.context-menu{animation:popIn 140ms var(--ease-out) both;transform-origin:top right;}
+/* 右键菜单 / 下拉菜单：淡入 */
+.context-menu{animation:fadeIn 120ms var(--ease-out) both;}
 /* 只给展开态加动画：给未展开的菜单加 animation 时，fill-mode:both 的终态会盖掉
    .action-menu{opacity:0}，手机上整个菜单会一直显示（桌面是行内按钮，所以看不出来） */
-.file-actions .action-menu.open{animation:popIn 140ms var(--ease-out);}
+.file-actions .action-menu.open{animation:fadeIn 120ms var(--ease-out);}
 
-/* Toast：滑入，消失前先滑出 */
-.toast{animation:toastIn 260ms var(--ease-spring) both;}
-.toast.leaving{animation:toastOut 180ms var(--ease-out) both;}
+/* Toast：轻微上移淡入，退出只淡出 */
+.toast{animation:toastIn 180ms var(--ease-out) both;}
+.toast.leaving{animation:fadeOut 140ms var(--ease-out) both;}
 
-/* 拖拽上传：边框呼吸提示 */
-.drop-zone.dragover{animation:dropPulse 1.2s ease-in-out infinite;}
+/* 文件夹切换：极短的淡出 → 换内容 → 淡入（不做整页位移） */
+.page-leave{animation:fadeOut 80ms var(--ease-out) both;pointer-events:none;}
+.page-enter{animation:fadeIn 160ms var(--ease-out) both;}
 
-/* 文件夹切换：整页离场 → 换内容 → 入场 */
-@keyframes pageOut{to{opacity:0;transform:translateY(-6px);}}
-@keyframes pageIn{from{opacity:0;transform:translateY(8px);}to{opacity:1;transform:none;}}
-.page-leave{animation:pageOut 120ms var(--ease-out) both;pointer-events:none;}
-.page-enter{animation:pageIn 260ms var(--ease-out) both;}
-
-/* 拖拽落点：全窗口遮罩，告诉用户「松手会落在哪个目录」 */
+/* 拖拽落点：全窗口遮罩 */
 .drop-hint{position:fixed;inset:0;z-index:900;display:flex;align-items:center;justify-content:center;
-  background:rgba(0,0,0,.55);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);
+  background:rgba(0,0,0,.45);backdrop-filter:blur(18px) saturate(120%);-webkit-backdrop-filter:blur(18px) saturate(120%);
   opacity:0;visibility:hidden;transition:opacity var(--dur-2) var(--ease-out);pointer-events:none;}
 .drop-hint.show{opacity:1;visibility:visible;}
 .drop-hint-inner{min-width:340px;max-width:80vw;padding:28px 32px;border:2px dashed var(--accent);border-radius:14px;
-  background:rgba(28,28,28,.92);text-align:center;box-shadow:0 18px 60px rgba(0,0,0,.55);
-  animation:dropSnap 320ms var(--ease-spring) both;}
-@keyframes dropSnap{from{transform:scale(.94);}60%{transform:scale(1.015);}to{transform:scale(1);}}
+  background:rgba(28,28,28,.86);text-align:center;box-shadow:0 18px 60px rgba(0,0,0,.55);}
 .drop-hint-icon{color:var(--accent);margin-bottom:10px;}
 .drop-hint-title{font-size:15px;color:#e6e6e6;font-weight:600;}
 .drop-hint-path{margin-top:6px;font-size:12px;color:#8b949e;font-family:ui-monospace,Consolas,monospace;word-break:break-all;}
 .drop-hint-path b{color:var(--accent);font-weight:500;}
 
-/* 登录成功后扩张的边框：跟着首页的裁剪窗口一起长大 */
-.reveal-frame{position:fixed;z-index:3;pointer-events:none;display:none;box-sizing:border-box;
-  border:1.5px solid rgba(var(--accent-rgb),.9);border-radius:10px;
-  box-shadow:0 0 0 1px rgba(var(--accent-rgb),.25),0 0 28px rgba(var(--accent-rgb),.28);}
-
 /* 设置面板：分栏内容高度不同时，面板高度过渡而不是跳变 */
-.settings-panel{transition:height 280ms var(--ease-out);}
+.settings-panel{transition:height 220ms var(--ease-out);}
 /* 把重排/重绘限制在各自的滚动容器里：切分栏时不让整块面板连带重排一遍 */
 .settings-content,.settings-nav{contain:layout paint;}
 /* 外观：主题色色块 */
 .accent-swatches{display:flex;flex-wrap:wrap;gap:10px;}
 .accent-dot{width:30px;height:30px;border-radius:50%;border:2px solid transparent;background:var(--dot);cursor:pointer;padding:0;
-  transition:transform var(--dur-1) var(--ease-out),box-shadow var(--dur-2) var(--ease-out),border-color var(--dur-2);}
-.accent-dot:hover{transform:scale(1.1);}
-.accent-dot:active{transform:scale(.94);}
+  transition:box-shadow var(--dur-2) var(--ease-out),border-color var(--dur-2) var(--ease-out);}
+.accent-dot:hover{filter:brightness(1.12);}
+.accent-dot:active{opacity:.75;}
 .accent-dot.on{border-color:#e6e6e6;box-shadow:0 0 0 2px rgba(255,255,255,.16);}
 /* 高度动画期间临时关掉遮罩的 backdrop-filter：模糊底图会随面板尺寸每帧重新栅格化，
    在手机 GPU 上很贵。只在桌面（有高度动画时）生效，动画结束自动恢复磨砂。 */
@@ -1195,105 +1188,17 @@ function showLoginSuccess(method) {
   tick();
 }
 
-// 倒计时结束后：把「登录成功」那张卡片从原位撑满整个屏幕，边撑边露出首页。
-// 做法不是缩放卡片（文字会变形），而是把渲染好的首页用 clip-path 裁成卡片大小，
-// 再放开到全屏——扩张过程中看到的始终是真实的首页内容。
+// 倒计时结束后进入首页：只做一次很短的淡入（不再做整屏 clip-path 扩张 / 发光边框）。
 function enterAppWithReveal() {
-  var login = document.getElementById("loginPage");
   var app = document.getElementById("appPage");
-  var card = login ? login.querySelector(".login-card") : null;
-  var rect = card ? card.getBoundingClientRect() : null;
-  if (!app || !rect || rect.width < 40 || reducedMotion()) { showApp(); return; }
-  var vw = window.innerWidth;
-  var vh = window.innerHeight;
-  var inset = Math.max(0, rect.top) + "px " + Math.max(0, vw - rect.right) + "px " +
-              Math.max(0, vh - rect.bottom) + "px " + Math.max(0, rect.left) + "px";
-  var finished = false;
-  var onEnd = function(ev) {
-    // transitionend 会从子元素冒泡上来（按钮、行都有自己的过渡），必须只认自己的 clip-path
-    if (ev && (ev.target !== app || ev.propertyName !== "clip-path")) return;
-    done();
-  };
-  var done = function() {
-    if (finished) return;
-    finished = true;
-    app.style.transition = "";
-    app.style.clipPath = "";
-    app.style.willChange = "";
-    app.style.position = "";
-    app.style.zIndex = "";
-    app.style.backgroundColor = "";
-    app.style.minHeight = "";
-    if (login) {
-      login.classList.add("hidden");
-      login.style.pointerEvents = "";
-      login.style.position = "";
-      login.style.inset = "";
-      login.style.zIndex = "";
-      login.style.background = "";
-      card.style.transition = "";
-      card.style.opacity = "";
-    }
-    app.removeEventListener("transitionend", onEnd);
-    var f = document.getElementById("revealFrame");
-    if (f) { f.style.display = "none"; f.style.transition = ""; f.style.opacity = ""; }
-  };
-  // 先隐藏首页再切过去，避免一帧全屏闪烁；登录页留着当背景，扩张边缘不会穿帮
-  app.style.visibility = "hidden";
+  if (!app || reducedMotion()) { showApp(); return; }
   showApp();
-  if (login) {
-    login.classList.remove("hidden");
-    login.style.pointerEvents = "none";
-    // 必须脱流：否则它仍占着整屏高度，会把首页整体顶到视口下方，扩张就发生在屏幕外
-    login.style.position = "fixed";
-    login.style.inset = "0";
-    login.style.zIndex = "3";
-    // 只留卡片在上层淡出，背景透明才能看见下面正在扩张的首页
-    login.style.background = "transparent";
-    card.style.transition = "opacity 380ms cubic-bezier(.4,0,.2,1)";
-    card.style.opacity = "0";
-  }
-  // 关键：扩张的是首页本身，必须盖在登录页之上，否则被卡片挡住看不到。
-  // 首页平时是透明的（露出 body 底色），扩张时要补上同色底，否则卡片会透出来。
-  app.style.position = "relative";
-  app.style.zIndex = "2";
-  app.style.backgroundColor = "#131313";
-  app.style.minHeight = "100vh";
-  // 边框：和裁剪窗口同步长大，最后淡出（单纯给 appPage 加 border 会被 clip-path 裁掉）
-  var frame = document.getElementById("revealFrame");
-  if (!frame) {
-    frame = document.createElement("div");
-    frame.id = "revealFrame";
-    frame.className = "reveal-frame";
-    document.body.appendChild(frame);
-  }
-  frame.style.transition = "none";
-  frame.style.display = "block";
-  frame.style.opacity = "1";
-  frame.style.top = rect.top + "px";
-  frame.style.left = rect.left + "px";
-  frame.style.width = rect.width + "px";
-  frame.style.height = rect.height + "px";
-  frame.style.borderRadius = "10px";
-  void frame.offsetWidth;
-  var ease = "cubic-bezier(.4,0,.2,1)";
-  frame.style.transition = "top 620ms " + ease + ",left 620ms " + ease + ",width 620ms " + ease +
-    ",height 620ms " + ease + ",border-radius 620ms " + ease + ",opacity 260ms linear 380ms";
-  frame.style.top = "0px";
-  frame.style.left = "0px";
-  frame.style.width = vw + "px";
-  frame.style.height = vh + "px";
-  frame.style.borderRadius = "0px";
-  frame.style.opacity = "0";
-
-  app.style.clipPath = "inset(" + inset + " round 10px)";
-  app.style.willChange = "clip-path";
-  app.style.visibility = "";
+  app.style.opacity = "0";
+  app.style.transition = "none";
   void app.offsetWidth;
-  app.style.transition = "clip-path 620ms cubic-bezier(.4,0,.2,1)";
-  app.style.clipPath = "inset(0px 0px 0px 0px round 0px)";
-  app.addEventListener("transitionend", onEnd);
-  setTimeout(done, 900); // 兜底：transitionend 没触发也不能把登录页一直盖在上面
+  app.style.transition = "opacity 200ms ease-out";
+  app.style.opacity = "1";
+  setTimeout(function() { app.style.opacity = ""; app.style.transition = ""; }, 240);
 }
 
 function showApp() {
@@ -2556,7 +2461,7 @@ function showAdminModal() {
   `);
 
   js += block(String.raw`
-// 统一的弹层开/关：关的时候先播 160ms 退场（fadeOut + popOut），播完再真正 display:none。
+// 统一的弹层开/关：关的时候先播 120ms 的淡出（fadeOut + riseOut），播完再真正 display:none。
 // 所有 *Modal 都走这两个函数，避免某个"取消"按钮把窗口瞬间抹掉、和别的弹层观感不一致。
 function openModalOverlay(el) {
   if (!el) return;
@@ -2578,7 +2483,7 @@ function closeModalOverlay(el, after) {
     el.classList.remove("closing");
     el.style.display = "none";
     if (after) after();
-  }, 170);
+  }, 130);
 }
 
 function hideAdminModal() {
@@ -2605,14 +2510,12 @@ function switchSettingsPane(name) {
   for (var i = 0; i < btns.length; i++) {
     btns[i].classList.toggle("active", btns[i].getAttribute("data-pane") === name);
   }
-  // 分栏切换的入场动画：先摘掉再触发一次，卡片按顺序错峰
+  // 分栏切换只跑一次很短的淡入（不再给每张卡片错峰 --i）
   var pane = document.getElementById(panes[name]);
   if (pane) {
     pane.classList.remove("pane-in");
     void pane.offsetWidth;
     pane.classList.add("pane-in");
-    var cards = pane.querySelectorAll(".card");
-    for (var j = 0; j < cards.length; j++) cards[j].style.setProperty("--i", String(j));
   }
   try { localStorage.setItem("settingsPane", name); } catch (e) {}
   if (fromH > 0) {
@@ -5056,17 +4959,17 @@ function animateStorageCount(toBytes, limitText, restart) {
   if (!txt || barMode !== "storage") return;
   var cur = txt.querySelector(".rt-cur") || txt;
   var to = Number(toBytes) || 0;
-  // restart：手动刷新 / 切换存储源时从 0 重新滚一遍（否则数值没变就一动不动）
-  var from = restart ? 0 : (storageShownBytes < 0 ? 0 : storageShownBytes);
+  // 数值有变化才滚一下（400ms）；没有「从 0 重新滚一遍」的表演
+  var from = storageShownBytes < 0 ? 0 : storageShownBytes;
   var label = function(v) { return formatSize(v) + " / " + limitText; };
-  if (reducedMotion() || (from === to && !restart)) {
+  if (reducedMotion() || from === to) {
     storageShownBytes = to;
     cur.textContent = label(to);
     txt._rollText = label(to);
     return;
   }
   var start = performance.now();
-  var dur = 700;
+  var dur = 400;
   function step(now) {
     var t = Math.min(1, (now - start) / dur);
     var e = 1 - Math.pow(1 - t, 3); // easeOutCubic
