@@ -710,7 +710,7 @@ input[type="checkbox"]::before{content:"";position:absolute;inset:-4px;}
 input[type="checkbox"]:hover:not(:disabled){border-color:#a3a3a3;background:#1b1b1b;}
 input[type="checkbox"]:checked,input[type="checkbox"]:indeterminate{background:var(--accent);border-color:var(--accent);}
 input[type="checkbox"]:checked:hover:not(:disabled),input[type="checkbox"]:indeterminate:hover:not(:disabled){background:var(--accent);border-color:var(--accent);filter:brightness(1.07);}
-input[type="checkbox"]:checked::after{content:"";position:absolute;left:4px;top:0;width:5px;height:9px;box-sizing:border-box;border:solid #1a1a1a;border-width:0 2px 2px 0;transform:rotate(45deg);}
+input[type="checkbox"]:checked::after{content:"";position:absolute;left:4.5px;top:1.5px;width:5px;height:9px;box-sizing:border-box;border:solid #1a1a1a;border-width:0 2px 2px 0;transform:rotate(45deg);}
 input[type="checkbox"]:indeterminate::after{content:"";position:absolute;left:3px;top:6px;width:8px;height:2px;border-radius:1px;background:#1a1a1a;}
 input[type="checkbox"]:active:not(:disabled){transform:scale(.92);}
 input[type="checkbox"]:disabled{opacity:.45;cursor:not-allowed;}
