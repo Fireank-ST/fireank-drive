@@ -335,6 +335,9 @@ for (const marker of ['function downloadWithProgress', 'function beginDownloadBa
   console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'download-bar: ' + marker);
 }
 console.log((clientJs.includes('barMode !== "storage"') ? 'OK   ' : 'MISS ') + '下载/上传期间不被用量刷新覆盖');
+for (const marker of ['function downloadViaFilePicker', 'showSaveFilePicker', 'createWritable', 'writable.close()', 'writable.abort()']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'file-system-access: ' + marker);
+}
 
 // ---------- 汇总 ----------
 console.log = rawLog;

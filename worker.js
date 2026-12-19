@@ -259,7 +259,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.19';
+const BUILD = '2026-12-13.20';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -9307,8 +9307,64 @@ function saveDownloadBlob(blob, filename) {
   }, 4000);
 }
 
+// File System Access API（Chrome / Edge）：边下边写盘，大文件不进内存、没有 256MB 上限
+// 注意：showSaveFilePicker 必须在用户手势的同步调用栈里发起 → 由 downloadWithProgress 同步转进来
+function downloadViaFilePicker(url, filename, total) {
+  var picker;
+  try { picker = window.showSaveFilePicker({ suggestedName: filename || "download" }); }
+  catch (e) {
+    if (e && e.name === "AbortError") return;
+    showToast("无法打开保存对话框：" + ((e && e.message) || e), "error");
+    return;
+  }
+  picker.then(function(fileHandle) {
+    beginDownloadBar();
+    var writable = null;
+    var received = 0;
+    var totalBytes = total > 0 ? total : 0;
+    return fetch(url, { credentials: "same-origin" }).then(function(resp) {
+      if (resp.status === 401) { handleLogout(); throw new Error("登录已过期"); }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      if (!totalBytes) {
+        var len = parseInt(resp.headers.get("Content-Length") || "0", 10);
+        if (len > 0) totalBytes = len;
+      }
+      return fileHandle.createWritable().then(function(w) {
+        writable = w;
+        if (!resp.body || !resp.body.getReader) {
+          return resp.arrayBuffer().then(function(buf) { received = buf.byteLength; return w.write(buf); });
+        }
+        var reader = resp.body.getReader();
+        function pump() {
+          return reader.read().then(function(r) {
+            if (r.done) return;
+            received += r.value.length;
+            if (totalBytes > 0) setDownloadPercent(Math.min(100, received / totalBytes * 100));
+            return w.write(r.value).then(pump);
+          });
+        }
+        return pump();
+      });
+    }).then(function() {
+      return writable ? writable.close() : null;
+    }).then(function() {
+      if (totalBytes > 0) setDownloadPercent(100);
+      showToast("下载完成：" + filename, "success");
+      endDownloadBar();
+    }).catch(function(e) {
+      if (writable) { try { writable.abort(); } catch (e2) {} }
+      showToast("下载失败：" + ((e && e.message) || "网络错误"), "error");
+      endDownloadBar();
+    });
+  }).catch(function(e) {
+    if (e && e.name === "AbortError") return;   // 用户取消保存
+    showToast("下载失败：" + ((e && e.message) || "无法保存文件"), "error");
+  });
+}
+
 function downloadWithProgress(url, filename, total) {
   if (!window.fetch || !window.ReadableStream) { window.location.href = url; return; }
+  if (typeof window.showSaveFilePicker === "function") { downloadViaFilePicker(url, filename, total); return; }
   beginDownloadBar();
   var chunks = [];
   var received = 0;
@@ -9354,7 +9410,9 @@ document.addEventListener("click", function(e) {
   var href = a.getAttribute("href") || "";
   if (href.indexOf("/api/") !== 0) return;
   var size = parseInt(a.getAttribute("data-size") || "0", 10) || 0;
-  if (size > DOWNLOAD_STREAM_MAX) return;   // 大文件不拦，原生下载
+  var canPicker = typeof window.showSaveFilePicker === "function";
+  // 没有 File System Access API 的浏览器：超过 256MB 不拦，交回原生下载（避免内存缓冲）
+  if (size > DOWNLOAD_STREAM_MAX && !canPicker) return;
   e.preventDefault();
   e.stopPropagation();
   var name = a.getAttribute("download") || a.getAttribute("data-name") || "";
