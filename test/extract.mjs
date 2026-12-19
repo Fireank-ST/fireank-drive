@@ -330,6 +330,12 @@ console.log((!clientJs.includes('仅预览前 ') && !clientJs.includes('maxPages
 console.log((clientJs.includes('getDocument({ url: url, withCredentials: true })') && clientJs.includes('st.page') ? 'OK   ' : 'MISS ') + 'PDF 查看器按页渲染');
 console.log((clientJs.includes('TextDecoder("gb18030")') ? 'OK   ' : 'MISS ') + '文本预览对非 UTF-8 有 gb18030 兜底');
 
+// 下载进度条
+for (const marker of ['function downloadWithProgress', 'function beginDownloadBar', 'function setDownloadPercent', 'function endDownloadBar', 'DOWNLOAD_STREAM_MAX', 'a[download]', 'downloading', 'data-size="', 'saveDownloadBlob']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'download-bar: ' + marker);
+}
+console.log((clientJs.includes('barMode !== "storage"') ? 'OK   ' : 'MISS ') + '下载/上传期间不被用量刷新覆盖');
+
 // ---------- 汇总 ----------
 console.log = rawLog;
 if (missCount || failCount) {

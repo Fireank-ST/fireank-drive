@@ -259,7 +259,7 @@ const INTERNAL_PREFIXES = ['_users/', '_shares/', '_requests/', '_attempts/', '_
 const REQUEST_MAX_BYTES = 750 * 1024 * 1024;
 
 // 构建标识：每次改动 worker.js 后更新，用于确认浏览器加载的是哪个版本
-const BUILD = '2026-12-13.18';
+const BUILD = '2026-12-13.19';
 
 function isInternalKey(key) {
   for (let i = 0; i < INTERNAL_PREFIXES.length; i++) {
@@ -5347,6 +5347,7 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .storage-track{flex:1;min-width:0;background:#2a2a2a;border-radius:3px;height:6px;overflow:hidden;}
 #storageBarFill{background:var(--accent);height:100%;width:0;border-radius:3px;transition:width 420ms var(--ease-out),background-color var(--dur-2);}
 .storage-bar.uploading #storageBarFill{background:var(--accent-2);}
+.storage-bar.downloading #storageBarFill{background:var(--accent-2);}
 /* 存储源选择器（只有接了 S3 才出现） */
 .storage-src-wrap{flex:none;display:inline-flex;align-items:center;}
 .storage-src-wrap .nsel{min-width:0;}
@@ -7454,7 +7455,7 @@ function renderDetailView(info, key, isShared) {
   html += '</div>';
 
   // Download button
-  html += '<a class="btn btn-primary" href="' + downloadUrl + '" download style="margin-bottom:16px;">' + menuIcon("download") + '下载</a>';
+  html += '<a class="btn btn-primary" href="' + downloadUrl + '" download data-size="' + (Number(fileSize) || 0) + '" data-name="' + escapeAttr(fileName) + '" style="margin-bottom:16px;">' + menuIcon("download") + '下载</a>';
 
   // Share section (only for logged-in users viewing their own files)
   if (!isShared && currentUser && fileKey) {
@@ -9019,7 +9020,7 @@ function loadStorage(opts) {
     .then(function(data) {
       if (data.sources) renderStorageSources(data.sources, data.current || storageSrc);
       // 上传期间进度条归上传用，这里不抢
-      if (barMode === "upload") return;
+      if (barMode !== "storage") return;
       var pct = typeof data.percent === "number" ? data.percent : 0;
       var txt = document.getElementById("storageText");
       document.getElementById("storageBarFill").style.width = Math.min(100, pct) + "%";
@@ -9237,6 +9238,131 @@ function endUploadBar() {
   rollText(document.getElementById("storageLabel"), "存储");
   loadStorage(true);   // 重新取用量：数字滚回去、条也重新跑到用量占比
 }
+
+// ===== 下载进度条（复用顶部存储条：同一套 rollText 滚字 + fill 过渡动画）=====
+var downloadCount = 0;
+// 超过这个大小不做内存缓冲（fetch 流式读完再存 Blob 会把标签页撑爆），交回浏览器原生下载
+var DOWNLOAD_STREAM_MAX = 256 * 1024 * 1024;
+
+function beginDownloadBar() {
+  downloadCount++;
+  var bar = document.getElementById("storageBar");
+  if (bar) bar.classList.add("downloading");
+  barMode = "download";
+  rollText(document.getElementById("storageLabel"), "下载");
+  // 从「102.9 MB / 1.0 GB」直接切到「0」：先硬切掉旧文案（同 beginUploadBar）
+  var txt = document.getElementById("storageText");
+  if (txt) {
+    var cur = txt.querySelector(".rt-cur");
+    var next = txt.querySelector(".rt-next");
+    if (cur && next) {
+      cur.style.transition = "none";
+      next.style.transition = "none";
+      cur.style.transform = "";
+      next.style.transform = "";
+      next.textContent = "";
+      cur.textContent = "0";
+      txt.style.width = "";
+      txt._rollText = "0";
+      void txt.offsetWidth;
+      cur.style.transition = "";
+      next.style.transition = "";
+    }
+  }
+  var pct = document.getElementById("storagePct");
+  if (pct) pct.classList.remove("hidden");
+  setDownloadPercent(0);
+}
+
+function setDownloadPercent(pct) {
+  if (barMode !== "download") return;
+  var fill = document.getElementById("storageBarFill");
+  if (fill) fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
+  rollText(document.getElementById("storageText"), String(Math.round(pct)));
+}
+
+function endDownloadBar() {
+  downloadCount = Math.max(0, downloadCount - 1);
+  if (downloadCount > 0) return;
+  var bar = document.getElementById("storageBar");
+  if (bar) { bar.classList.remove("downloading"); bar.title = ""; }
+  barMode = "storage";
+  var pctEl = document.getElementById("storagePct");
+  if (pctEl) pctEl.classList.add("hidden");
+  rollText(document.getElementById("storageLabel"), "存储");
+  loadStorage(true);
+}
+
+function saveDownloadBlob(blob, filename) {
+  var u = URL.createObjectURL(blob);
+  var a = document.createElement("a");
+  a.href = u;
+  a.download = filename || "download";
+  a.style.display = "none";
+  document.body.appendChild(a);
+  a.click();
+  setTimeout(function() {
+    try { URL.revokeObjectURL(u); } catch (e) {}
+    if (a.parentNode) a.parentNode.removeChild(a);
+  }, 4000);
+}
+
+function downloadWithProgress(url, filename, total) {
+  if (!window.fetch || !window.ReadableStream) { window.location.href = url; return; }
+  beginDownloadBar();
+  var chunks = [];
+  var received = 0;
+  var totalBytes = total > 0 ? total : 0;
+  fetch(url, { credentials: "same-origin" })
+    .then(function(resp) {
+      if (resp.status === 401) { handleLogout(); throw new Error("登录已过期"); }
+      if (!resp.ok) throw new Error("HTTP " + resp.status);
+      if (!totalBytes) {
+        var len = parseInt(resp.headers.get("Content-Length") || "0", 10);
+        if (len > 0) totalBytes = len;
+      }
+      if (!resp.body || !resp.body.getReader) return resp.blob();
+      var reader = resp.body.getReader();
+      function pump() {
+        return reader.read().then(function(r) {
+          if (r.done) return new Blob(chunks);
+          chunks.push(r.value);
+          received += r.value.length;
+          if (totalBytes > 0) setDownloadPercent(Math.min(100, received / totalBytes * 100));
+          return pump();
+        });
+      }
+      return pump();
+    })
+    .then(function(blob) {
+      if (totalBytes > 0) setDownloadPercent(100);
+      saveDownloadBlob(blob, filename);
+      showToast("下载完成：" + filename, "success");
+      endDownloadBar();
+    })
+    .catch(function(e) {
+      showToast("下载失败：" + (e && e.message ? e.message : "网络错误"), "error");
+      endDownloadBar();
+    });
+}
+
+// 全局捕获阶段拦截所有指向 /api/ 的 <a download>：改成 fetch 流式读 + 进度条
+document.addEventListener("click", function(e) {
+  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  var a = e.target && e.target.closest ? e.target.closest("a[download]") : null;
+  if (!a) return;
+  var href = a.getAttribute("href") || "";
+  if (href.indexOf("/api/") !== 0) return;
+  var size = parseInt(a.getAttribute("data-size") || "0", 10) || 0;
+  if (size > DOWNLOAD_STREAM_MAX) return;   // 大文件不拦，原生下载
+  e.preventDefault();
+  e.stopPropagation();
+  var name = a.getAttribute("download") || a.getAttribute("data-name") || "";
+  if (!name) {
+    try { name = decodeURIComponent(href.split("?")[0].split("/").pop()); } catch (e2) { name = "download"; }
+  }
+  downloadWithProgress(href, name, size);
+}, true);
 
 function uploadFiles(fileList) {
   var THRESHOLD = 95 * 1024 * 1024;
@@ -9814,7 +9940,7 @@ function renderFileRow(item, isFolder, idx) {
   if (isFolder) {
     actions += '<button class="btn btn-outline btn-sm m-only" data-action="open">' + menuIcon("open") + '打开</button>';
   } else {
-    actions += '<a class="btn btn-outline btn-sm" href="' + withSrc("/api/file/" + encoded) + '" download>' + menuIcon("download") + '下载</a>';
+    actions += '<a class="btn btn-outline btn-sm" href="' + withSrc("/api/file/" + encoded) + '" download data-size="' + (Number(item.size) || 0) + '" data-name="' + escapeAttr(item.name) + '">' + menuIcon("download") + '下载</a>';
     actions += '<button class="btn btn-outline btn-sm m-only" data-action="preview">' + menuIcon("preview") + '预览</button>';
   }
   `);
@@ -9918,7 +10044,7 @@ function showContextMenu(e, key, isFolder) {
   if (isFolder) {
     html += '<div class="menu-item" data-ctx="open">' + menuIcon("open") + '打开</div>';
   } else {
-    html += '<a class="menu-item" href="' + withSrc("/api/file/" + encoded) + '" download>' + menuIcon("download") + '下载</a>';
+    html += '<a class="menu-item" href="' + withSrc("/api/file/" + encoded) + '" download data-size="' + (Number(item && item.size) || 0) + '" data-name="' + escapeAttr((item && item.name) || key) + '">' + menuIcon("download") + '下载</a>';
     html += '<button class="menu-item" data-ctx="preview">' + menuIcon("preview") + '预览</button>';
   }
   `);
@@ -10054,7 +10180,7 @@ function playPageEnter(el) {
 // 存储用量的数字滚动：0 → 4.9 KB，或上次值 → 新值
 function animateStorageCount(toBytes, limitText, restart) {
   var txt = document.getElementById("storageText");
-  if (!txt || barMode === "upload") return;
+  if (!txt || barMode !== "storage") return;
   var cur = txt.querySelector(".rt-cur") || txt;
   var to = Number(toBytes) || 0;
   // restart：手动刷新 / 切换存储源时从 0 重新滚一遍（否则数值没变就一动不动）
