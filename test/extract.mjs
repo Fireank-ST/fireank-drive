@@ -363,6 +363,7 @@ for (const marker of ['paneWebdav', 'webdavEnabled', 'webdavMainSrc', 'webdavPat
 console.log((html.includes("switchSettingsPane('webdav')") ? 'OK   ' : 'MISS ') + 'WebDAV 设置入口');
 console.log((wsrc.includes('function loadWebdavSettings') && wsrc.includes('function resolveWebdavRoute') && wsrc.includes('function handleSaveWebdav') ? 'OK   ' : 'MISS ') + 'WebDAV 设置后端函数');
 console.log((wsrc.includes('WEBDAV_INVALID_PATH_PREFIXES') ? 'OK   ' : 'MISS ') + 'WebDAV 路径校验');
+console.log((html.includes('.card.nsel-host-open') && clientJs.includes('nsel-host-open') ? 'OK   ' : 'MISS ') + '自定义下拉展开时抬高宿主卡片（不被下一张卡盖住）');
 
 // ---------- 汇总 ----------
 console.log = rawLog;

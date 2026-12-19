@@ -554,6 +554,8 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 /* 设置面板：分栏切换 + 卡片依次入场 */
 .pane-in{animation:fadeUp 260ms var(--ease-out) both;}
 .card{animation:fadeUp 320ms var(--ease-out) both;animation-delay:calc(var(--i,0) * 45ms);}
+/* 自定义下拉展开时，把宿主卡片抬到后面的卡片之上（.card 的入场动画自成层叠上下文，否则列表会被下一张盖住） */
+.card.nsel-host-open{position:relative;z-index:6;}
 .settings-nav-btn{transition:background var(--dur-2) var(--ease-out),color var(--dur-2),box-shadow var(--dur-2) var(--ease-out),transform var(--dur-1);}
 .settings-nav-btn:active{transform:scale(.98);}
 .settings-nav-btn.active{box-shadow:inset 2px 0 0 var(--accent);}
@@ -3976,11 +3978,17 @@ function openNsel(sel) {
   var inst = sel._nsel;
   inst.wrap.classList.add("open");
   inst.btn.setAttribute("aria-expanded", "true");
+  // .card 的入场动画会让每张卡自成层叠上下文 —— 打开时把宿主卡片抬起来，否则列表被下一张卡盖住
+  var host = inst.wrap.closest ? inst.wrap.closest(".card") : null;
+  if (host) { inst.host = host; host.classList.add("nsel-host-open"); }
   // 展开方向：下方空间不够且上方够，就往上弹（与 ⋯ 菜单同一套判断）
   inst.list.classList.remove("drop-up");
   var r = inst.btn.getBoundingClientRect();
   var h = inst.list.offsetHeight;
-  if (window.innerHeight - r.bottom < h + 16 && r.top > h + 16) inst.list.classList.add("drop-up");
+  var clipBottom = window.innerHeight;
+  var sc = inst.wrap.closest ? inst.wrap.closest(".settings-content") : null;
+  if (sc) clipBottom = Math.min(clipBottom, sc.getBoundingClientRect().bottom);
+  if (clipBottom - r.bottom < h + 16 && r.top > h + 16) inst.list.classList.add("drop-up");
   inst.hl = sel.selectedIndex;
   highlightNsel(sel);
   nselOpen = sel;
@@ -3991,6 +3999,7 @@ function closeNsel() {
   var inst = nselOpen._nsel;
   if (inst) {
     inst.wrap.classList.remove("open");
+    if (inst.host) { inst.host.classList.remove("nsel-host-open"); inst.host = null; }
     inst.btn.setAttribute("aria-expanded", "false");
     for (var i = 0; i < inst.list.children.length; i++) inst.list.children[i].classList.remove("hl");
   }
