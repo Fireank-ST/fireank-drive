@@ -365,10 +365,11 @@ console.log((wsrc.includes('function loadWebdavSettings') && wsrc.includes('func
 console.log((wsrc.includes('WEBDAV_INVALID_PATH_PREFIXES') ? 'OK   ' : 'MISS ') + 'WebDAV 路径校验');
 console.log((html.includes('.card.nsel-host-open') && clientJs.includes('nsel-host-open') ? 'OK   ' : 'MISS ') + '自定义下拉展开时抬高宿主卡片（不被下一张卡盖住）');
 
-// 自绘复选框（全局）
-for (const marker of ['-webkit-appearance:none;appearance:none;', 'input[type="checkbox"]:checked::after', 'input[type="checkbox"]:indeterminate::after', 'input[type="checkbox"]::before{content:"";position:absolute;inset:-4px;}', 'input[type="checkbox"]:hover:not(:disabled)']) {
-  console.log((html.includes(marker) ? 'OK   ' : 'MISS ') + 'checkbox: ' + marker);
+// 自绘开关（全局）
+for (const marker of ['-webkit-appearance:none;appearance:none;', 'width:38px;height:22px;box-sizing:border-box;', 'input[type="checkbox"]::after{content:"";position:absolute;left:2px;top:2px;width:18px;height:18px;border-radius:50%;', 'input[type="checkbox"]:checked::after{transform:translateX(16px);}', 'input[type="checkbox"]:checked{background:var(--accent);}', 'input[type="checkbox"]::before{content:"";position:absolute;inset:-4px;}', '.check-row input[type="checkbox"]{flex:none;margin:0 0 0 auto;padding:0;order:2;}']) {
+  console.log((html.includes(marker) ? 'OK   ' : 'MISS ') + 'switch: ' + marker);
 }
+console.log((!html.includes('input[type="checkbox"]:checked::after{content:""') && !html.includes(':indeterminate::after') ? 'OK   ' : 'FAIL ') + '旧的方框复选框勾号样式已移除（换成开关）');
 console.log((!clientJs.includes('width:14px;height:14px;accent-color') && !clientJs.includes('.src-check input{width:15px;height:15px') ? 'OK   ' : 'FAIL ') + '旧的原生 checkbox 尺寸覆盖已移除');
 
 // ---------- 汇总 ----------
