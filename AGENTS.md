@@ -137,6 +137,7 @@ npm.cmd run deploy
   - 站点图标：图片字节存 R2 的 `_settings/site-icon`，`appearance.icon` 只存版本号（拼 `?v=` 做缓存失效）；`/favicon` 是公开路由，没上传就吐跟随主题色的默认 SVG。SVG 响应带 `CSP: sandbox`，避免直接打开时执行脚本。HTML 里的 `__SITE_ICON_URL__` / `__SITE_LOGO__` 由 `servePage` 注入，页面缓存 key 也要带上 icon。
 - **加一个下拉**：直接写原生 `<select>`，`enhanceSelects()` 会把它包成 `.nsel` 组件（原生那个被藏起来当值来源）。读值仍用 `select.value`，用户选择后组件会派发 `change` 事件；动态插入的 DOM 记得再调一次 `enhanceSelects(root)`。
 - **加会显示用户文本的 UI**：按 6.1 选转义函数。
+- **TXT 阅读器**（2026-12）：`src/pages.js` 里的 `openTxtReader` / `ensureTxtReaderDom` / `renderTxtReaderText` / `splitTxtChapters` / `txtReaderOnScroll`；详情页的「阅读模式」按钮 `#openTxtReaderBtn`（仅 `isText && fileSize <= TEXT_PREVIEW_MAX` 才渲染，且只读同一份 `previewUrl`）。偏好存 localStorage `txtReaderPrefs`（`fontSize` 14–28 / `theme` dark|sepia|light），阅读位置存 `txtReaderPos:<fileKey>`（`pct`）。文本解码走 `decodeTxtBytes()`（与 `renderTextPreview` 共用）。
 
 ### 6.4 前端生成的写法（2026-12 重构后）
 
@@ -244,7 +245,7 @@ node test/run.mjs     # = npm test
   { sources: [{ id, type:'r2'|'s3', name, endpoint?, region?, bucket?, accessKeyId?,
                 secret?{iv,data}, pathStyle?, updatedAt? }],
     uploadTo: [id...],   // 上传写哪些源（可多选）
-    viewSrc: id }        // 界面默认显示哪个源（WebDAV 也跟它）
+    viewSrc: id }        // 界面默认显示哪个源（只影响网页列表；WebDAV 的源在 settings.webdav 里单独选）
   ```
   R2 永远在 `sources[0]`、不可删改。老形状 `{source, s3:{...}}` **读到即迁移并写回**（幂等，见 `migrateLegacyStorageSettings`）。
 - `secret` 是 AES-GCM 密文，密钥 = `sha256('r2-drive/settings-enc/v1:' + (TOKEN_SECRET||ADMIN_PASSWORD))`。**换 TOKEN_SECRET 会解不开**，需要去面板重填 Secret（`resolveS3Config` 会给出明确报错）。
@@ -309,19 +310,32 @@ S3 侧的硬限制（都已处理，改的时候别改回去）：
 
 ## 13. WebDAV
 
-挂载点 `/dav`，实现在 `src/webdav.js`（`handleWebdav` / `davAuthenticate`）。四条容易踩的：
+实现：`src/webdav.js`（`handleWebdav` / `davAuthenticate` / `loadWebdavSettings` / `resolveWebdavRoute` / `handleSaveWebdav`）。
+**设置存 D1 settings 的 `'webdav'` 行**：`{ enabled, mainSrc, paths:{srcId:'/dav...'}, username, passwordHash, passwordSalt }`。
+`enabled` 默认 false（「设置 → WebDAV」里手动勾）。`paths` 每个存储源一条（主源默认 `/dav`，其它默认 `/dav-<id>`），
+保存时校验：以 `/` 开头、只允许字母数字 `. _ ~ -` 和 `/`、≤64、不能以 api/s/r/favicon 开头、不能相同或互相包含。
+`username` 为空 = 沿用网盘账号（admin / users 表）；非空 = 只接受这一组凭据（role 固定 admin，密码 PBKDF2 哈希）。
+`webdavPublic()` 是给前端的形状（不回传 hash / salt）。保存路由：`POST /api/admin/settings/webdav`（仅管理员）；
+`GET /api/admin/settings` 的返回里多了 `webdav` 字段。
 
-1. **路由必须排在页面兜底之前**：`if (method === 'GET' && !path.startsWith('/api/')) return await servePage(env);` 会把 `GET /dav/...` 当成前端页面。同时全局的 `if (method === 'OPTIONS') return corsResponse(null);` 要显式排除 `/dav`，否则 WebDAV 客户端拿不到 `DAV:` / `Allow:` 头。
-2. **204 不能带 body**：`new Response('', { status: 204 })` 会直接抛 `Invalid response status code`，`davEmpty()` 里对 204/205/304 用 `null`。
-3. **写操作必须复用网页端那套底层函数**（`upsertFileMeta` / `deleteFileMeta` / `renameFileMeta` / `fixupSharesForMove`），否则 WebDAV 传的文件网页里看不见、分享链接也会断。锁只用 D1 的 `dav_locks` 表记录，够满足 Windows/Office 的 LOCK 往返，不做精细互斥。
-4. **WebDAV 是多存储源的唯一单源例外（本期限制）**：`handleWebdav` 每个请求开头解析一次
-   `const davSrc = (await loadStorageSettings(env)).viewSrc;`，然后**显式把 `src` 传进每个 `davXxx` 函数**
-   （`davStatFile` / `davExists` / `davListChildren` / `davPropfind` / `davGet` / `davPut` / `davDelete` /
-   `davMkcol` / `davMoveCopy`）。所以挂载点里只有 `viewSrc` 那个源的文件；通过 WebDAV 写入 / 建目录也只落
-   `viewSrc`（**不写 `uploadTo`**）；`MOVE`/`COPY` 也只在该源内搬。
-   新增 WebDAV 功能时**别再用不带 src 的 `bucketForKey(env, key)`**，否则行为会随 viewSrc 漂移。
+1. **路由要排在页面兜底之前，而且是动态的**：`index.js` 在 `try` 开头、**OPTIONS 预检之前**就
+   `const davRoute = (path !== '/' && !path.startsWith('/api/')) ? await resolveWebdavRoute(env, path) : null;`（未启用返回 null）。
+   随后 CORS 预检 `if (method === 'OPTIONS' && !davRoute) return corsResponse(null);`；路由链里
+   `if (davRoute) return await handleWebdav(request, env, path, davRoute);`。还要保留「未启用（或链接被改走）时旧的 /dav → 404 文本」分支。
+   `path === '/'` 与 `/api/...` 不查设置（性能）。
+2. **base 必须全程显式传**：`handleWebdav(..., davRoute)` 得到 `{src, base}`；`davKeyOf(pathname, base)`、
+   `davHref(key, base)`、`davPropfind(..., base)`、`davPropResponse(..., base)`、`davLockDiscovery(lock, base)`、
+   `davProppatch(..., base)`、`davMoveCopy(..., base)`、`davLock(..., base)` 都要带，**别再写死 `/dav`**。
+   `Destination` 头也用 `davKeyOf(url.pathname, base)` 解析。
+3. **src 由链接决定**（不再是 viewSrc）：`davRoute.src` 传给每个 `davXxx` 的 src 参数；`viewSrc` / 进度条选择器只影响网页列表。
+   多源时各链接是独立路径空间，写入只落该链接对应的源（不写 `uploadTo` 的其它目标）。
+4. **204 不能带 body**：`new Response('', { status: 204 })` 会直接抛 `Invalid response status code`，`davEmpty()` 里对 204/205/304 用 `null`。
+5. **写操作必须复用网页端那套底层函数**（`upsertFileMeta` / `deleteFileMeta` / `renameFileMeta` / `fixupSharesForMove`），否则 WebDAV 传的文件网页里看不见、分享链接也会断。锁只用 D1 的 `dav_locks` 表记录，够满足 Windows/Office 的 LOCK 往返，不做精细互斥。
+6. **鉴权**：`davAuthenticate(request, env, cfg)` 在设置了自定义凭据后只看 cfg（`verifyPassword(password, cfg.passwordHash, cfg.passwordSalt)`，role=admin），否则走原来的 admin 密码 / users 表；失败仍走 `checkLocked` / `recordFail`（锁键 `dav-user-<name>` / `dav-ip-<ip>`）。session cookie 兜底仍在。
+7. **前端**：设置面板 `paneWebdav`（nav 按钮 `data-pane="webdav"`）；`switchSettingsPane` 的 panes map 已加 `webdav: "paneWebdav"`；`renderWebdavPane()` 动态生成每个源一行（`.wd-path-row` + `.wd-path-input`）。「主源」的 `<select id="webdavMainSrc">` 是动态填 option 的：**填完要拆掉旧 `.nsel` 再 `upgradeSelect(sel)` 重建自定义下拉**，否则下拉里没有选项。
 
-测试在 `test/test.mjs` 的「WebDAV」段：覆盖 401/权限隔离/内部 key 拦截/MKCOL/PUT+元数据/GET+Range/MOVE/COPY/LOCK 写保护/递归删除。
+测试在 `test/test.mjs` 的「WebDAV」段与「WebDAV 设置」段：覆盖默认关闭 404、手动启用、自定义链接 / 主源 / 多源、
+自定义用户名密码、清空用户名回退网盘账号、改名 / 删源、校验错误（保留前缀 / 冲突 / 缺密码）等。
 
 ## 14. 分片上传 / 断点续传
 

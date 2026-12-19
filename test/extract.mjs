@@ -349,6 +349,21 @@ for (const marker of ['function downloadViaFilePicker', 'showSaveFilePicker', 'c
   console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'file-system-access: ' + marker);
 }
 
+// TXT 阅读器
+for (const marker of ['function openTxtReader', 'function closeTxtReader', 'function ensureTxtReaderDom', 'function splitTxtChapters', 'txtReaderPrefs', 'txtReaderPosKey', 'txtReaderFontInc', 'txtReaderChapter', 'openTxtReaderBtn', 'data-reader-theme', 'txt-reader-content', 'function decodeTxtBytes']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'txt-reader: ' + marker);
+}
+console.log((clientJs.includes('TXT_CHAPTER_RE') && clientJs.includes('第') ? 'OK   ' : 'MISS ') + 'TXT 章节正则');
+console.log((html.includes('.txt-reader{position:fixed') ? 'OK   ' : 'MISS ') + 'TXT 阅读器全屏样式');
+
+// WebDAV 设置
+for (const marker of ['paneWebdav', 'webdavEnabled', 'webdavMainSrc', 'webdavPathList', 'webdavUsername', 'webdavPassword', 'function renderWebdavPane', 'function saveWebdavSettings', 'webdavSaveBtn', '/api/admin/settings/webdav']) {
+  console.log((clientJs.includes(marker) || html.includes(marker) ? 'OK   ' : 'MISS ') + 'webdav-settings: ' + marker);
+}
+console.log((html.includes("switchSettingsPane('webdav')") ? 'OK   ' : 'MISS ') + 'WebDAV 设置入口');
+console.log((wsrc.includes('function loadWebdavSettings') && wsrc.includes('function resolveWebdavRoute') && wsrc.includes('function handleSaveWebdav') ? 'OK   ' : 'MISS ') + 'WebDAV 设置后端函数');
+console.log((wsrc.includes('WEBDAV_INVALID_PATH_PREFIXES') ? 'OK   ' : 'MISS ') + 'WebDAV 路径校验');
+
 // ---------- 汇总 ----------
 console.log = rawLog;
 if (missCount || failCount) {

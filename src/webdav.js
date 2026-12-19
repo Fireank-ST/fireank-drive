@@ -1,8 +1,8 @@
 // Fireank Drive — WebDAV 挂载点（/dav）：Basic 鉴权与 PROPFIND / GET / PUT / MOVE / LOCK 等
 // 模块约定见 AGENTS.md；入口是 src/index.js。
 
-import { isInternalKey } from './util.js';
-import { verifyPassword } from './crypto.js';
+import { isInternalKey, jsonResponse } from './util.js';
+import { verifyPassword, hashPassword } from './crypto.js';
 import { db, loadUsers, loadFileMeta, upsertFileMeta, deleteFileMeta, renameFileMeta, canAccessFile, loadStorageSettings, fixupSharesForMove } from './db.js';
 import { verifyAdminPassword, getSession, checkLocked, recordFail } from './auth.js';
 import { xmlEscape } from './s3.js';
@@ -47,9 +47,14 @@ export function davHttpDate(value) {
   return isNaN(d.getTime()) ? new Date().toUTCString() : d.toUTCString();
 }
 
-// /dav/a%20b/c → "a b/c"；含 .. / . / NUL 的一律拒绝
-export function davKeyOf(pathname) {
-  const raw = String(pathname || '').replace(/^\/dav\/?/, '/');
+// /dav/a%20b/c → "a b/c"（base 可自定义，如 /my-dav）；含 .. / . / NUL 的一律拒绝
+export function davKeyOf(pathname, base) {
+  var b = base || '/dav';
+  var pn = String(pathname || '');
+  var raw;
+  if (pn === b) raw = '/';
+  else if (pn.indexOf(b + '/') === 0) raw = pn.slice(b.length);
+  else return null;
   let key = '';
   try { key = decodeURIComponent(raw); } catch (e) { return null; }
   key = key.replace(/^\/+/, '');
@@ -63,9 +68,9 @@ export function davKeyOf(pathname) {
   return key;
 }
 
-export function davHref(key) {
+export function davHref(key, base) {
   const segs = String(key || '').split('/').map(function(s) { return encodeURIComponent(s); });
-  return '/dav/' + segs.join('/');
+  return (base || '/dav') + '/' + segs.join('/');
 }
 
 export const DAV_MIME = {
@@ -84,8 +89,9 @@ export function davMime(key) {
   return (m && DAV_MIME[m[1]]) || 'application/octet-stream';
 }
 
-// Basic 鉴权：admin 走密码/哈希，普通用户走 users 表；失败按主体 + IP 计数限速
-export async function davAuthenticate(request, env) {
+// Basic 鉴权：设置了自定义 WebDAV 用户名密码时只用它；否则 admin 走密码/哈希，普通用户走 users 表。
+// 失败按主体 + IP 计数限速。cfg 由 handleWebdav 传入（含自定义凭据）。
+export async function davAuthenticate(request, env, cfg) {
   const header = request.headers.get('Authorization') || '';
   if (header.slice(0, 6).toLowerCase() === 'basic ') {
     let decoded = '';
@@ -103,7 +109,13 @@ export async function davAuthenticate(request, env) {
 
     let role = '';
     let ok = false;
-    if (username === 'admin') {
+    if (cfg && cfg.username && cfg.passwordHash) {
+      // 自定义 WebDAV 凭据：只接受设置页里配置的这一个账号（管理员级权限）
+      if (username === cfg.username) {
+        ok = await verifyPassword(password, cfg.passwordHash, cfg.passwordSalt);
+        role = 'admin';
+      }
+    } else if (username === 'admin') {
       ok = await verifyAdminPassword(env, password);
       role = 'admin';
     } else {
@@ -185,7 +197,7 @@ export async function davExists(env, key, src) {
   return !!(await davStatFile(env, key, src));
 }
 
-export function davLockDiscovery(lock) {
+export function davLockDiscovery(lock, base) {
   if (!lock) return '<D:lockdiscovery/>';
   return '<D:lockdiscovery><D:activelock>' +
     '<D:locktype><D:write/></D:locktype><D:lockscope><D:exclusive/></D:lockscope>' +
@@ -193,14 +205,14 @@ export function davLockDiscovery(lock) {
     '<D:owner><D:href>' + xmlEscape(lock.owner || '') + '</D:href></D:owner>' +
     '<D:timeout>Second-' + Math.max(0, Math.floor((lock.expires - Date.now()) / 1000)) + '</D:timeout>' +
     '<D:locktoken><D:href>' + xmlEscape(lock.token) + '</D:href></D:locktoken>' +
-    '<D:lockroot><D:href>' + xmlEscape(davHref(lock.path || '')) + '</D:href></D:lockroot>' +
+    '<D:lockroot><D:href>' + xmlEscape(davHref(lock.path || '', base)) + '</D:href></D:lockroot>' +
     '</D:activelock></D:lockdiscovery>';
 }
 
-export function davPropResponse(key, info, lock) {
+export function davPropResponse(key, info, lock, base) {
   const isFolder = !key || key.endsWith('/');
   const name = key ? key.replace(/\/$/, '').split('/').pop() : '';
-  let p = '<D:response><D:href>' + xmlEscape(davHref(key)) + '</D:href><D:propstat><D:prop>';
+  let p = '<D:response><D:href>' + xmlEscape(davHref(key, base)) + '</D:href><D:propstat><D:prop>';
   p += '<D:displayname>' + xmlEscape(name) + '</D:displayname>';
   if (isFolder) {
     p += '<D:resourcetype><D:collection/></D:resourcetype>';
@@ -215,7 +227,7 @@ export function davPropResponse(key, info, lock) {
   p += '<D:getlastmodified>' + davHttpDate(info && info.uploaded) + '</D:getlastmodified>';
   p += '<D:creationdate>' + (info && info.uploaded ? new Date(info.uploaded).toISOString() : new Date().toISOString()) + '</D:creationdate>';
   p += '<D:supportedlock><D:lockentry><D:lockscope><D:exclusive/></D:lockscope><D:locktype><D:write/></D:locktype></D:lockentry></D:supportedlock>';
-  p += davLockDiscovery(lock);
+  p += davLockDiscovery(lock, base);
   p += '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>';
   return p;
 }
@@ -256,7 +268,7 @@ export async function davListChildren(env, prefix, session, meta, src) {
   return out;
 }
 
-export async function davPropfind(request, env, key, session, src) {
+export async function davPropfind(request, env, key, session, src, base) {
   const depth = String(request.headers.get('Depth') || '1').toLowerCase();
   const meta = await loadFileMeta(env, src);
   let body = '<?xml version="1.0" encoding="utf-8"?>\n<D:multistatus xmlns:D="DAV:">';
@@ -265,14 +277,14 @@ export async function davPropfind(request, env, key, session, src) {
     const info = await davStatFile(env, key, src);
     if (!info) return davEmpty(404);
     if (!canAccessFile(meta, key, session.username, session.role)) return davEmpty(403);
-    body += davPropResponse(key, info, await davActiveLockFor(env, key));
+    body += davPropResponse(key, info, await davActiveLockFor(env, key), base);
   } else {
     if (!(await davExists(env, key, src))) return davEmpty(404);
-    body += davPropResponse(key, null, await davActiveLockFor(env, key));
+    body += davPropResponse(key, null, await davActiveLockFor(env, key), base);
     if (depth !== '0') {
       const children = await davListChildren(env, key, session, meta, src);
       for (let i = 0; i < children.length; i++) {
-        body += davPropResponse(children[i].key, children[i].info, await davActiveLockFor(env, children[i].key));
+        body += davPropResponse(children[i].key, children[i].info, await davActiveLockFor(env, children[i].key), base);
       }
     }
   }
@@ -383,7 +395,7 @@ export async function davMkcol(env, key, session, src) {
   return davEmpty(201);
 }
 
-export async function davMoveCopy(request, env, key, session, isCopy, src) {
+export async function davMoveCopy(request, env, key, session, isCopy, src, base) {
   if (!key) return davEmpty(403);
   if (isInternalKey(key)) return davEmpty(403);
 
@@ -391,7 +403,7 @@ export async function davMoveCopy(request, env, key, session, isCopy, src) {
   if (!destHeader) return davEmpty(400);
   let destKey = null;
   try {
-    destKey = davKeyOf(new URL(destHeader, request.url).pathname);
+    destKey = davKeyOf(new URL(destHeader, request.url).pathname, base);
   } catch (e) { destKey = null; }
   if (!destKey) return davEmpty(400);
   if (isInternalKey(destKey)) return davEmpty(403);
@@ -473,7 +485,7 @@ export async function davMoveCopy(request, env, key, session, isCopy, src) {
   return davEmpty(201);
 }
 
-export async function davLock(request, env, key, session) {
+export async function davLock(request, env, key, session, base) {
   const timeoutHeader = request.headers.get('Timeout') || 'Second-3600';
   const m = /Second-(\d+)/i.exec(timeoutHeader);
   let seconds = m ? parseInt(m[1], 10) : 3600;
@@ -488,7 +500,7 @@ export async function davLock(request, env, key, session) {
     if (row) {
       await database.prepare('UPDATE dav_locks SET expires = ? WHERE token = ?').bind(expires, token).run();
       return davXmlResponse('<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:">' +
-        davLockDiscovery({ token: token, path: row.path, owner: session.username, expires: expires }) + '</D:prop>', 200);
+        davLockDiscovery({ token: token, path: row.path, owner: session.username, expires: expires }, base) + '</D:prop>', 200);
     }
   }
 
@@ -500,7 +512,7 @@ export async function davLock(request, env, key, session) {
     .bind(newToken, key, session.username, new Date().toISOString(), expires).run();
 
   const lock = { token: newToken, path: key, owner: session.username, expires: expires };
-  return new Response('<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:">' + davLockDiscovery(lock) + '</D:prop>', {
+  return new Response('<?xml version="1.0" encoding="utf-8"?><D:prop xmlns:D="DAV:">' + davLockDiscovery(lock, base) + '</D:prop>', {
     status: 200,
     headers: davHeaders({ 'Content-Type': 'application/xml; charset=utf-8', 'Lock-Token': '<' + newToken + '>' })
   });
@@ -516,7 +528,7 @@ export async function davUnlock(request, env, key) {
   return davEmpty(204);
 }
 
-export async function davProppatch(env, key, request) {
+export async function davProppatch(env, key, request, base) {
   const text = await request.text().catch(function() { return ''; });
   const props = [];
   const re = /<([A-Za-z0-9]+:)?([A-Za-z0-9_:-]+)[^>]*\/?>/g;
@@ -528,45 +540,201 @@ export async function davProppatch(env, key, request) {
   }
   if (!props.length) props.push('Win32LastModifiedTime');
   let body = '<?xml version="1.0" encoding="utf-8"?>\n<D:multistatus xmlns:D="DAV:"><D:response><D:href>' +
-    xmlEscape(davHref(key)) + '</D:href><D:propstat><D:prop>';
+    xmlEscape(davHref(key, base)) + '</D:href><D:propstat><D:prop>';
   for (let i = 0; i < props.length; i++) body += '<D:' + props[i] + '/>';
   body += '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response></D:multistatus>';
   return davXmlResponse(body, 207);
 }
 
-export async function handleWebdav(request, env, path) {
+// ============ WebDAV 设置（设置 → WebDAV）：手动启用 / 自定义链接 / 自定义账号 ============
+// 存 D1 settings 的 'webdav' 行：{ enabled, mainSrc, paths:{srcId:'/xxx'}, username, passwordHash, passwordSalt }
+// paths 每个存储源一条（mainSrc 是「连接 WebDAV 时进入的存储源」），每条路径是独立前缀。
+export const WEBDAV_PATH_MAX = 64;
+export const WEBDAV_INVALID_PATH_PREFIXES = ['api', 's', 'r', 'favicon'];
+
+// 规范化一个 WebDAV 链接路径（只接受 path，例如 /dav 或 /docs/dav）：返回 '' 表示不合法
+export function normalizeWebdavPath(input) {
+  let p = String(input == null ? '' : input).trim();
+  if (!p) return '';
+  if (p.charAt(0) !== '/') p = '/' + p;
+  if (p.length > 1) p = p.replace(/\/+$/, '');
+  if (p === '/') return '';
+  if (!/^\/[A-Za-z0-9._~-]+(\/[A-Za-z0-9._~-]+)*$/.test(p)) return '';
+  if (p.length > WEBDAV_PATH_MAX) return '';
+  const first = p.slice(1).split('/')[0].toLowerCase();
+  if (WEBDAV_INVALID_PATH_PREFIXES.indexOf(first) >= 0) return '';
+  return p;
+}
+
+// 某个源没配置时的默认路径：主源 /dav，其它源 /dav-<id>
+export function defaultWebdavPath(srcId, mainSrc) {
+  return srcId === mainSrc ? '/dav' : '/dav-' + srcId;
+}
+
+export function defaultWebdavSettings(storage) {
+  const ids = (storage.sources || []).map(function(s) { return s.id; });
+  const mainSrc = ids.indexOf(storage.viewSrc) >= 0 ? storage.viewSrc : (ids[0] || 'r2');
+  const paths = {};
+  for (let i = 0; i < ids.length; i++) paths[ids[i]] = defaultWebdavPath(ids[i], mainSrc);
+  return { enabled: false, mainSrc: mainSrc, paths: paths, username: '', passwordHash: '', passwordSalt: '' };
+}
+
+export async function loadWebdavSettings(env) {
+  const storage = await loadStorageSettings(env);
+  const base = defaultWebdavSettings(storage);
+  const ids = (storage.sources || []).map(function(s) { return s.id; });
+  let raw = null;
+  try {
+    const database = await db(env);
+    const row = await database.prepare("SELECT value FROM settings WHERE key = 'webdav'").first();
+    if (row && row.value) raw = JSON.parse(row.value);
+  } catch (e) { raw = null; }
+  if (!raw || typeof raw !== 'object') return base;
+
+  const mainSrc = ids.indexOf(raw.mainSrc) >= 0 ? raw.mainSrc : base.mainSrc;
+  const enabled = raw.enabled === true;
+  const username = typeof raw.username === 'string' ? raw.username.slice(0, 64) : '';
+  const passwordHash = typeof raw.passwordHash === 'string' ? raw.passwordHash : '';
+  const passwordSalt = typeof raw.passwordSalt === 'string' ? raw.passwordSalt : '';
+
+  // 路径：存着的合法路径优先；缺失 / 非法 / 与前面冲突的源回退默认
+  const paths = {};
+  const used = [];
+  const conflicts = function(a, b) { return a === b || a.indexOf(b + '/') === 0 || b.indexOf(a + '/') === 0; };
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    let p = normalizeWebdavPath(raw.paths && raw.paths[id]);
+    if (!p || used.some(function(x) { return conflicts(x, p); })) {
+      p = defaultWebdavPath(id, mainSrc);
+      let n = 2;
+      while (used.some(function(x) { return conflicts(x, p); })) { p = defaultWebdavPath(id, mainSrc) + '-' + n; n++; }
+    }
+    used.push(p);
+    paths[id] = p;
+  }
+  return { enabled: enabled, mainSrc: mainSrc, paths: paths, username: username, passwordHash: passwordHash, passwordSalt: passwordSalt };
+}
+
+export async function saveWebdavSettings(env, next) {
+  const database = await db(env);
+  await database.prepare(
+    "INSERT INTO settings (key, value) VALUES ('webdav', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+  ).bind(JSON.stringify(next)).run();
+}
+
+// 给前端的形状（绝不回传 hash / salt）
+export function webdavPublic(settings) {
+  return { enabled: settings.enabled === true, mainSrc: settings.mainSrc, paths: settings.paths, username: settings.username || '', hasPassword: !!settings.passwordHash };
+}
+
+// 请求路径 → 该走哪个源的 WebDAV（未启用返回 null）。最长前缀优先。
+export async function resolveWebdavRoute(env, pathname) {
+  const cfg = await loadWebdavSettings(env);
+  if (!cfg.enabled) return null;
+  const entries = Object.keys(cfg.paths).map(function(id) { return { src: id, base: cfg.paths[id] }; });
+  entries.sort(function(a, b) { return b.base.length - a.base.length; });
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (pathname === e.base || pathname.indexOf(e.base + '/') === 0) return e;
+  }
+  return null;
+}
+
+// POST /api/admin/settings/webdav（仅管理员）：保存启用状态 / 主源 / 各源链接 / 自定义用户名密码
+export async function handleSaveWebdav(request, env) {
+  let body = {};
+  try { body = (await request.json()) || {}; } catch (e) { return jsonResponse({ error: '请求格式错误' }, 400); }
+  const storage = await loadStorageSettings(env);
+  const cur = await loadWebdavSettings(env);
+  const ids = (storage.sources || []).map(function(s) { return s.id; });
+
+  const enabled = body.enabled === true;
+  const mainSrc = String(body.mainSrc == null ? cur.mainSrc : body.mainSrc);
+  if (ids.indexOf(mainSrc) < 0) return jsonResponse({ error: '请选择一个存在的存储源作为 WebDAV 的默认源' }, 400);
+
+  const inPaths = (body.paths && typeof body.paths === 'object') ? body.paths : {};
+  const paths = {};
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i];
+    const rawP = Object.prototype.hasOwnProperty.call(inPaths, id) ? inPaths[id] : cur.paths[id];
+    const p = normalizeWebdavPath(rawP);
+    if (!p) {
+      return jsonResponse({ error: '链接路径不合法：以 / 开头，只能用字母数字 . _ ~ - 和 /，不能以 /api、/s、/r、/favicon 开头，最长 ' + WEBDAV_PATH_MAX + ' 个字符' }, 400);
+    }
+    paths[id] = p;
+  }
+  const entries = ids.map(function(id) { return { id: id, p: paths[id] }; });
+  for (let i = 0; i < entries.length; i++) {
+    for (let j = i + 1; j < entries.length; j++) {
+      const a = entries[i].p, b = entries[j].p;
+      if (a === b || a.indexOf(b + '/') === 0 || b.indexOf(a + '/') === 0) {
+        return jsonResponse({ error: '链接不能相同或互相包含：' + a + ' 与 ' + b }, 400);
+      }
+    }
+  }
+
+  let username = String(body.username == null ? cur.username : body.username).replace(/[\u0000-\u001f\u007f]/g, '').trim();
+  if (username.length > 64) return jsonResponse({ error: 'WebDAV 用户名最多 64 个字符' }, 400);
+  let passwordHash = cur.passwordHash || '';
+  let passwordSalt = cur.passwordSalt || '';
+  const newPassword = body.password == null ? '' : String(body.password);
+  if (!username) {
+    // 清空用户名 = 不使用自定义凭据（回到用网盘账号密码登录 WebDAV）
+    passwordHash = ''; passwordSalt = '';
+  } else if (newPassword) {
+    if (newPassword.length < 4) return jsonResponse({ error: 'WebDAV 密码至少 4 位' }, 400);
+    if (newPassword.length > 128) return jsonResponse({ error: 'WebDAV 密码最多 128 位' }, 400);
+    const h = await hashPassword(newPassword);
+    passwordHash = h.hash; passwordSalt = h.salt;
+  } else if (!passwordHash) {
+    return jsonResponse({ error: '自定义用户名需要同时设置密码' }, 400);
+  }
+
+  const next = { enabled: enabled, mainSrc: mainSrc, paths: paths, username: username, passwordHash: passwordHash, passwordSalt: passwordSalt };
+  await saveWebdavSettings(env, next);
+  return jsonResponse({ success: true, webdav: webdavPublic(next) }, 200, { 'Cache-Control': 'no-store' });
+}
+
+export async function handleWebdav(request, env, path, davRoute) {
+  const cfg = await loadWebdavSettings(env);
+  if (!cfg.enabled) {
+    return new Response('WebDAV 未启用：请在网盘的「设置 → WebDAV」里开启。', {
+      status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+    });
+  }
+  const route = davRoute || { src: cfg.mainSrc, base: cfg.paths[cfg.mainSrc] || '/dav' };
+  const base = route.base || '/dav';
+  const davSrc = route.src;
+
   if (request.method === 'OPTIONS') {
     return davEmpty(200, { 'Allow': DAV_ALLOW, 'Content-Length': '0' });
   }
 
-  const auth = await davAuthenticate(request, env);
+  const auth = await davAuthenticate(request, env, cfg);
   if (!auth) {
-    return new Response('需要登录：请用网盘的账号密码做 Basic 认证', {
+    return new Response('需要登录：请用网盘账号密码或「设置 → WebDAV」里自定义的账号做 Basic 认证', {
       status: 401,
       headers: davHeaders({ 'WWW-Authenticate': 'Basic realm="Fireank Drive", charset="UTF-8"' })
     });
   }
   if (auth.limited) return davEmpty(429);
 
-  const key = davKeyOf(new URL(request.url).pathname);
+  const key = davKeyOf(new URL(request.url).pathname, base);
   if (key === null) return davEmpty(400);
   if (key && isInternalKey(key)) return davEmpty(403);
 
-  // WebDAV 只在一个源上工作：设置里的 viewSrc（见 AGENTS.md §13 的限制说明）
-  const davSrc = (await loadStorageSettings(env)).viewSrc;
-
   const method = request.method;
 
-  if (method === 'PROPFIND') return await davPropfind(request, env, key, auth, davSrc);
-  if (method === 'PROPPATCH') return await davProppatch(env, key, request);
+  if (method === 'PROPFIND') return await davPropfind(request, env, key, auth, davSrc, base);
+  if (method === 'PROPPATCH') return await davProppatch(env, key, request, base);
   if (method === 'GET') return await davGet(request, env, key, auth, false, davSrc);
   if (method === 'HEAD') return await davGet(request, env, key, auth, true, davSrc);
   if (method === 'PUT') return await davPut(request, env, key, auth, davSrc);
   if (method === 'DELETE') return await davDelete(env, key, auth, davSrc);
   if (method === 'MKCOL') return await davMkcol(env, key, auth, davSrc);
-  if (method === 'MOVE') return await davMoveCopy(request, env, key, auth, false, davSrc);
-  if (method === 'COPY') return await davMoveCopy(request, env, key, auth, true, davSrc);
-  if (method === 'LOCK') return await davLock(request, env, key, auth);
+  if (method === 'MOVE') return await davMoveCopy(request, env, key, auth, false, davSrc, base);
+  if (method === 'COPY') return await davMoveCopy(request, env, key, auth, true, davSrc, base);
+  if (method === 'LOCK') return await davLock(request, env, key, auth, base);
   if (method === 'UNLOCK') return await davUnlock(request, env, key);
 
   return davEmpty(405, { 'Allow': DAV_ALLOW });

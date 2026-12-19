@@ -8,6 +8,7 @@ import { db, loadUsers, saveUsers, FILE_META_COLS, getFileMeta, setFilePublished
 import { adminSecurityInfo } from './auth.js';
 import { resolveS3Config, s3Backend } from './s3.js';
 import { loadAppearance } from './appearance.js';
+import { loadWebdavSettings, webdavPublic } from './webdav.js';
 
 // ============ Admin API ============
 
@@ -160,6 +161,7 @@ export async function handleGetSettings(env) {
       localCounters: { r2Bytes: store.r2Bytes || 0, s3Bytes: store.s3Bytes || 0 }
     },
     appearance: await loadAppearance(env),
+    webdav: webdavPublic(await loadWebdavSettings(env)),
     security: await adminSecurityInfo(env)
   });
 }

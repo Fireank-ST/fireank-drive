@@ -1688,6 +1688,15 @@ const davReq = async (method, p, opts = {}) => {
 const ADMIN_AUTH = 'admin:test-admin-pw';
 const BOB_AUTH = 'bob:bobpw';
 
+// 新版 WebDAV 默认关闭：要在「设置 → WebDAV」里手动启用
+let wdGet = await api('GET', '/api/admin/settings', { cookie: adminCookie });
+ok(wdGet.status === 200 && wdGet.data.webdav && wdGet.data.webdav.enabled === false, '★ WebDAV 默认关闭', wdGet.data && wdGet.data.webdav);
+ok(wdGet.data.webdav && wdGet.data.webdav.mainSrc === 'r2' && wdGet.data.webdav.paths.r2 === '/dav', 'WebDAV 默认主源 r2、路径 /dav', wdGet.data.webdav);
+let wdOff = await davReq('PROPFIND', '/dav', { auth: ADMIN_AUTH, headers: { Depth: '0' } });
+ok(wdOff.status === 404, '★ 未启用时 /dav → 404', wdOff.status);
+let wdSave = await api('POST', '/api/admin/settings/webdav', { cookie: adminCookie, json: { enabled: true, mainSrc: 'r2', paths: { r2: '/dav' } } });
+ok(wdSave.status === 200 && wdSave.data.success && wdSave.data.webdav.enabled === true && wdSave.data.webdav.paths.r2 === '/dav', '★ 设置 → WebDAV 手动启用成功', wdSave.status + ' ' + JSON.stringify(wdSave.data));
+
 let d = await davReq('OPTIONS', '/dav');
 ok(d.status === 200 && /1, ?2/.test(d.headers.get('dav') || ''), '★ WebDAV OPTIONS 声明 DAV: 1,2', d.status + ' dav=' + d.headers.get('dav'));
 
@@ -1761,6 +1770,95 @@ ok(!env.MY_BUCKET.store.has('davdir/copy.txt') && !dbq('SELECT key FROM files WH
 
 d = await davReq('PROPFIND', '/dav/nope/', { auth: ADMIN_AUTH, headers: { Depth: '0' } });
 ok(d.status === 404, '不存在的目录 PROPFIND → 404', d.status);
+
+// ============ WebDAV 设置：自定义链接 / 主源 / 多源 / 自定义账号 ============
+console.log('== WebDAV 设置 ==');
+{
+  const saveWd = (json) => api('POST', '/api/admin/settings/webdav', { cookie: adminCookie, json });
+
+  let p = await api('POST', '/api/admin/settings/webdav', { json: { enabled: true } });
+  ok(p.status === 401, '未登录改 WebDAV 设置 → 401', p.status);
+  p = await api('POST', '/api/admin/settings/webdav', { cookie: bobCookie, json: { enabled: true } });
+  ok(p.status === 403, '普通用户改 WebDAV 设置 → 403', p.status);
+
+  p = await saveWd({ enabled: true, mainSrc: 'r2', paths: { r2: '/api/x' } });
+  ok(p.status === 400, '★ 保留前缀 /api/x → 400', p.status + ' ' + JSON.stringify(p.data));
+  p = await saveWd({ enabled: true, mainSrc: 'r2', paths: { r2: '/' } });
+  ok(p.status === 400, '★ 路径不能是 /', p.status);
+  p = await saveWd({ enabled: true, mainSrc: 'r2', paths: { r2: '/has space' } });
+  ok(p.status === 400, '路径含空格 → 400', p.status);
+  p = await saveWd({ enabled: true, mainSrc: 'nope', paths: { r2: '/dav' } });
+  ok(p.status === 400, '主源不存在 → 400', p.status);
+  p = await saveWd({ enabled: true, mainSrc: 'r2', paths: { r2: '/dav' }, username: 'davuser', password: '' });
+  ok(p.status === 400, '只填自定义用户名没填密码 → 400', p.status);
+
+  // 加一个 S3 源做多源场景
+  const fetchBeforeDav = globalThis.fetch;
+  globalThis.fetch = fakeS3;
+  try {
+    let sr = await api('POST', '/api/admin/settings/storage', {
+      cookie: adminCookie,
+      json: { action: 'save-source', name: 'WebDAV 备份源', endpoint: 'https://s3.example.test', region: 'auto', bucket: 'drive-wd', accessKeyId: 'AKIDWD', secretAccessKey: 'secret-wd' }
+    });
+    ok(sr.status === 200 && sr.data.created, 'WebDAV 设置测试：新增 S3 源', sr.data);
+    const srcW = (sr.data.source || {}).id || '';
+
+    let g = await api('GET', '/api/admin/settings', { cookie: adminCookie });
+    ok(g.data.webdav.paths[srcW] === '/dav-' + srcW, '★ 新源自动获得默认链接 /dav-<id>', g.data.webdav.paths);
+
+    p = await saveWd({ enabled: true, mainSrc: 'r2', paths: { r2: '/dav', [srcW]: '/dav' } });
+    ok(p.status === 400, '★ 两条链接不能相同 → 400', p.status + ' ' + JSON.stringify(p.data));
+    p = await saveWd({ enabled: true, mainSrc: 'r2', paths: { r2: '/dav', [srcW]: '/dav/x' } });
+    ok(p.status === 400, '★ 链接不能互相包含前缀 → 400', p.status);
+    p = await saveWd({ enabled: true, mainSrc: 'r2', paths: { r2: '/dav', [srcW]: '/my-dav' }, username: 'davuser', password: 'davpass' });
+    ok(p.status === 200 && p.data.webdav.mainSrc === 'r2' && p.data.webdav.paths[srcW] === '/my-dav' && p.data.webdav.username === 'davuser' && p.data.webdav.hasPassword === true, '★ 自定义链接 + 用户名密码保存', p.status + ' ' + JSON.stringify(p.data));
+    ok(!('passwordHash' in p.data.webdav) && !('password' in p.data.webdav), '保存响应不回传密码/hash');
+
+    d = await davReq('PROPFIND', '/my-dav', { auth: 'davuser:davpass', headers: { Depth: '0' } });
+    ok(d.status === 207, '★ 未选中的源用自己的自定义链接访问 → 207', d.status);
+    d = await davReq('PUT', '/my-dav/wd-note.txt', { auth: 'davuser:davpass', body: 'wd on s3', headers: { 'Content-Type': 'text/plain' } });
+    ok(d.status === 201, '★ 自定义链接 PUT → 201', d.status);
+    const wdRow = dbq('SELECT key, src, owner FROM files WHERE key = ?', 'wd-note.txt');
+    ok(wdRow && wdRow.src === srcW, '★ 走未选中源的链接写入的是该源', wdRow);
+    d = await davReq('GET', '/my-dav/wd-note.txt', { auth: 'davuser:davpass' });
+    ok(d.status === 200 && d.text === 'wd on s3', '自定义链接 GET 读得到', d.status + ' ' + d.text.slice(0, 30));
+
+    d = await davReq('PROPFIND', '/dav', { auth: 'davuser:davpass', headers: { Depth: '1' } });
+    ok(d.status === 207 && !d.text.includes('wd-note.txt'), '★ 主链接（r2）看不到 S3 源的文件', d.status);
+    d = await davReq('PROPFIND', '/dav', { auth: ADMIN_AUTH, headers: { Depth: '0' } });
+    ok(d.status === 401, '★ 自定义凭据生效后，admin 密码不再能过 WebDAV Basic', d.status);
+    d = await davReq('PROPFIND', '/dav', { auth: 'davuser:wrongpw', headers: { Depth: '0' } });
+    ok(d.status === 401, '自定义凭据密码错误 → 401', d.status);
+
+    p = await saveWd({ enabled: true, mainSrc: srcW, paths: { r2: '/dav', [srcW]: '/my-dav' }, username: 'davuser', password: '' });
+    ok(p.status === 200 && p.data.webdav.mainSrc === srcW && p.data.webdav.hasPassword === true, '★ 主源可改选为 S3 源；密码留空沿用已存的', p.status + ' ' + JSON.stringify(p.data));
+    p = await saveWd({ enabled: true, mainSrc: srcW, paths: { r2: '/dav', [srcW]: '/wd-s3' }, username: 'davuser', password: '' });
+    ok(p.status === 200 && p.data.webdav.paths[srcW] === '/wd-s3', '链接可再改名', p.status);
+    d = await davReq('PROPFIND', '/wd-s3', { auth: 'davuser:davpass', headers: { Depth: '0' } });
+    ok(d.status === 207, '改名后新链接可用', d.status);
+
+    p = await saveWd({ enabled: true, mainSrc: srcW, paths: { r2: '/dav', [srcW]: '/wd-s3' }, username: '' });
+    ok(p.status === 200 && p.data.webdav.hasPassword === false && p.data.webdav.username === '', '★ 清空用户名 = 清除自定义凭据', p.status + ' ' + JSON.stringify(p.data));
+    d = await davReq('PROPFIND', '/wd-s3', { auth: ADMIN_AUTH, headers: { Depth: '0' } });
+    ok(d.status === 207, '★ 清除自定义凭据后网盘账号密码又能用', d.status);
+
+    p = await saveWd({ enabled: false, mainSrc: srcW, paths: { r2: '/dav', [srcW]: '/wd-s3' } });
+    ok(p.status === 200 && p.data.webdav.enabled === false, '可以关闭 WebDAV', p.status);
+    d = await davReq('OPTIONS', '/wd-s3');
+    ok(!(d.status === 200 && d.headers.get('dav')), '关闭后自定义链接不再是 WebDAV', d.status);
+
+    p = await saveWd({ enabled: true, mainSrc: 'r2', paths: { r2: '/dav' } });
+    ok(p.status === 200, '可重新启用（只留 r2）', p.status + ' ' + JSON.stringify(p.data));
+    await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { action: 'delete-source', id: srcW } });
+    g = await api('GET', '/api/admin/settings', { cookie: adminCookie });
+    ok(g.data.webdav.mainSrc === 'r2' && !g.data.webdav.paths[srcW], '★ 删除源后它的 WebDAV 链接一并消失', g.data.webdav);
+    ok(g.data.webdav.enabled === true, '删除源不影响 WebDAV 启用状态', g.data.webdav.enabled);
+
+    await saveWd({ enabled: true, mainSrc: 'r2', paths: { r2: '/dav' }, username: '' });
+  } finally {
+    globalThis.fetch = fetchBeforeDav;
+  }
+}
 
 // ============ D1 元数据层 ============
 console.log('== D1: 元数据迁移与绑定 ==');

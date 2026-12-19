@@ -10,7 +10,7 @@ import { handleCreateShare, handleListShares, handleDeleteShareApi, handleShareU
 import { handleCreateRequest, handleListRequests, handleDeleteRequestApi, handleRequestInfo, handleRequestUpload } from './requests.js';
 import { handleListUsers, handleAddUser, handleDeleteUser, handleAdminListFiles, handleAdminPublishFile, handleGetSettings, handleSaveStorage, handleTestStorage } from './admin.js';
 import { handleSaveAppearance, handleUploadSiteIcon, handleDeleteSiteIcon, serveFavicon } from './appearance.js';
-import { handleWebdav } from './webdav.js';
+import { handleWebdav, resolveWebdavRoute, handleSaveWebdav } from './webdav.js';
 import { servePage } from './pages.js';
 
 /**
@@ -31,12 +31,17 @@ export default {
     const path = url.pathname;
     const method = request.method;
 
-    // CORS 预检请求（/dav 除外：WebDAV 的 OPTIONS 要回 DAV / Allow 头，不能被这里吞掉）
-    if (method === 'OPTIONS' && !(path === '/dav' || path.startsWith('/dav/'))) {
-      return corsResponse(null);
-    }
-
     try {
+      // === WebDAV：路径在「设置 → WebDAV」里可自定义且需手动启用 ===
+      // 先解析设置才知道 OPTIONS 是不是 WebDAV 的（它要回 DAV / Allow 头，不能被 CORS 预检吞掉）。
+      // 首页与 /api 不查设置（不可能是 WebDAV 路径），避免给每个 API 请求多加一次 D1。
+      const davRoute = (path !== '/' && !path.startsWith('/api/')) ? await resolveWebdavRoute(env, path) : null;
+
+      // CORS 预检请求（WebDAV 路径除外）
+      if (method === 'OPTIONS' && !davRoute) {
+        return corsResponse(null);
+      }
+
       // === 公开路由（无需登录） ===
 
       // 登录
@@ -91,8 +96,12 @@ export default {
       }
 
       // === WebDAV：自带 Basic 鉴权，必须排在页面兜底之前 ===
+      if (davRoute) return await handleWebdav(request, env, path, davRoute);
+      // 未启用（或链接已被改走）时，旧的默认 /dav 给明确 404，而不是 SPA 页面
       if (path === '/dav' || path.startsWith('/dav/')) {
-        return await handleWebdav(request, env, path);
+        return new Response('WebDAV 未启用：请在网盘的「设置 → WebDAV」里开启。', {
+          status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
       }
 
       // 返回前端页面（无需登录——前端自己处理鉴权 UI）
@@ -176,6 +185,10 @@ export default {
       if (path === '/api/admin/settings/storage' && method === 'POST') {
         if (session.role !== 'admin') return jsonResponse({ error: '需要管理员权限' }, 403);
         return await handleSaveStorage(request, env);
+      }
+      if (path === '/api/admin/settings/webdav' && method === 'POST') {
+        if (session.role !== 'admin') return jsonResponse({ error: '需要管理员权限' }, 403);
+        return await handleSaveWebdav(request, env);
       }
 
       // === 分享链接管理（需登录） ===

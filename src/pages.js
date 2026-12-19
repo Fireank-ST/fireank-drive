@@ -453,6 +453,41 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .text-preview{max-height:520px;overflow:auto;background:#131313;border:1px solid #2a2a2a;border-radius:6px;padding:0;}
 .text-src{margin:0;padding:12px 14px;background:#0d1117;color:#c9d1d9;font-family:ui-monospace,Consolas,monospace;font-size:12.5px;line-height:1.6;white-space:pre;overflow:auto;max-height:520px;tab-size:4;}
 .text-src code{background:none;padding:0;color:inherit;font-family:inherit;font-size:inherit;}
+
+/* ===== TXT 阅读器（全屏阅读模式）===== */
+.txt-reader{position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;background:#131313;color:#c9c9c9;font-family:inherit;}
+.txt-reader.hidden{display:none;}
+.txt-reader[data-theme="light"]{background:#f7f5ef;color:#2b2a26;}
+.txt-reader[data-theme="sepia"]{background:#f1e7cf;color:#3d3526;}
+.txt-reader-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:8px 14px;border-bottom:1px solid #2a2a2a;background:#181818;flex:none;}
+.txt-reader[data-theme="light"] .txt-reader-bar{background:#ebe8e0;border-color:#d5d0c4;}
+.txt-reader[data-theme="sepia"] .txt-reader-bar{background:#e7dab8;border-color:#d5c79f;}
+.txt-reader-title{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:32vw;}
+.txt-reader-spacer{flex:1 1 auto;}
+.txt-reader-chapter{max-width:220px;padding:4px 6px;background:#131313;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:12px;font-family:inherit;outline:none;}
+.txt-reader[data-theme="light"] .txt-reader-chapter{background:#fff;color:#2b2a26;border-color:#c9c3b4;}
+.txt-reader[data-theme="sepia"] .txt-reader-chapter{background:#fbf3de;color:#3d3526;border-color:#c5b48b;}
+.txt-reader-fontlabel{font-size:11px;color:#8b949e;min-width:30px;text-align:center;}
+.txt-reader-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px;padding:4px 10px;border:1px solid #3a3a3a;border-radius:5px;background:transparent;color:inherit;font-size:12px;cursor:pointer;font-family:inherit;line-height:1.5;}
+.txt-reader-btn:hover{background:rgba(255,255,255,.08);}
+.txt-reader-btn:active{transform:scale(.96);}
+.txt-reader-btn.on{border-color:var(--accent);color:var(--accent);}
+.txt-reader[data-theme="light"] .txt-reader-btn{border-color:#c9c3b4;}
+.txt-reader[data-theme="sepia"] .txt-reader-btn{border-color:#c5b48b;}
+.txt-reader-scroll{flex:1 1 auto;overflow-y:auto;overscroll-behavior:contain;outline:none;}
+.txt-reader-page{max-width:760px;margin:0 auto;padding:34px 24px 80px;box-sizing:border-box;}
+.txt-reader-content{font-size:18px;line-height:1.9;letter-spacing:.01em;white-space:pre-wrap;word-wrap:break-word;}
+.txt-reader-content .txt-chapter-title{font-size:1.06em;font-weight:600;margin:1.6em 0 .6em;line-height:1.5;}
+.txt-reader-content .txt-chapter:first-child .txt-chapter-title{margin-top:0;}
+.txt-reader-foot{flex:none;display:flex;align-items:center;gap:10px;padding:6px 16px;border-top:1px solid #2a2a2a;font-size:12px;color:#8b949e;}
+.txt-reader[data-theme="light"] .txt-reader-foot{background:#ebe8e0;border-color:#d5d0c4;color:#6b6659;}
+.txt-reader[data-theme="sepia"] .txt-reader-foot{background:#e7dab8;border-color:#d5c79f;color:#6e6249;}
+.txt-reader-progress{flex:1 1 auto;height:3px;background:rgba(128,128,128,.25);border-radius:2px;overflow:hidden;}
+.txt-reader-progress i{display:block;height:100%;width:0;background:var(--accent);transition:width .12s linear;}
+@media (max-width:600px){
+  .txt-reader-title{max-width:100%;flex-basis:100%;}
+  .txt-reader-page{padding:22px 16px 60px;}
+}
 .lightbox{position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,.94);display:flex;align-items:center;justify-content:center;flex-direction:column;overflow:hidden;}
 .lightbox.hidden{display:none;}
 .lightbox-top{position:absolute;top:0;left:0;right:0;display:flex;align-items:center;justify-content:space-between;padding:12px 16px;color:#e6e6e6;font-size:14px;z-index:2;pointer-events:none;}
@@ -644,6 +679,13 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .src-check input{width:15px;height:15px;accent-color:var(--accent);cursor:pointer;}
 .src-check input:disabled{cursor:not-allowed;opacity:.5;}
 .src-empty{font-size:12px;color:#8b949e;padding:10px 0;}
+/* WebDAV 设置：每个存储源一行链接输入 */
+.wd-path-list{display:flex;flex-direction:column;gap:8px;margin-top:10px;}
+.wd-path-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 10px;border:1px solid #2a2a2a;border-radius:6px;background:#141414;}
+.wd-path-name{font-size:13px;color:#e6e6e6;font-weight:500;min-width:110px;}
+.wd-path-row input{flex:1;min-width:150px;padding:6px 8px;background:#131313;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:13px;font-family:ui-monospace,Consolas,monospace;outline:none;}
+.wd-path-row input:focus{border-color:var(--accent);}
+.wd-path-full{flex-basis:100%;font-size:11px;color:#8b949e;word-break:break-all;}
 
 /* 对比度微调：原先的 #555 / #5f5f5f 在深色底上低于 4.5:1 */
 .modal input::placeholder{color:#808080;}
@@ -894,6 +936,7 @@ export function buildBodyHtml() {
         <button class="settings-nav-btn active" data-pane="users" onclick="switchSettingsPane('users')">用户</button>
         <button class="settings-nav-btn" data-pane="files" onclick="switchSettingsPane('files')">文件</button>
         <button class="settings-nav-btn" data-pane="storage" onclick="switchSettingsPane('storage')">存储</button>
+        <button class="settings-nav-btn" data-pane="webdav" onclick="switchSettingsPane('webdav')">WebDAV</button>
         <button class="settings-nav-btn" data-pane="appearance" onclick="switchSettingsPane('appearance')">外观</button>
         <button class="settings-nav-btn" data-pane="security" onclick="switchSettingsPane('security')">安全</button>
         <button class="settings-nav-btn" data-pane="passkeys" onclick="switchSettingsPane('passkeys')">通行密钥</button>
@@ -963,7 +1006,38 @@ export function buildBodyHtml() {
         </section>
   `);
 
-  // —— 安全 ——
+  // —— WebDAV ——
+  b += block(String.raw`
+        <section class="settings-pane hidden" id="paneWebdav">
+          <div class="card">
+            <h4>WebDAV 服务</h4>
+            <p class="hint">开启后可以用 Windows 资源管理器 / macOS Finder / rclone 等把网盘挂载成网络驱动器。默认关闭，需要在这里手动启用；关闭后所有 WebDAV 链接都会失效。</p>
+            <label class="check-row"><input type="checkbox" id="webdavEnabled"> 启用 WebDAV 服务</label>
+          </div>
+          <div class="card">
+            <h4>连接时进入的存储源</h4>
+            <p class="hint">单选。选中的源用下面标着「主链接」的地址；其它源也各有自己的链接，连对应链接就进入那个源。</p>
+            <div class="field"><label>连接 WebDAV 时进入的存储源</label><select id="webdavMainSrc"></select></div>
+          </div>
+          <div class="card">
+            <h4>WebDAV 链接</h4>
+            <p class="hint">每条链接都可以自定义：以 / 开头，只能用字母数字 . _ ~ - 和 /（如 /dav、/my-files）。完整地址 = 当前网站域名 + 这里的路径；链接之间不能相同或互相包含。</p>
+            <div id="webdavPathList" class="wd-path-list"></div>
+          </div>
+          <div class="card">
+            <h4>连接时的用户名和密码</h4>
+            <p class="hint">用户名留空 = 用网盘账号密码（admin / 普通用户）。设置了自定义用户名后，WebDAV 只接受这一组凭据（管理员权限）；密码留空 = 沿用已保存的密码。</p>
+            <div class="field"><label>用户名</label><input type="text" id="webdavUsername" maxlength="64" autocomplete="off" placeholder="留空 = 用网盘账号"></div>
+            <div class="field"><label>密码</label><input type="password" id="webdavPassword" maxlength="128" autocomplete="new-password" placeholder="留空 = 沿用已保存的密码"></div>
+            <div class="btn-row">
+              <button class="btn btn-primary btn-sm" id="webdavSaveBtn">保存 WebDAV 设置</button>
+              <span id="webdavMsg" class="form-msg"></span>
+            </div>
+          </div>
+        </section>
+  `);
+
+  // —— 外观 / 安全 ——
   b += block(String.raw`
         <section class="settings-pane hidden" id="paneAppearance">
           <div class="card">
@@ -1133,6 +1207,7 @@ var MI_ICONS = {
   open: '<path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/>',
   download: '<path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
   preview: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
+  book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
   rename: '<path d="M17 3a2.828 2.828 0 114 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>',
   move: '<polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 014-4h12"/>',
   del: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/>'
@@ -2075,16 +2150,22 @@ function isTextLikeFile(fileName, fileType) {
   var ext = (String(fileName || "").split(".").pop() || "").toLowerCase();
   return TEXT_EXTS.indexOf(ext) >= 0;
 }
+// 文本解码：UTF-8 严格解码，失败退 gb18030（预览与 TXT 阅读器共用）
+function decodeTxtBytes(buf) {
+  var bytes = new Uint8Array(buf);
+  var text = "";
+  try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  catch (eUtf8) {
+    try { text = new TextDecoder("gb18030").decode(bytes); }
+    catch (eGb) { text = new TextDecoder("utf-8").decode(bytes); }
+  }
+  if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+  return text;
+}
+
 function renderTextPreview(el, url, fileName) {
   return fetchPreviewBytes(url).then(function(buf) {
-    var bytes = new Uint8Array(buf);
-    var text = "";
-    try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
-    catch (eUtf8) {
-      try { text = new TextDecoder("gb18030").decode(bytes); }
-      catch (eGb) { text = new TextDecoder("utf-8").decode(bytes); }
-    }
-    if (text.charCodeAt(0) === 0xFEFF) text = text.slice(1);
+    var text = decodeTxtBytes(buf);
     var pre = document.createElement("pre");
     pre.className = "text-src";
     var code = document.createElement("code");
@@ -2100,6 +2181,230 @@ function renderTextPreview(el, url, fileName) {
       } catch (eHl) { /* 高亮失败就保持纯文本 */ }
     }
   }).catch(function(e) { renderPreviewFallback(el, e); });
+}
+
+// ===== TXT 阅读器（全屏阅读模式：字号 / 主题 / 章节目录 / 进度记忆）=====
+var TXT_READER_FONT_MIN = 14, TXT_READER_FONT_MAX = 28;
+var TXT_CHAPTER_RE = /^\s{0,12}(第\s*[0-9０-９零〇一二两三四五六七八九十百千万]+\s*[章回节卷部篇集]|Chapter\s+\d+|CHAPTER\s+\d+|序章|楔子|尾声|后记|番外)([\s:：、.．\-].*)?$/;
+var txtReaderState = { open: false, posKey: "", chapters: [], fontSize: 18, theme: "dark" };
+var txtReaderScrollTimer = null;
+
+function txtReaderPrefs() {
+  var out = { fontSize: 18, theme: "dark" };
+  try {
+    var o = JSON.parse(localStorage.getItem("txtReaderPrefs") || "{}");
+    if (o && typeof o.fontSize === "number" && o.fontSize >= TXT_READER_FONT_MIN && o.fontSize <= TXT_READER_FONT_MAX) out.fontSize = Math.round(o.fontSize);
+    if (o && (o.theme === "dark" || o.theme === "sepia" || o.theme === "light")) out.theme = o.theme;
+  } catch (e) {}
+  return out;
+}
+function txtReaderSavePrefs() {
+  try { localStorage.setItem("txtReaderPrefs", JSON.stringify({ fontSize: txtReaderState.fontSize, theme: txtReaderState.theme })); } catch (e) {}
+}
+function txtReaderPosKey(key) { return "txtReaderPos:" + (key || ""); }
+
+function txtReaderApplyPrefs() {
+  var d = document.getElementById("txtReader");
+  if (!d) return;
+  var content = document.getElementById("txtReaderContent");
+  if (content) content.style.fontSize = txtReaderState.fontSize + "px";
+  d.setAttribute("data-theme", txtReaderState.theme);
+  var btns = d.querySelectorAll("[data-reader-theme]");
+  for (var i = 0; i < btns.length; i++) btns[i].classList.toggle("on", btns[i].getAttribute("data-reader-theme") === txtReaderState.theme);
+  var lab = document.getElementById("txtReaderFontLabel");
+  if (lab) lab.textContent = txtReaderState.fontSize + "px";
+}
+function txtReaderSetFont(n) {
+  txtReaderState.fontSize = Math.min(TXT_READER_FONT_MAX, Math.max(TXT_READER_FONT_MIN, n));
+  txtReaderApplyPrefs();
+  txtReaderSavePrefs();
+}
+function txtReaderSetTheme(t) {
+  if (t !== "dark" && t !== "sepia" && t !== "light") return;
+  txtReaderState.theme = t;
+  txtReaderApplyPrefs();
+  txtReaderSavePrefs();
+}
+
+// 把文本切成「开头 + 各章节」；识别不到 2 个以上章节标题就整篇当一段
+function splitTxtChapters(text) {
+  var lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
+  var marks = [];
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i].trim();
+    if (line && line.length <= 60 && TXT_CHAPTER_RE.test(line)) marks.push({ line: i, title: line });
+  }
+  if (marks.length < 2) return { lines: lines, chapters: [] };
+  var chapters = [];
+  if (marks[0].line > 0) chapters.push({ title: "开头", from: 0, to: marks[0].line });
+  for (var k = 0; k < marks.length; k++) {
+    chapters.push({ title: marks[k].title, from: marks[k].line, to: k + 1 < marks.length ? marks[k + 1].line : lines.length });
+  }
+  return { lines: lines, chapters: chapters };
+}
+
+function txtReaderJumpChapter(idx) {
+  var sc = document.getElementById("txtReaderScroll");
+  var sec = document.getElementById("txtReaderChapterSec" + idx);
+  if (!sc || !sec) return;
+  var top = sec.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop - 12;
+  sc.scrollTop = Math.max(0, top);
+}
+
+function txtReaderOnScroll() {
+  var sc = document.getElementById("txtReaderScroll");
+  if (!sc) return;
+  var max = sc.scrollHeight - sc.clientHeight;
+  var pct = max > 0 ? Math.min(100, Math.max(0, Math.round(sc.scrollTop / max * 100))) : 100;
+  var fill = document.getElementById("txtReaderProgressFill");
+  var lab = document.getElementById("txtReaderPct");
+  if (fill) fill.style.width = pct + "%";
+  if (lab) lab.textContent = pct + "%";
+  var sel = document.getElementById("txtReaderChapter");
+  if (sel && !sel.disabled && txtReaderState.chapters.length) {
+    var secs = document.querySelectorAll("#txtReaderContent .txt-chapter");
+    var cur = 0, base = sc.getBoundingClientRect().top;
+    for (var i = 0; i < secs.length; i++) {
+      if (secs[i].getBoundingClientRect().top - base <= 40) cur = i; else break;
+    }
+    sel.value = String(cur);
+  }
+  if (txtReaderScrollTimer) clearTimeout(txtReaderScrollTimer);
+  txtReaderScrollTimer = setTimeout(function() {
+    try { localStorage.setItem(txtReaderPosKey(txtReaderState.posKey), JSON.stringify({ pct: pct, at: Date.now() })); } catch (e) {}
+  }, 300);
+}
+
+function ensureTxtReaderDom() {
+  if (document.getElementById("txtReader")) return;
+  var d = document.createElement("div");
+  d.id = "txtReader";
+  d.className = "txt-reader hidden";
+  d.setAttribute("role", "dialog");
+  d.setAttribute("aria-modal", "true");
+  d.setAttribute("aria-label", "TXT 阅读器");
+  d.innerHTML = '<div class="txt-reader-bar">' +
+      '<span class="txt-reader-title" id="txtReaderTitle"></span>' +
+      '<span class="txt-reader-spacer"></span>' +
+      '<select class="txt-reader-chapter" id="txtReaderChapter" aria-label="章节目录"></select>' +
+      '<button type="button" class="txt-reader-btn" id="txtReaderFontDec" title="减小字号" aria-label="减小字号">A−</button>' +
+      '<span class="txt-reader-fontlabel" id="txtReaderFontLabel"></span>' +
+      '<button type="button" class="txt-reader-btn" id="txtReaderFontInc" title="增大字号" aria-label="增大字号">A+</button>' +
+      '<button type="button" class="txt-reader-btn" data-reader-theme="dark" title="深色">深色</button>' +
+      '<button type="button" class="txt-reader-btn" data-reader-theme="sepia" title="护眼">护眼</button>' +
+      '<button type="button" class="txt-reader-btn" data-reader-theme="light" title="浅色">浅色</button>' +
+      '<button type="button" class="txt-reader-btn" id="txtReaderClose" title="关闭（Esc）">✕ 关闭</button>' +
+    '</div>' +
+    '<div class="txt-reader-scroll" id="txtReaderScroll" tabindex="0"><div class="txt-reader-page"><article class="txt-reader-content" id="txtReaderContent"></article></div></div>' +
+    '<div class="txt-reader-foot"><span class="txt-reader-progress"><i id="txtReaderProgressFill"></i></span><span id="txtReaderPct">0%</span></div>';
+  document.body.appendChild(d);
+  document.getElementById("txtReaderClose").addEventListener("click", closeTxtReader);
+  document.getElementById("txtReaderFontDec").addEventListener("click", function() { txtReaderSetFont(txtReaderState.fontSize - 2); });
+  document.getElementById("txtReaderFontInc").addEventListener("click", function() { txtReaderSetFont(txtReaderState.fontSize + 2); });
+  var tbs = d.querySelectorAll("[data-reader-theme]");
+  for (var i = 0; i < tbs.length; i++) tbs[i].addEventListener("click", function() { txtReaderSetTheme(this.getAttribute("data-reader-theme")); });
+  document.getElementById("txtReaderScroll").addEventListener("scroll", txtReaderOnScroll);
+  document.getElementById("txtReaderChapter").addEventListener("change", function() {
+    var v = this.value;
+    if (v !== "") txtReaderJumpChapter(Number(v));
+  });
+  document.addEventListener("keydown", function(e) {
+    if (txtReaderState.open && e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeTxtReader(); }
+  }, true);
+}
+
+function renderTxtReaderText(text) {
+  var content = document.getElementById("txtReaderContent");
+  var sel = document.getElementById("txtReaderChapter");
+  if (!content) return;
+  var parsed = splitTxtChapters(text);
+  txtReaderState.chapters = parsed.chapters;
+  content.innerHTML = "";
+  content.style.fontSize = txtReaderState.fontSize + "px";
+  if (parsed.chapters.length) {
+    sel.disabled = false;
+    sel.innerHTML = "";
+    for (var i = 0; i < parsed.chapters.length; i++) {
+      var ch = parsed.chapters[i];
+      var sec = document.createElement("section");
+      sec.className = "txt-chapter";
+      sec.id = "txtReaderChapterSec" + i;
+      if (ch.title !== "开头") {
+        var h = document.createElement("h2");
+        h.className = "txt-chapter-title";
+        h.textContent = ch.title;
+        sec.appendChild(h);
+      }
+      var body = document.createElement("div");
+      body.textContent = parsed.lines.slice(ch.from + (ch.title !== "开头" ? 1 : 0), ch.to).join("\n");
+      sec.appendChild(body);
+      content.appendChild(sec);
+      var opt = document.createElement("option");
+      opt.value = String(i);
+      opt.textContent = ch.title;
+      sel.appendChild(opt);
+    }
+    sel.value = "0";
+  } else {
+    content.textContent = text;
+    sel.disabled = true;
+    sel.innerHTML = '<option value="">无章节</option>';
+  }
+  var sc = document.getElementById("txtReaderScroll");
+  sc.scrollTop = 0;
+  var saved = null;
+  try { saved = JSON.parse(localStorage.getItem(txtReaderPosKey(txtReaderState.posKey)) || "null"); } catch (e) {}
+  if (saved && typeof saved.pct === "number" && saved.pct > 0) {
+    requestAnimationFrame(function() {
+      var max = sc.scrollHeight - sc.clientHeight;
+      sc.scrollTop = Math.max(0, Math.round(max * saved.pct / 100));
+      txtReaderOnScroll();
+    });
+  } else {
+    txtReaderOnScroll();
+  }
+}
+
+function openTxtReader(url, name, posKey) {
+  ensureTxtReaderDom();
+  var prefs = txtReaderPrefs();
+  txtReaderState.fontSize = prefs.fontSize;
+  txtReaderState.theme = prefs.theme;
+  txtReaderState.posKey = posKey || name || "";
+  var d = document.getElementById("txtReader");
+  var title = document.getElementById("txtReaderTitle");
+  if (title) title.textContent = name || "TXT 阅读器";
+  var content = document.getElementById("txtReaderContent");
+  content.textContent = "加载中…";
+  var sel = document.getElementById("txtReaderChapter");
+  sel.disabled = true;
+  sel.innerHTML = "";
+  d.classList.remove("hidden");
+  document.body.style.overflow = "hidden";
+  txtReaderState.open = true;
+  txtReaderApplyPrefs();
+  fetchPreviewBytes(url).then(function(buf) {
+    if (!txtReaderState.open) return;
+    renderTxtReaderText(decodeTxtBytes(buf));
+  }).catch(function(e) {
+    content.textContent = "加载失败：" + ((e && e.message) || e);
+  });
+}
+
+function closeTxtReader() {
+  var d = document.getElementById("txtReader");
+  if (!d || !txtReaderState.open) return;
+  var sc = document.getElementById("txtReaderScroll");
+  if (sc) {
+    var max = sc.scrollHeight - sc.clientHeight;
+    var pct = max > 0 ? Math.max(0, Math.round(sc.scrollTop / max * 100)) : 0;
+    try { localStorage.setItem(txtReaderPosKey(txtReaderState.posKey), JSON.stringify({ pct: pct, at: Date.now() })); } catch (e) {}
+  }
+  txtReaderState.open = false;
+  d.classList.add("hidden");
+  document.body.style.overflow = "";
+  var content = document.getElementById("txtReaderContent");
+  if (content) content.textContent = "";
 }
 
 // ===== 图片灯箱（点击放大 / 滚轮缩放 / 左右切换 / 旋转 / Esc 关闭）=====
@@ -2301,6 +2606,9 @@ function renderDetailView(info, key, isShared) {
 
   // Download button
   html += '<a class="btn btn-primary" href="' + downloadUrl + '" download data-size="' + (Number(fileSize) || 0) + '" data-name="' + escapeAttr(fileName) + '" style="margin-bottom:16px;">' + menuIcon("download") + '下载</a>';
+  if (isText && fileSize <= TEXT_PREVIEW_MAX) {
+    html += '<button class="btn btn-outline" id="openTxtReaderBtn" type="button" style="margin-bottom:16px;margin-left:8px;" title="全屏阅读（字号 / 主题 / 章节目录 / 进度记忆）">' + menuIcon("book") + '阅读模式</button>';
+  }
 
   // Share section (only for logged-in users viewing their own files)
   if (!isShared && currentUser && fileKey) {
@@ -2335,6 +2643,8 @@ function renderDetailView(info, key, isShared) {
   }
   var detailImg = document.getElementById("detailImage");
   if (detailImg) detailImg.addEventListener("click", function() { openLightbox(previewUrl, fileName, !isShared && !!currentUser); });
+  var txtReaderBtn = document.getElementById("openTxtReaderBtn");
+  if (txtReaderBtn) txtReaderBtn.addEventListener("click", function() { openTxtReader(previewUrl, fileName, fileKey); });
   `);
   // HTML 预览：默认源码模式；切换单选按钮时重渲染
   js += block(String.raw`
@@ -2470,6 +2780,25 @@ function setupEventListeners() {
   });
   document.getElementById("siteIconSaveBtn").addEventListener("click", uploadSiteIcon);
   document.getElementById("siteIconResetBtn").addEventListener("click", resetSiteIcon);
+  document.getElementById("webdavSaveBtn").addEventListener("click", saveWebdavSettings);
+  document.getElementById("webdavMainSrc").addEventListener("change", webdavRowBadges);
+  document.getElementById("webdavPathList").addEventListener("input", function(e) {
+    var inp = e.target && e.target.closest ? e.target.closest(".wd-path-input") : null;
+    if (!inp) return;
+    var row = inp.closest(".wd-path-row");
+    var full = row ? row.querySelector(".wd-path-full") : null;
+    if (full) full.textContent = window.location.origin + (inp.value || "");
+  });
+  document.getElementById("webdavPathList").addEventListener("click", function(e) {
+    var btn = e.target && e.target.closest ? e.target.closest(".wd-copy-btn") : null;
+    if (!btn) return;
+    var row = btn.closest(".wd-path-row");
+    var inp = row ? row.querySelector(".wd-path-input") : null;
+    var url = window.location.origin + ((inp && inp.value) || "");
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(function() { showToast("链接已复制：" + url, "success"); }).catch(function() { showToast(url, "info"); });
+    } else { showToast(url, "info"); }
+  });
   document.getElementById("accentSwatches").addEventListener("click", function(e) {
     var dot = e.target.closest(".accent-dot");
     if (!dot) return;
@@ -2619,7 +2948,7 @@ function hideAdminModal() {
   // ===== 设置面板：分栏切换 =====
   js += block(String.raw`
 function switchSettingsPane(name) {
-  var panes = { users: "paneUsers", files: "paneFiles", storage: "paneStorage", appearance: "paneAppearance", security: "paneSecurity", passkeys: "panePasskeys" };
+  var panes = { users: "paneUsers", files: "paneFiles", storage: "paneStorage", webdav: "paneWebdav", appearance: "paneAppearance", security: "paneSecurity", passkeys: "panePasskeys" };
   // 不同分栏内容高度不同：先量旧高度、换完再补给目标高度，让面板平滑长/缩而不是跳
   var panel = document.querySelector(".settings-panel");
   var fromH = 0;
@@ -2660,6 +2989,7 @@ function switchSettingsPane(name) {
   if (name === "security") renderHashGenerator();
   if (name === "passkeys") loadPasskeyList();
   if (name === "appearance") renderAppearancePane();
+  if (name === "webdav") renderWebdavPane();
 }
 
   `);
@@ -2674,6 +3004,7 @@ function loadSettings() {
       renderStoragePane(data.storage || {});
       renderSecurityStatus(data.security || {});
       renderHashGenerator();
+      renderWebdavPane();
     })
     .catch(function() {});
 }
@@ -3096,6 +3427,131 @@ function resetAppearanceSettings() {
   if (t) t.value = APPEARANCE_DEFAULT.title;
   if (sub) sub.value = APPEARANCE_DEFAULT.subtitle;
   saveAppearanceSettings();
+}
+
+// ===== WebDAV 设置（设置 → WebDAV）=====
+function renderWebdavPane() {
+  var wd = (settingsCache && settingsCache.webdav) || { enabled: false, mainSrc: "r2", paths: {}, username: "", hasPassword: false };
+  var sources = (settingsCache && settingsCache.storage && settingsCache.storage.sources) || [];
+  var en = document.getElementById("webdavEnabled");
+  if (en) en.checked = !!wd.enabled;
+  var sel = document.getElementById("webdavMainSrc");
+  if (sel) {
+    // 这个 select 的选项是动态填的：先拆掉旧的 .nsel 副本，填完再重建，否则下拉里没有选项
+    if (sel._nsel) {
+      var oldWrap = sel._nsel.wrap;
+      if (oldWrap && oldWrap.parentNode) oldWrap.parentNode.removeChild(oldWrap);
+      sel._nsel = null;
+      sel.classList.remove("nsel-native");
+    }
+    sel.innerHTML = "";
+    sources.forEach(function(s) {
+      var o = document.createElement("option");
+      o.value = s.id;
+      o.textContent = s.name || s.id;
+      sel.appendChild(o);
+    });
+    sel.value = wd.mainSrc || (sources[0] && sources[0].id) || "r2";
+    if (typeof upgradeSelect === "function") upgradeSelect(sel);
+  }
+  var list = document.getElementById("webdavPathList");
+  if (list) {
+    list.innerHTML = "";
+    sources.forEach(function(s) {
+      var row = document.createElement("div");
+      row.className = "wd-path-row";
+      row.setAttribute("data-src", s.id);
+      var nm = document.createElement("span");
+      nm.className = "wd-path-name";
+      nm.textContent = s.name || s.id;
+      row.appendChild(nm);
+      var badge = document.createElement("span");
+      badge.className = "src-badge wd-main-badge";
+      badge.textContent = "主链接";
+      if ((wd.mainSrc || "") === s.id) badge.classList.add("on");
+      row.appendChild(badge);
+      var inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "wd-path-input";
+      inp.maxLength = 64;
+      inp.spellcheck = false;
+      inp.setAttribute("aria-label", "WebDAV 链接路径：" + (s.name || s.id));
+      inp.value = (wd.paths && wd.paths[s.id]) || "";
+      row.appendChild(inp);
+      var copy = document.createElement("button");
+      copy.type = "button";
+      copy.className = "btn btn-outline btn-sm wd-copy-btn";
+      copy.textContent = "复制链接";
+      row.appendChild(copy);
+      var full = document.createElement("span");
+      full.className = "wd-path-full";
+      full.textContent = window.location.origin + (inp.value || "");
+      row.appendChild(full);
+      list.appendChild(row);
+    });
+  }
+  var un = document.getElementById("webdavUsername");
+  if (un) un.value = wd.username || "";
+  var pw = document.getElementById("webdavPassword");
+  if (pw) { pw.value = ""; pw.placeholder = wd.hasPassword ? "留空 = 沿用已保存的密码" : "未设置自定义密码"; }
+  var msg = document.getElementById("webdavMsg");
+  if (msg) { msg.textContent = ""; msg.className = "form-msg"; }
+}
+
+function webdavRowBadges() {
+  var sel = document.getElementById("webdavMainSrc");
+  var main = sel ? sel.value : "";
+  var badges = document.querySelectorAll("#webdavPathList .wd-main-badge");
+  for (var i = 0; i < badges.length; i++) {
+    var row = badges[i].closest(".wd-path-row");
+    badges[i].classList.toggle("on", !!row && row.getAttribute("data-src") === main);
+  }
+}
+
+function collectWebdavPayload() {
+  var paths = {};
+  var rows = document.querySelectorAll("#webdavPathList .wd-path-row");
+  for (var i = 0; i < rows.length; i++) {
+    var src = rows[i].getAttribute("data-src");
+    var inp = rows[i].querySelector(".wd-path-input");
+    paths[src] = inp ? (inp.value || "").trim() : "";
+  }
+  return {
+    enabled: !!(document.getElementById("webdavEnabled") || {}).checked,
+    mainSrc: (document.getElementById("webdavMainSrc") || {}).value || "",
+    paths: paths,
+    username: (document.getElementById("webdavUsername").value || "").trim(),
+    password: document.getElementById("webdavPassword").value || ""
+  };
+}
+
+function saveWebdavSettings() {
+  var msg = document.getElementById("webdavMsg");
+  var btn = document.getElementById("webdavSaveBtn");
+  var body = collectWebdavPayload();
+  msg.textContent = "";
+  msg.className = "form-msg";
+  btn.disabled = true;
+  fetch("/api/admin/settings/webdav", {
+    method: "POST", credentials: "same-origin", cache: "no-store",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body)
+  })
+    .then(function(r) { return r.json().then(function(d) { return { status: r.status, data: d }; }); })
+    .then(function(res) {
+      if (res.status !== 200 || !res.data.success) throw new Error(res.data.error || "保存失败");
+      if (!settingsCache) settingsCache = {};
+      settingsCache.webdav = res.data.webdav;
+      renderWebdavPane();
+      msg.textContent = "已保存";
+      msg.className = "form-msg ok";
+      showToast("WebDAV 设置已保存", "success");
+    })
+    .catch(function(e) {
+      msg.textContent = e.message || "保存失败";
+      msg.className = "form-msg bad";
+    })
+    .then(function() { btn.disabled = false; });
 }
 
   `);
