@@ -1,6 +1,7 @@
 {
   // Wrangler 部署配置。改完 `npm run deploy` 即可推上 Cloudflare；
-  // worker.js 仍是单文件，想继续用 Dashboard 粘贴也能用（但必须手工加同样两个绑定）。
+  // 源码是 src/ 下 16 个 ES module（入口 src/index.js），Wrangler 会自动打包，无需构建步骤。
+  // 也可以用 Dashboard 的「上传文件」部署：把 src/ 下所有 .js 上传（保留相对路径），并手工加同样的两个绑定。
   //
   // ⚠️ 第一次用之前必须把下面这几处换成你自己的资源（否则 deploy 会报找不到资源）：
   //   1) `name`               → 你的 Worker 名
@@ -11,7 +12,7 @@
   // 用 `npx wrangler secret put ADMIN_PASSWORD` 写进加密存储。
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "fireank-drive",
-  "main": "worker.js",
+  "main": "src/index.js",
   "compatibility_date": "2026-11-14",
   "preview_urls": false,
   "observability": {
