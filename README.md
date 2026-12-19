@@ -7,18 +7,18 @@
 
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Fireank-ST/fireank-drive)
 
-> 一个 **单文件**的自建网盘：Cloudflare Workers + R2。零依赖、零构建、粘贴即部署。
+> 一个 **多模块、无需构建**的自建网盘：Cloudflare Workers + R2 + D1。零运行时依赖；支持 Wrangler 部署或在 Dashboard 上传文件。
 
-`worker.js` 一个文件就是整个应用——后端路由、鉴权、R2 读写、以及服务端拼出来的前端单页。把它贴进 Cloudflare Dashboard 就能用：多用户、文件夹、分享链接（带提取码）、文件请求、大文件分片上传、文档预览、通行密钥登录，全在里面。
+应用由 `src/` 下一组 ES modules 组成——后端路由、鉴权、D1 元数据、R2 / S3 存储、WebDAV，以及服务端拼出来的前端单页。Wrangler 部署时由内置 esbuild 打包，不需要额外构建步骤；也可以在 Dashboard 的 Worker 编辑器里上传 `src/` 下所有 `.js` 文件。多用户、文件夹、分享链接（带提取码）、文件请求、大文件分片上传、文档预览、通行密钥登录，都在这套模块里。
 
 ```
-┌──────────────────────────────────────────────────────────┐
-│  worker.js   6588 行，单文件                              │
-│  ├─ 后端  1–3270     路由 / 鉴权 / 权限 / R2 / WebAuthn    │
-│  └─ 前端  3271–6588  buildHtml → CSS / DOM / 客户端 JS     │
-└──────────────────────────────────────────────────────────┘
-                            ↓ 粘贴
-                Cloudflare Workers + R2 桶
+┌────────────────────────────────────────────────────────────┐
+│  src/   16 个 ES modules（入口 src/index.js）               │
+│  ├─ 后端  路由 / 鉴权 / D1 / R2 与 S3 / WebDAV / handlers   │
+│  └─ 前端  pages.js  buildHtml → CSS / DOM / 客户端 JS       │
+└────────────────────────────────────────────────────────────┘
+              ↓ wrangler deploy / 上传 src/ 下所有 .js
+                Cloudflare Workers + R2 + D1
 ```
 
 **它是什么**：放在 Cloudflare 上的私人文件站，数据存你自己的 R2 桶里。
@@ -126,9 +126,9 @@
 
 三步：
 
-1. 在 Cloudflare 建一个 R2 桶
-2. 建一个 Worker，把 `worker.js` 全文粘进去
-3. 绑定桶（变量名 `MY_BUCKET`），加环境变量 `ADMIN_PASSWORD`
+1. 在 Cloudflare 建一个 R2 桶和一个 D1 数据库
+2. 用 Wrangler 部署（首次 `npm ci`，配置好 `wrangler.jsonc` 后 `npm run deploy`），或在 Dashboard 的 Worker 编辑器里上传 `src/` 下所有 `.js` 文件（保留目录结构，入口 `src/index.js`）
+3. 绑定桶（变量名 `MY_BUCKET`）和 D1（变量名 `DB`），加环境变量 `ADMIN_PASSWORD`
 
 完成后访问 Worker 的 `*.workers.dev` 域名，用 `admin` + 你设的密码登录。
 
@@ -182,10 +182,10 @@ npx wrangler d1 create my-drive-db          # 输出里记下 database_id
 
 ### 方式 A：Wrangler（推荐，适合持续改动）
 
-改完这条命令，线上几秒后就生效，不用再手工粘贴：
+改完代码后走这条命令，线上几秒后就生效，不用手工上传：
 
 ```bash
-npm install                              # 首次：只装 wrangler（devDependency）
+npm ci                                   # 首次：只装 wrangler（devDependency）
 npx wrangler login                       # 首次：浏览器授权
 npx wrangler d1 create fireank-drive     # 首次：建 D1，记下输出的 database_id
 # 把 wrangler.jsonc 里的 bucket_name 和 database_id 换成自己的
@@ -193,13 +193,14 @@ npx wrangler secret put ADMIN_PASSWORD   # 密钥走 secret，不写进配置文
 npm run deploy                           # = npx wrangler deploy
 ```
 
+- `wrangler.jsonc` 的 `main` 指向 `src/index.js`，Wrangler 内置的 esbuild 会按 ES module 的相对 import 自动打包，无需构建脚本；`src/` 是唯一源码
 - 本地调试：`npm run dev:cf`（读 `.dev.vars`，模板见 `.dev.vars.example`）
 - 只验证打包、不真部署：`npm run deploy:dry`
 - R2 桶与 D1 的绑定都在 `wrangler.jsonc` 里，不用去后台点
 
-### 方式 B：Dashboard 粘贴
+### 方式 B：Dashboard 上传文件
 
-不想碰命令行就用老办法：把 `worker.js` 全文粘进 Quick Edit。代价是每次改都要手工重贴，而且**必须自己加两个绑定**：
+不想碰命令行就在 Dashboard 的 Worker 代码编辑器里上传文件：把 `src/` 下所有 `.js` 上传（或拖整个 `src` 目录），保留目录结构和相对 import 路径，入口是 `src/index.js`。**单文件粘贴部署已经不可行**（源码是多个 ES modules）。代价是每次改代码都要重新上传改过的文件，而且**必须自己加两个绑定**：
 
 | 类型 | 变量名 | 说明 |
 |---|---|---|
@@ -219,11 +220,11 @@ Dashboard → **R2 对象存储** → **创建存储桶**。名字随意（例�
 
 **Workers 和 Pages** → **创建** → **创建 Worker**，起个名字（例如 `my-drive`），保存。
 
-### 3. 粘贴代码
+### 3. 上传代码
 
-进入 Worker → **编辑代码** → 清空模板 → 粘贴 `worker.js` 全文 → **部署**。
+进入 Worker 的代码编辑器，清空模板后用上传文件或拖拽方式上传 `src/` 下所有 `.js`（也可拖整个 `src` 目录，保留目录结构），入口为 `src/index.js`，然后部署。
 
-> 页面源码里有一行 `<!-- build: 2026-11-14.1 -->`，浏览器控制台还有 `R2 Drive build: ...`。**这是确认「线上跑的是哪一版」的唯一手段**，更新后对上版本号才算部署成功（注意浏览器/Cloudflare 可能缓存，硬刷新或等 isolate 轮换）。
+> 页面源码里有一行 `<!-- build: 2026-12-13.21 -->`，浏览器控制台还有 `R2 Drive build: ...`。**这是确认「线上跑的是哪一版」的唯一手段**，更新后对上版本号才算部署成功（注意浏览器/Cloudflare 可能缓存，硬刷新或等 isolate 轮换）。
 
 ### 4. 绑定 R2 / D1 + 设置管理员密码
 
@@ -369,7 +370,7 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 
 ## API
 
-全部接口在 `worker.js` 里，没有单独的 API 文档。登录态靠 `r2_session` cookie（HttpOnly、SameSite=Lax、7 天）。
+全部接口在 `src/` 的模块里（路由分发在 `src/index.js`，处理函数按领域分在 `files.js` / `shares.js` / `requests.js` / `admin.js` / `webdav.js` 等），没有单独的 API 文档。登录态靠 `r2_session` cookie（HttpOnly、SameSite=Lax、7 天）。
 
 ### 公开（无需登录）
 
@@ -482,7 +483,7 @@ node tools/hash-admin-password.mjs '密码'
 
 也可以用 npm 别名（等价）：`npm test` / `npm run dev` / `npm run hash-password`。
 
-`test/serve.mjs` 用一个内存版 R2 跑真实的 `worker.js`，可以在浏览器里操作 UI，不需要连 Cloudflare：
+`test/serve.mjs` 直接 import `src/index.js`，用一个内存版 R2 跑真实的多模块应用，可以在浏览器里操作 UI，不需要连 Cloudflare：
 
 - 账号 `admin`，密码 `pw`
 - 数据在进程内存里，**重启即清空**
@@ -492,12 +493,12 @@ node tools/hash-admin-password.mjs '密码'
 
 | 文件 | 作用 |
 |---|---|
-| `test/run.mjs` | 入口：拷贝 → `node --check` → e2e → 静态断言 → 客户端 JS 语法检查；任一步失败即非零退出 |
-| `test/test.mjs` | e2e：内存 mock R2 + 直调 `worker.fetch`，覆盖鉴权/权限/Range/分片外的上传/分享/提取码/限速/额度/Passkey 真签名 |
-| `test/extract.mjs` | 前端静态断言：从生成的 HTML 里切出客户端 JS，检查 XSS 禁令、sandbox 属性、关键 UI 结构等 |
+| `test/run.mjs` | 入口：对 `src/` 各模块做 `node --check` → e2e → 静态断言 → 客户端 JS 语法检查；任一步失败即非零退出 |
+| `test/test.mjs` | e2e：内存 mock R2 + 直调 import 自 `src/index.js` 的 `worker.fetch`，覆盖鉴权/权限/Range/分片外的上传/分享/提取码/限速/额度/Passkey 真签名 |
+| `test/extract.mjs` | 前端静态断言：从生成的 HTML 里切出客户端 JS，检查 XSS 禁令、sandbox 属性、关键 UI 结构等；后端源码断言读取 `src/` 下所有 `.js` 的拼接文本 |
 | `test/serve.mjs` | 浏览器手测用的桥接服务器 |
 
-`test/worker.mjs`、`test/client.js` 是跑测试时生成的中间产物，已忽略，不要提交。
+`test/client.js` 是跑测试时生成的中间产物，已忽略，不要提交。
 
 **CI**：每次 push / PR 都会在 GitHub Actions 上跑 `npm ci && node test/run.mjs && npm run deploy:dry`（见 `.github/workflows/test.yml`）。
 
@@ -563,31 +564,46 @@ node tools/hash-admin-password.mjs '密码'
 
 ```
 .
-├── worker.js                     # 主文件：后端 + 服务端渲染前端（唯一的应用代码）
-├── wrangler.jsonc                # Wrangler 部署配置（R2 + D1 绑定）
+├── src/                          # 唯一应用源码：16 个 ES modules（入口 index.js）
+├── wrangler.jsonc                # Wrangler 部署配置：main=src/index.js + R2 + D1 绑定
 ├── tools/
-│   └── hash-admin-password.mjs   # 管理员密码哈希生成器（与 worker.js 的 PBKDF2 参数手工保持一致）
+│   └── hash-admin-password.mjs   # 管理员密码哈希生成器（与 src/auth.js 的 PBKDF2 参数手工保持一致）
 ├── test/
 │   ├── run.mjs                   # 测试入口
 │   ├── d1.mjs                    # D1 的本地等价实现（node:sqlite），测试与本地调试用
-│   ├── test.mjs                  # e2e（mock R2 + 直调 worker.fetch）
-│   ├── extract.mjs               # 前端静态断言
+│   ├── test.mjs                  # e2e（mock R2 + 直调 src/index.js 的 worker.fetch）
+│   ├── extract.mjs               # 前端静态断言（后端源码断言读取 src/ 下所有 .js）
 │   └── serve.mjs                 # 本地桥接服务器
 ├── docs/
-│   └── audit-2026-11-14.md       # 接手审计：已知缺陷、测试缺口、修复顺序
+│   └── audit-2026-11-14.md       # 接手审计：已知缺陷、测试缺口、修复顺序（历史文档）
 ├── AGENTS.md                     # 维护手册：改代码前先读
-├── package.json                  # 只有脚本别名，无运行时依赖
+├── package.json                  # 只有脚本别名和 wrangler devDependency，无运行时依赖
 ├── LICENSE                       # MIT
 └── README.md
 ```
 
-`worker.js` 内部分区：
+`src/` 模块一览（行数为约数）：
 
-| 行号 | 内容 |
-|---|---|
-| 1–214 | 路由分发（手写 if 链，顺序敏感） |
-| 216–3270 | 工具与业务：加密 / 会话 / 限速 / 存储源（R2 或 S3）/ Passkey / 分享 / 文件请求 / 移动删除 |
-| 3271–6588 | 前端生成：`buildHtml` → `buildCss` / `buildBodyHtml` / `buildClientJs` |
+| 文件 | 行数 | 内容 |
+|---|---:|---|
+| `src/index.js` | 268 | 应用入口：`export default { fetch }` 与顺序敏感的路由分发 |
+| `src/util.js` | 122 | BUILD、内部 key 过滤、HTTP 响应 / cookie、文件名清洗、链接 id 等通用工具 |
+| `src/crypto.js` | 81 | Web Crypto：base64url / SHA-256 / HMAC / PBKDF2 密码哈希 |
+| `src/storage-config.js` | 200 | 存储源配置：默认值、归一化、老形状迁移、选源、secret 加解密（纯函数） |
+| `src/db.js` | 726 | D1 元数据层：建表与迁移、旧 R2 导入、users / files / shares / requests / attempts / passkeys / mpu 读写与持久化的存储设置 |
+| `src/auth.js` | 356 | 管理员密码哈希、会话令牌、登录限速、Turnstile、登录 / 登出路由 |
+| `src/passkey.js` | 391 | 通行密钥（WebAuthn / Passkey）注册、登录与凭据管理 |
+| `src/s3.js` | 341 | S3 兼容后端：SigV4 签名、XML 小工具、请求封装与绑定适配器 |
+| `src/storage.js` | 428 | 多存储源调度：按 src 选后端、上传目标、列表、用量统计、R2 对象响应、分片旁路表 |
+| `src/files.js` | 724 | 文件 handler：列表 / 搜索 / 上传 / 分片 / 下载 / 删除 / 信息 / 建目录 / 移动 / 公开文件 API |
+| `src/shares.js` | 289 | 分享链接：创建 / 列表 / 删除、提取码与通行证、分享信息与下载 |
+| `src/requests.js` | 222 | 文件请求：创建 / 列表 / 删除 / 信息 / 公开上传 |
+| `src/admin.js` | 424 | 管理员 API：用户与文件管理、设置面板、存储源设置 |
+| `src/appearance.js` | 165 | 外观：主题色、标题、站点图标、favicon |
+| `src/webdav.js` | 573 | WebDAV 挂载点（`/dav`）：Basic 鉴权与 PROPFIND / GET / PUT / MOVE / LOCK 等 |
+| `src/pages.js` | 5172 | 前端生成：`block` / `servePage` / `buildHtml` / `buildCss` / `buildBodyHtml` / `buildClientJs` |
+
+依赖方向是单向的：`util` / `crypto` → `storage-config` → `db` → `auth` / `passkey` / `s3` → `storage` → `files` / `shares` / `requests` / `admin` / `webdav` → `pages` → `index`（实际 import 关系见各文件头部；`appearance` 只依赖 `util` 和 `db`）。Wrangler 用内置 esbuild 自动打包这些相对 import，**不需要构建步骤，也没有运行时 npm 依赖**。
 
 **改代码前请先读 [`AGENTS.md`](AGENTS.md)**：里面写了 BUILD 版本号的规矩、三层转义约定、加功能要动哪几处、测试与部署流程。
 

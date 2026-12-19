@@ -1,5 +1,5 @@
 // E2E test for R2 Cloud Drive worker — mock R2 bucket, exercise real fetch handler
-import worker from './worker.mjs';
+import worker from '../src/index.js';
 import { createTestDb } from './d1.mjs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';

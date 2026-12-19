@@ -1,6 +1,5 @@
 # 测试运行时生成的中间产物（每次跑 test/run.mjs 都会重新生成）
 test/client.js
-test/worker.mjs
 
 # 备份 / 快照文件
 备份代码.txt

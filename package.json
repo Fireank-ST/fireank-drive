@@ -1,7 +1,7 @@
 {
   "name": "fireank-drive",
   "version": "1.0.0",
-  "description": "A single-file self-hosted cloud drive on Cloudflare Workers + R2",
+  "description": "A self-hosted cloud drive on Cloudflare Workers + R2 + D1, written as ES modules",
   "type": "module",
   "private": false,
   "scripts": {

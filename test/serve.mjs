@@ -3,13 +3,8 @@
 // 可选环境变量：TS_SITE_KEY / TS_SECRET 注入 Turnstile（Cloudflare 官方测试密钥：
 //   站点 1x00000000000000000000AA（总是通过）/ 密钥 1x0000000000000000000000000000000AA）
 import http from 'http';
-import { copyFileSync } from 'fs';
 import { createTestDb } from './d1.mjs';
-import { fileURLToPath } from 'url';
-import { dirname, join } from 'path';
-const __dir = dirname(fileURLToPath(import.meta.url));
-copyFileSync(join(__dir, '..', 'worker.js'), join(__dir, 'worker.mjs'));
-const worker = (await import('./worker.mjs')).default;
+import worker from '../src/index.js';
 
 class MockBucket {
   constructor() { this.store = new Map(); }

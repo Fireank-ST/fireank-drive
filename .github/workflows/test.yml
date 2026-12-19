@@ -19,7 +19,7 @@ jobs:
 
       - run: npm ci
 
-      # worker.js 语法检查 + 306 条 e2e + 前端静态断言（含真 SQLite 的 D1 适配层）
+      # src/ 逐模块语法检查 + e2e + 前端静态断言（含真 SQLite 的 D1 适配层）
       - run: node test/run.mjs
 
       # 只验证能否打包，不真部署

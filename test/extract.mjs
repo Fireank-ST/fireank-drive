@@ -1,5 +1,5 @@
-import worker from './worker.mjs';
-import { writeFileSync, readFileSync } from 'fs';
+import worker from '../src/index.js';
+import { writeFileSync, readFileSync, readdirSync } from 'fs';
 
 // 静态断言必须能真正让测试失败：此前所有 MISS/FAIL 都不影响退出码，
 // 而 run.mjs 只看子进程退出码 → 「=== 全部通过 ===」可能是假绿。
@@ -15,7 +15,11 @@ console.log = function (...args) {
   rawLog(...args);
 };
 
-const wsrc = readFileSync(new URL('../worker.js', import.meta.url), 'utf8');
+// 后端源码静态断言：读取 src/ 下所有模块并按文件名拼接（只做全文包含/切片检查）
+const wsrc = readdirSync(new URL('../src', import.meta.url))
+  .filter((f) => f.endsWith('.js')).sort()
+  .map((f) => readFileSync(new URL('../src/' + f, import.meta.url), 'utf8'))
+  .join('\n');
 
 const env = { MY_BUCKET: { get: async () => null, list: async () => ({ objects: [], delimitedPrefixes: [] }) }, ADMIN_PASSWORD: 'x' };
 const resp = await worker.fetch(new Request('https://drive.test/'), env);

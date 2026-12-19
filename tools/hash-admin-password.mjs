@@ -11,7 +11,7 @@
  *
  * 填到 Cloudflare → Worker → 设置 → 变量 → 添加 ADMIN_PASSWORD_HASH（建议选「加密」类型）。
  *
- * 参数与 worker.js 里的 verifyAdminPassword 完全一致，改一处必须两处都改：
+ * 参数与 src/auth.js 里的 verifyAdminPassword 完全一致，改一处必须两处都改：
  *   PBKDF2-SHA256 / 100000 次迭代 / 256 位输出 / 16 字节随机盐 / 去填充 base64url
  */
 
@@ -23,7 +23,7 @@ const KEY_BITS = 256;
 const SALT_BYTES = 16;
 const SCHEME = 'pbkdf2-sha256';
 
-// 与 worker.js 的 base64urlEncode 保持一致：+/ 换成 -_，去掉 = 填充
+// 与 src/crypto.js 的 base64urlEncode 保持一致：+/ 换成 -_，去掉 = 填充
 function b64url(bytes) {
   return Buffer.from(bytes).toString('base64')
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
