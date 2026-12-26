@@ -165,6 +165,7 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 #storageBarFill{background:var(--accent);height:100%;width:0;border-radius:3px;transition:width 420ms var(--ease-out),background-color var(--dur-2);}
 .storage-bar.uploading #storageBarFill{background:var(--accent-2);}
 .storage-bar.downloading #storageBarFill{background:var(--accent-2);}
+.storage-bar.merging #storageBarFill{background:var(--accent-2);}
 /* 存储源选择器（只有接了 S3 才出现） */
 .storage-src-wrap{flex:none;display:inline-flex;align-items:center;}
 .storage-src-wrap .nsel{min-width:0;}
@@ -176,8 +177,13 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 /* 数字和 % 包在同一个 flex 容器里，否则父级的 gap:10px 会在两者之间留一道缝 */
 .storage-value{display:inline-flex;align-items:baseline;flex:none;}
 .pct-sign{display:inline-block;margin-left:1px;vertical-align:middle;font-variant-numeric:tabular-nums;}
-.rolltext .rt-cur,.rolltext .rt-next{display:block;white-space:nowrap;transition:transform 260ms var(--ease-out);}
+.rolltext .rt-cur,.rolltext .rt-next{display:block;white-space:nowrap;transition:transform 260ms var(--ease-out),filter 150ms linear;}
 .rolltext .rt-next{position:absolute;left:0;top:100%;}
+.rolltext.rolling .rt-cur,.rolltext.rolling .rt-next{filter:blur(4px);}
+/* 百分比的逐位滚动：个位先滚，十位、百位依次延迟 */
+.rolltext .d-col{display:inline-block;vertical-align:top;position:relative;overflow:hidden;height:1.5em;line-height:1.5em;font-variant-numeric:tabular-nums;}
+.rolltext .d-old,.rolltext .d-new{display:block;height:1.5em;line-height:1.5em;transition:transform 150ms var(--ease-out);}
+.rolltext .d-new{position:absolute;left:0;top:100%;}
 .search-box{display:flex;align-items:center;gap:6px;background:#131313;border:1px solid #3a3a3a;border-radius:6px;padding:5px 8px;width:210px;transition:border-color .15s;}
 .search-box:focus-within{border-color:var(--accent);}
 .search-box>svg{flex-shrink:0;color:#8c8c8c;}
@@ -332,7 +338,9 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .toolbar-right{flex-wrap:wrap;justify-content:flex-end;}
 .search-box{width:auto;flex:1;min-width:104px;}
 .storage-bar{padding:6px 12px 8px;}
-.toolbar-left{gap:6px;}
+.toolbar-left{gap:6px;flex-wrap:wrap;}
+.fu-modal{width:100%;}
+.fu-list{max-height:42vh;}
 .file-list{padding:0 12px 12px;}
 .login-card{width:90%;padding:32px 24px;}
 .btn{padding:5px 10px;font-size:13px;}
@@ -675,7 +683,15 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 
 /* 存储源列表（设置 → 存储）：flex-wrap 自适应窄屏，不需要额外的媒体查询 */
 .src-list{display:flex;flex-direction:column;gap:8px;margin-top:10px;}
-.src-item{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 12px;border:1px solid #2a2a2a;border-radius:6px;background:#141414;}
+.src-item{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 62px 10px 12px;border:1px solid #2a2a2a;border-radius:6px;background:#141414;position:relative;overflow:hidden;}
+.src-item>.src-check,.src-item>.src-main,.src-item>.src-actions{position:relative;z-index:1;}
+.src-logo{position:absolute;right:12px;top:50%;z-index:0;width:38px;height:38px;transform:translateY(-50%);display:flex;align-items:center;justify-content:center;opacity:.2;pointer-events:none;}
+.src-logo svg{display:block;width:100%;height:100%;}
+.src-logo.logo-cloudflare{color:#f38020;}
+.src-logo.logo-aws{color:#ff9900;}
+.src-logo.logo-backblaze{color:#e21e29;}
+.src-logo.logo-minio{color:#e0475b;}
+.src-logo.logo-s3{color:#cbd4e0;}
 .src-item .src-main{flex:1;min-width:170px;}
 .src-item .src-name{font-weight:600;color:#e6e6e6;display:flex;align-items:center;flex-wrap:wrap;gap:6px;}
 .src-item .src-meta{font-size:12px;color:#8b949e;margin-top:3px;word-break:break-all;}
@@ -727,6 +743,35 @@ input[type="checkbox"]:disabled{opacity:.45;cursor:not-allowed;}
 }
   `);
 
+  // 文件多选 / 批量打包 / 文件夹上传选择页
+  c += block(String.raw`
+.file-select{display:inline-flex;align-items:center;justify-content:center;flex:none;width:22px;height:24px;margin:-2px 0 -2px -4px;cursor:pointer;}
+.file-select-gap{display:inline-block;flex:none;width:0;height:24px;margin:-2px 0 -2px -4px;}
+input[type="checkbox"].file-select-cb,input[type="checkbox"].fu-cb{width:18px;height:18px;box-sizing:border-box;border-radius:5px;border:1.5px solid #5a6068;background:rgba(255,255,255,.04);position:relative;flex:none;margin:0;padding:0;cursor:pointer;vertical-align:middle;box-shadow:none;transition:background-color .15s,border-color .15s;}
+input[type="checkbox"].file-select-cb::before,input[type="checkbox"].fu-cb::before{content:none;display:none;}
+input[type="checkbox"].file-select-cb::after,input[type="checkbox"].fu-cb::after{content:"";position:absolute;left:4px;top:1px;width:4px;height:8px;border:solid #1a1612;border-width:0 2px 2px 0;border-radius:0;background:transparent;box-shadow:none;transform:rotate(45deg) scale(0);transition:transform .12s var(--ease-out);}
+input[type="checkbox"].file-select-cb:checked,input[type="checkbox"].fu-cb:checked{background:var(--accent);border-color:var(--accent);}
+input[type="checkbox"].file-select-cb:checked::after,input[type="checkbox"].fu-cb:checked::after{transform:rotate(45deg) scale(1);}
+input[type="checkbox"].file-select-cb:hover:not(:disabled),input[type="checkbox"].fu-cb:hover:not(:disabled){background:rgba(255,255,255,.10);border-color:#7a828c;}
+input[type="checkbox"].file-select-cb:checked:hover:not(:disabled),input[type="checkbox"].fu-cb:checked:hover:not(:disabled){background:var(--accent);filter:none;}
+input[type="checkbox"].file-select-cb:active:not(:disabled)::after,input[type="checkbox"].fu-cb:active:not(:disabled)::after{width:4px;height:8px;left:4px;top:1px;}
+input[type="checkbox"].file-select-cb:disabled,input[type="checkbox"].fu-cb:disabled{opacity:.5;cursor:not-allowed;}
+.fu-modal{width:560px;max-width:100%;}
+.fu-summary{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px;}
+.fu-dest{font-size:12px;color:#8b949e;word-break:break-all;}
+.fu-count{font-size:12px;color:#c9d1d9;white-space:nowrap;}
+.fu-tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;}
+.fu-hint{font-size:12px;color:#8b949e;}
+.fu-list{border:1px solid rgba(255,255,255,.10);border-radius:6px;background:rgba(0,0,0,.16);max-height:min(46vh,380px);overflow:auto;padding:4px 0;}
+.fu-row{display:flex;align-items:center;gap:8px;padding:6px 12px;min-height:30px;box-sizing:border-box;font-size:13px;color:#d6dde6;}
+.fu-row:hover{background:rgba(255,255,255,.045);}
+.fu-row .fu-ico{flex:none;width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;color:#8b949e;}
+.fu-row .fu-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.fu-row.fu-dir .fu-name{color:#e6e6e6;font-weight:500;}
+.fu-row .fu-size{font-size:11px;color:#8b949e;flex:none;}
+.fu-empty{font-size:13px;color:#8b949e;padding:18px 12px;text-align:center;}
+  `);
+
   // ===== 显示模式：分段控件 + 毛玻璃模式 =====
   // 参考 apple-design skill（liquid-glass.md / materials.md / color.md / accessibility.md）：
   //  - Liquid Glass 本意只给「浮在内容之上的功能层」；这里是用户主动选的「显示模式」，
@@ -747,7 +792,7 @@ input[type="checkbox"]:disabled{opacity:.45;cursor:not-allowed;}
 /* ===== 玻璃厚度滑块（仅毛玻璃模式显示）===== */
 .glass-thickness{margin-top:14px;padding-top:12px;border-top:1px solid #252525;}
 .glass-thickness[hidden]{display:none;}
-.glass-thickness-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:2px;}
+.glass-thickness-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;}
 .glass-thickness-head label{font-size:13px;font-weight:600;color:#e6e6e6;cursor:pointer;}
 .glass-thickness-val{font-size:12px;color:#8c8c8c;font-variant-numeric:tabular-nums;}
 .glass-range{-webkit-appearance:none;appearance:none;display:block;width:100%;height:22px;margin:0;background:transparent;cursor:pointer;outline:none;--pct:50%;}
@@ -756,9 +801,7 @@ input[type="checkbox"]:disabled{opacity:.45;cursor:not-allowed;}
 .glass-range::-moz-range-track{height:4px;border-radius:999px;background:#3a3a3d;}
 .glass-range::-moz-range-progress{height:4px;border-radius:999px;background:var(--accent);}
 .glass-range::-moz-range-thumb{width:18px;height:18px;border-radius:50%;background:#f4f5f7;border:none;box-shadow:0 1px 4px rgba(0,0,0,.5);}
-.glass-range:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 2px #141414,0 0 0 4px var(--accent);}
-.glass-range:focus-visible::-moz-range-thumb{box-shadow:0 0 0 2px #141414,0 0 0 4px var(--accent);}
-.glass-thickness-ends{display:flex;justify-content:space-between;font-size:11px;color:#8c8c8c;margin-top:-2px;}
+.glass-thickness-ends{display:flex;justify-content:space-between;font-size:11px;color:#8c8c8c;margin-top:2px;}
 
 /* ===== 毛玻璃模式（html[data-display-mode="glass"]）===== */
 
@@ -773,6 +816,17 @@ html[data-display-mode="glass"]{
   --glass-d:calc(.35 + var(--glass-t,50) * .013);
   --glass-blur-k:calc(.55 + var(--glass-t,50) * .009);
   --glass-glow-k:calc(1 - max(0, var(--glass-t,50) - 50) * .008);
+  background:#080b15;
+}
+/* 光晕单独放一层 fixed 伪元素：只合成一次，滚动时不再逐帧重绘多层大渐变。
+   body 建立局部层叠上下文，伪元素 z-index:-1 落在正文之下、根背景之上。 */
+html[data-display-mode="glass"] body{background:transparent;color:#f1f4f9;position:relative;z-index:0;}
+html[data-display-mode="glass"] body::before{
+  content:"";
+  position:fixed;
+  inset:0;
+  z-index:-1;
+  pointer-events:none;
   background:
     radial-gradient(1200px 860px at 5% -12%, rgba(var(--accent-rgb),calc(.46 * var(--glass-glow-k))), transparent 64%),
     radial-gradient(1100px 800px at 104% 2%, rgba(62,118,214,calc(.42 * var(--glass-glow-k))), transparent 66%),
@@ -780,9 +834,7 @@ html[data-display-mode="glass"]{
     radial-gradient(820px 640px at 0% 102%, rgba(52,100,180,calc(.28 * var(--glass-glow-k))), transparent 64%),
     radial-gradient(900px 600px at 54% 40%, rgba(74,96,168,calc(.16 * var(--glass-glow-k))), transparent 70%),
     #080b15;
-  background-attachment:fixed;
 }
-html[data-display-mode="glass"] body{background:transparent;color:#f1f4f9;}
 
 /* --- 浮在内容之上的功能层：薄玻璃（regular glass） --- */
 html[data-display-mode="glass"] .header{
@@ -990,8 +1042,6 @@ html[data-display-mode="glass"] .glass-thickness-val,
 html[data-display-mode="glass"] .glass-thickness-ends{color:#cdd6e2;}
 html[data-display-mode="glass"] .glass-range::-webkit-slider-runnable-track{background:linear-gradient(90deg,var(--accent) 0,var(--accent) var(--pct),rgba(255,255,255,.18) var(--pct),rgba(255,255,255,.18) 100%);}
 html[data-display-mode="glass"] .glass-range::-moz-range-track{background:rgba(255,255,255,.18);}
-html[data-display-mode="glass"] .glass-range:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 2px rgba(10,12,18,.9),0 0 0 4px var(--accent);}
-html[data-display-mode="glass"] .glass-range:focus-visible::-moz-range-thumb{box-shadow:0 0 0 2px rgba(10,12,18,.9),0 0 0 4px var(--accent);}
 
 /* --- 控件：玻璃胶囊 / 玻璃输入 --- */
 html[data-display-mode="glass"] .search-box{
@@ -1076,10 +1126,21 @@ html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-foot{
   border-top-color:rgba(255,255,255,.10);
 }
 
+/* --- 手机端：降低滚动时的 GPU 负担（背景光晕已是固定合成层） --- */
+@media (max-width:768px){
+  /* 缩小虚化半径但仍随厚度滑块联动（50 时约 0.65×） */
+  html[data-display-mode="glass"]{--glass-blur-k:calc(.40 + var(--glass-t,50) * .005);}
+  /* 表头下沿的整幅接触模糊带在手机上最贵，直接隐藏（表头本身仍有玻璃底） */
+  html[data-display-mode="glass"] .file-list-edge{display:none;}
+  /* 行动画会为每一行保留合成层，手机上关掉，只保留静态玻璃行 */
+  html[data-display-mode="glass"] .file-row{animation:none;}
+}
+
 /* --- 无障碍回退：系统要求降低透明度 / 浏览器不支持 backdrop-filter --- */
 /* 玻璃变薄以后，这两条回退不能只“去掉 blur 还继续透”：把主要表面换成实色底。 */
 @media (prefers-reduced-transparency:reduce){
   html[data-display-mode="glass"]{background:#0c0e15;}
+  html[data-display-mode="glass"] body::before{display:none;}
   html[data-display-mode="glass"] *{-webkit-backdrop-filter:none !important;backdrop-filter:none !important;}
   html[data-display-mode="glass"] .header,
   html[data-display-mode="glass"] .topstack,
@@ -1121,6 +1182,7 @@ html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-foot{
 }
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
   html[data-display-mode="glass"]{background:#0c0e15;}
+  html[data-display-mode="glass"] body::before{display:none;}
   html[data-display-mode="glass"] .header,
   html[data-display-mode="glass"] .topstack,
   html[data-display-mode="glass"] .modal-overlay,
@@ -1161,6 +1223,7 @@ html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-foot{
 }
 @media (prefers-contrast:more){
   html[data-display-mode="glass"]{background:#070a12;}
+  html[data-display-mode="glass"] body::before{display:none;}
   html[data-display-mode="glass"] .card,
   html[data-display-mode="glass"] .file-row,
   html[data-display-mode="glass"] .header,
@@ -1275,9 +1338,19 @@ export function buildBodyHtml() {
       上传文件
       <input type="file" id="fileInput" multiple>
     </label>
+    <button type="button" class="btn btn-outline btn-sm" id="folderUploadBtn" title="选择文件夹，再勾选要上传的文件">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/><polyline points="12 11 12 17"/><polyline points="9 14 12 11 15 14"/></svg>
+      上传文件夹
+    </button>
+    <input type="file" id="folderInput" webkitdirectory multiple style="display:none;">
     <button class="btn btn-outline btn-sm" id="newFolderBtn" title="新建文件夹">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"/><line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/></svg>
       新建文件夹
+    </button>
+    <button class="btn btn-outline btn-sm" id="selectAllFilesBtn" title="选择当前列表中的全部文件">全选</button>
+    <button class="btn btn-outline btn-sm" id="zipDownloadBtn" title="先勾选要打包的文件" disabled>
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>
+      <span id="zipBtnLabel">打包下载</span>
     </button>
   </div>
   <div class="toolbar-right">
@@ -1379,6 +1452,28 @@ export function buildBodyHtml() {
     <div class="modal-actions" style="margin-top:16px;">
       <button class="btn btn-outline" id="newFolderCancelBtn">取消</button>
       <button class="btn btn-primary" id="newFolderConfirmBtn">创建</button>
+    </div>
+  </div>
+</div>
+  `);
+
+  // 文件夹上传选择页：列出所选文件夹的目录树，勾选文件/文件夹后开始上传
+  b += block(String.raw`
+<div class="modal-overlay" id="folderUploadModal" style="display:none;">
+  <div class="modal fu-modal">
+    <h3>选择要上传的文件</h3>
+    <div class="fu-summary">
+      <div class="fu-dest" id="folderUploadDest"></div>
+      <div class="fu-count" id="folderUploadCount"></div>
+    </div>
+    <div class="fu-tools">
+      <button class="btn btn-outline btn-sm" id="folderSelectAllBtn">全选</button>
+      <span class="fu-hint">全选会连同文件夹一起上传；也可以只勾选部分文件</span>
+    </div>
+    <div class="fu-list" id="folderUploadList"></div>
+    <div class="modal-actions">
+      <button class="btn btn-outline" id="folderUploadCancelBtn">取消</button>
+      <button class="btn btn-primary" id="folderUploadConfirmBtn">开始上传</button>
     </div>
   </div>
 </div>
@@ -1693,6 +1788,9 @@ var selectedFile = null;
 var renameTarget = null;
 var ctxTarget = null;
 var appSetupDone = false;
+var zipSelectedFiles = {};
+var zipBusy = false;
+var folderUploadState = null;
   `);
 
   // 统一的菜单图标（内联 SVG + 等宽容器，保证各项文字对齐）
@@ -3409,6 +3507,22 @@ function setupEventListeners() {
       e.target.value = "";
     }
   });
+  var folderInput = document.getElementById("folderInput");
+  document.getElementById("folderUploadBtn").addEventListener("click", chooseFolderUpload);
+  folderInput.addEventListener("change", function(e) {
+    var fs = e.target.files;
+    openFolderUploadPicker(fs || []);
+    e.target.value = "";
+  });
+  document.getElementById("zipDownloadBtn").addEventListener("click", zipSelectedFilesDownload);
+  document.getElementById("selectAllFilesBtn").addEventListener("click", toggleSelectAllFiles);
+  document.getElementById("folderSelectAllBtn").addEventListener("click", toggleFolderUploadSelectAll);
+  document.getElementById("folderUploadCancelBtn").addEventListener("click", hideFolderUploadModal);
+  document.getElementById("folderUploadConfirmBtn").addEventListener("click", confirmFolderUpload);
+  document.getElementById("folderUploadList").addEventListener("change", function(e) {
+    var cb = e.target && e.target.closest ? e.target.closest(".fu-cb") : null;
+    if (cb) onFolderUploadCheckChange(cb);
+  });
 
   `);
 
@@ -3580,6 +3694,29 @@ function renderStoragePane(st) {
 var storageSettings = null;
 var editingSourceId = "";   // "" = 正在「添加」；否则是正在编辑的源 id
 
+// 存储源 provider logo（simpleicons 的 Cloudflare / Backblaze / MinIO 路径；AWS、通用 S3 用字标本）
+var SRC_LOGO_PATHS = {
+  cloudflare: "M16.5088 16.8447c.1475-.5068.0908-.9707-.1553-1.3154-.2246-.3164-.6045-.499-1.0615-.5205l-8.6592-.1123a.1559.1559 0 0 1-.1333-.0713c-.0283-.042-.0351-.0986-.021-.1553.0278-.084.1123-.1484.2036-.1562l8.7359-.1123c1.0351-.0489 2.1601-.8868 2.5537-1.9136l.499-1.3013c.0215-.0561.0293-.1128.0147-.168-.5625-2.5463-2.835-4.4453-5.5499-4.4453-2.5039 0-4.6284 1.6177-5.3876 3.8614-.4927-.3658-1.1187-.5625-1.794-.499-1.2026.119-2.1665 1.083-2.2861 2.2856-.0283.31-.0069.6128.0635.894C1.5683 13.171 0 14.7754 0 16.752c0 .1748.0142.3515.0352.5273.0141.083.0844.1475.1689.1475h15.9814c.0909 0 .1758-.0645.2032-.1553l.12-.4268zm2.7568-5.5634c-.0771 0-.1611 0-.2383.0112-.0566 0-.1054.0415-.127.0976l-.3378 1.1744c-.1475.5068-.0918.9707.1543 1.3164.2256.3164.6055.498 1.0625.5195l1.8437.1133c.0557 0 .1055.0263.1329.0703.0283.043.0351.1074.0214.1562-.0283.084-.1132.1485-.204.1553l-1.921.1123c-1.041.0488-2.1582.8867-2.5527 1.914l-.1406.3585c-.0283.0713.0215.1416.0986.1416h6.5977c.0771 0 .1474-.0489.169-.126.1122-.4082.1757-.837.1757-1.2803 0-2.6025-2.125-4.727-4.7344-4.727",
+  backblaze: "M9.3108.0003c.6527 1.3502 1.5666 4.0812-1.3887 7.1738-1.8096 1.8796-3.078 3.8487-2.3496 6.0644.3642 1.1037 1.1864 2.5079 2.8867 2.7852.6107.1008 1.3425-.0006 1.7403-.1406 2.4538-.8544 2.098-3.4138 1.5546-5.0469-.07-.2129-.1915-.7333-.2363-.9238-.3726-1.6023.776-2.6562 1.129-3.8047.028-.0925.0534-.1819.0702-.2715.042-.21.067-.423.0781-.6387 0-1.8264-.9882-2.6303-1.7754-3.5996C10.1794.5643 9.3107.0003 9.3107.0003Zm6.2754 6.0175s-.709.3366-1.2188.8829c-.4454.4818-.8635.8789-1.2949 1.8593-.028.14-.0518.2863-.0742.4375-.2325 1.6416 1.1473 3.1446.7187 5.1895-.112.535-.3554.7123-.7812 1.6367-.5098 1.1065-.383 2.588.3594 3.5293.6723.8488 1.879 1.2321 3.0527.9492 2.1065-.5042 3.0646-2.2822 2.8965-4.2851-.1317-1.58-.8154-2.7536-2.754-4.961-.9607-1.0925-1.6072-2.409-1.5624-3.4062.1373-1.2074.6582-1.832.6582-1.832zM4.8928 15.1936c-.0222.0145-.0439.0614-.0586.1602a.0469.0469 0 0 1-.0059.0195v.01c-.1148.5406-.1649 1.823.1153 2.9687.353 1.4427 1.4175 3.902 4.412 5.129 2.5184 1.0336 5.718.5411 7.8497-1.627.5294-.5435.408-.4897-.4883-.2012v-.002c-1.1121.3558-3.5182.5463-4.7676-1-1.5239-1.8852-.4302-3.3633-1.3574-3.1504-3.6164.8348-5.2667-1.4657-5.5469-2.1016-.0023-.002-.0857-.2487-.1523-.205z",
+  minio: "M13.2072.006c-.6216-.0478-1.2.1943-1.6211.582a2.15 2.15 0 0 0-.0938 3.0352l3.4082 3.5507a3.042 3.042 0 0 1-.664 4.6875l-.463.2383V7.2853a15.4198 15.4198 0 0 0-8.0174 10.4862v.0176l6.5487-3.3281v7.621L13.7794 24V13.6817l.8965-.4629a4.4432 4.4432 0 0 0 1.2207-7.0292l-3.371-3.5254a.7489.7489 0 0 1 .037-1.0547.7522.7522 0 0 1 1.0567.0371l.4668.4863-.006.0059 4.0704 4.2441a.0566.0566 0 0 0 .082 0 .06.06 0 0 0 0-.0703l-3.1406-5.1425-.1484.1425.1484-.1445C14.4945.3926 13.8287.0538 13.2072.006Zm-.9024 9.8652v2.9941l-4.1523 2.1484a13.9787 13.9787 0 0 1 2.7676-3.9277 14.1784 14.1784 0 0 1 1.3847-1.2148z"
+};
+// 按 S3 endpoint 域名判定提供商；内置 R2 固定 Cloudflare
+function storageProviderInfo(s) {
+  if (!s) return { key: "s3", name: "S3" };
+  if (s.type === "r2" || s.builtin || s.id === "r2") return { key: "cloudflare", name: "Cloudflare R2" };
+  var host = "";
+  try { host = new URL(String(s.endpoint || "")).hostname.toLowerCase(); } catch (e) { host = String(s.endpoint || "").toLowerCase(); }
+  if (host.indexOf("cloudflarestorage.com") >= 0) return { key: "cloudflare", name: "Cloudflare R2" };
+  if (host.indexOf("amazonaws.com") >= 0 || host.indexOf("aws.amazon.com") >= 0) return { key: "aws", name: "Amazon S3" };
+  if (host.indexOf("backblazeb2.com") >= 0) return { key: "backblaze", name: "Backblaze B2" };
+  if (host.indexOf("minio") >= 0) return { key: "minio", name: "MinIO" };
+  return { key: "s3", name: "S3 兼容存储" };
+}
+function storageProviderLogoSvg(p) {
+  if (p.key === "aws") return '<svg viewBox="0 0 48 28" aria-hidden="true"><text x="4" y="16" font-family="Arial,Helvetica,sans-serif" font-size="18" font-weight="700" fill="currentColor">aws</text><path d="M6 22c10 3.4 22 3.2 32-1.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M35 18.6l6 1.8-4.7 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  if (p.key === "s3") return '<svg viewBox="0 0 40 28" aria-hidden="true"><text x="3" y="21" font-family="Arial,Helvetica,sans-serif" font-size="20" font-weight="800" fill="currentColor">S3</text></svg>';
+  return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="' + (SRC_LOGO_PATHS[p.key] || "") + '"/></svg>';
+}
 function renderStorageSourceList() {
   var box = document.getElementById("storageSourceList");
   if (!box) return;
@@ -3595,12 +3732,12 @@ function renderStorageSourceList() {
     var s = srcs[i];
     var isTarget = targets.indexOf(s.id) >= 0;
     var usable = s.usable !== false;
+    var prov = storageProviderInfo(s);
     var bits = [];
     bits.push((s.files || 0) + " 个文件");
     bits.push(formatSize(s.bytes || 0));
     if (s.type === "s3") {
       if (s.bucket) bits.push(s.bucket);
-      if (s.endpoint) bits.push(s.endpoint);
     }
     html += '<div class="src-item">' +
       '<label class="src-check" title="勾选后新上传会写入这个源">' +
@@ -3622,6 +3759,9 @@ function renderStorageSourceList() {
           : '<button class="btn btn-outline btn-sm src-edit" data-src="' + escapeAttr(s.id) + '">编辑</button>' +
             '<button class="btn btn-outline btn-sm src-del" data-src="' + escapeAttr(s.id) + '">删除</button>') +
       '</div>' +
+      '<span class="src-logo logo-' + prov.key + '" title="' + escapeAttr(prov.name) + '" aria-hidden="true">' +
+        storageProviderLogoSvg(prov) +
+      '</span>' +
     '</div>';
   }
   box.innerHTML = html;
@@ -4741,6 +4881,17 @@ function setupDelegatedActions() {
     else if (act === "delete") { deleteFile(key, isFolder); }
     else if (act === "preview") showDetailView(key, false);
   });
+  main.addEventListener("change", function(e) {
+    var cb = e.target;
+    if (!cb || !cb.classList || !cb.classList.contains("file-select-cb")) return;
+    if (zipBusy) return;
+    var row = cb.closest ? cb.closest(".file-row") : null;
+    if (!row) return;
+    var key = row.getAttribute("data-key");
+    if (cb.checked) zipSelectedFiles[key] = fileZipMetaFromRow(row);
+    else delete zipSelectedFiles[key];
+    syncFileSelectionUI();
+  });
   `);
   // 触屏设备不弹自定义右键菜单（长按交给系统，操作统一走行内 ⋯ 菜单）；桌面右键正常打开
   js += block(String.raw`
@@ -4938,6 +5089,7 @@ function loadFiles(prefix) {
   currentPrefix = prefix;
   selectedFile = null;
   exitSearchMode();
+  clearFileSelection();
   var main = document.getElementById("mainContent");
   var seq = ++loadSeq;
   // 已有内容时不清空：等数据回来做「淡出 → 换内容 → 淡入」，避免闪一下 spinner
@@ -5127,8 +5279,11 @@ function rollText(el, text) {
   if (!cur || !next) { el.textContent = text; return; }
   var current = el._rollText === undefined ? cur.textContent : el._rollText;
   if (current === text) return;
+  if (el._digitTimer) { clearTimeout(el._digitTimer); el._digitTimer = null; }
+  el._digitActive = false;
   if (el._rollTimer) { clearTimeout(el._rollTimer); el._rollTimer = null; }
   // 归位：把可能残留的半个动画收掉
+  el.classList.remove("rolling");
   cur.style.transition = "none";
   next.style.transition = "none";
   cur.style.transform = "";
@@ -5141,6 +5296,7 @@ function rollText(el, text) {
   next.style.transition = "";
   el._rollText = text;
   if (reducedMotion()) { cur.textContent = text; return; }
+  if (el.id === "storageLabel") el.classList.add("rolling");
   var w1 = cur.offsetWidth;
   next.textContent = text;
   var w2 = next.offsetWidth;
@@ -5159,7 +5315,99 @@ function rollText(el, text) {
     void el.offsetWidth;
     cur.style.transition = "";
     next.style.transition = "";
+    el.classList.remove("rolling");
   }, 270);
+}
+
+// 立刻落定一个 rolltext 的文案（不播动画），同时清掉可能残留的整字滚动/逐位滚动状态
+function setRollTextInstant(txt, text) {
+  if (!txt) return;
+  if (txt._rollTimer) { clearTimeout(txt._rollTimer); txt._rollTimer = null; }
+  if (txt._digitTimer) { clearTimeout(txt._digitTimer); txt._digitTimer = null; }
+  txt._digitActive = false;
+  var cur = txt.querySelector(".rt-cur");
+  var next = txt.querySelector(".rt-next");
+  if (cur && next) {
+    cur.style.transition = "none";
+    next.style.transition = "none";
+    cur.style.transform = "";
+    next.style.transform = "";
+    next.textContent = "";
+    cur.textContent = text;
+    txt.style.width = "";
+    txt._rollText = text;
+    void txt.offsetWidth;
+    cur.style.transition = "";
+    next.style.transition = "";
+  } else {
+    txt.textContent = text;
+  }
+  txt.classList.remove("rolling");
+}
+
+// 百分比数字逐位滚动：从右往左（个位 → 十位 → 百位），每位滚完下一位才开始。
+var DIGIT_ROLL_MS = 150;
+var DIGIT_ROLL_GAP = 20;
+function rollDigits(el, text) {
+  if (!el) return;
+  text = String(text);
+  var cur = el.querySelector(".rt-cur");
+  if (!cur) { el.textContent = text; return; }
+  var prev = el._rollText === undefined ? cur.textContent : el._rollText;
+  if (prev === text) return;
+  if (el._rollTimer) { clearTimeout(el._rollTimer); el._rollTimer = null; }
+  if (el._digitTimer) { clearTimeout(el._digitTimer); el._digitTimer = null; }
+  var next = el.querySelector(".rt-next");
+  if (next) { next.style.transition = "none"; next.style.transform = ""; next.textContent = ""; next.style.transition = ""; }
+  cur.style.transition = "none";
+  cur.style.transform = "";
+  if (reducedMotion() || !/^[0-9]+$/.test(String(prev)) || !/^[0-9]+$/.test(text)) {
+    el._digitActive = false;
+    el.style.width = "";
+    cur.style.transition = "";
+    cur.textContent = text;
+    el._rollText = text;
+    return;
+  }
+  var oldStr = String(prev);
+  var newStr = text;
+  var n = Math.max(oldStr.length, newStr.length);
+  while (oldStr.length < n) oldStr = "0" + oldStr;
+  while (newStr.length < n) newStr = "0" + newStr;
+  var w1 = el.offsetWidth;
+  var html = "";
+  var maxDelay = 0;
+  for (var i = 0; i < n; i++) {
+    var fromRight = n - 1 - i;
+    if (oldStr.charAt(i) === newStr.charAt(i)) {
+      html += '<span class="d-col">' + newStr.charAt(i) + '</span>';
+    } else {
+      var delay = fromRight * (DIGIT_ROLL_MS + DIGIT_ROLL_GAP);
+      if (delay > maxDelay) maxDelay = delay;
+      html += '<span class="d-col"><span class="d-old" style="transition-delay:' + delay + 'ms">' + oldStr.charAt(i) + '</span><span class="d-new" style="transition-delay:' + delay + 'ms">' + newStr.charAt(i) + '</span></span>';
+    }
+  }
+  el.style.width = "";
+  cur.innerHTML = html;
+  el._digitActive = true;
+  el._rollText = text;
+  var w2 = el.offsetWidth;
+  el.style.width = Math.max(w1, w2) + "px";
+  void cur.offsetWidth;
+  cur.style.transition = "";
+  var olds = cur.querySelectorAll(".d-old");
+  var news = cur.querySelectorAll(".d-new");
+  for (var j = 0; j < olds.length; j++) {
+    olds[j].style.transform = "translateY(-100%)";
+    news[j].style.transform = "translateY(-100%)";
+  }
+  el._digitTimer = setTimeout(function() {
+    el._digitTimer = null;
+    el._digitActive = false;
+    el.style.width = "";
+    cur.textContent = text;
+    el._rollText = text;
+  }, maxDelay + DIGIT_ROLL_MS + 30);
 }
 
 function setUploadBarTitle(t) {
@@ -5172,7 +5420,7 @@ function setUploadPercent(pct) {
   var fill = document.getElementById("storageBarFill");
   if (fill) fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
   // 只滚数字：百分号是独立的固定元素，不跟着上下滑动
-  rollText(document.getElementById("storageText"), String(Math.round(pct)));
+  rollDigits(document.getElementById("storageText"), String(Math.round(pct)));
 }
 
 function beginUploadBar() {
@@ -5181,25 +5429,8 @@ function beginUploadBar() {
   if (bar) bar.classList.add("uploading");
   barMode = "upload";
   rollText(document.getElementById("storageLabel"), "上传");
-  // 从「102.9 MB / 1.0 GB」直接切到「0」：先硬切掉旧文案，免得上传百分比被撑成存储用量那么宽
-  var txt = document.getElementById("storageText");
-  if (txt) {
-    var cur = txt.querySelector(".rt-cur");
-    var next = txt.querySelector(".rt-next");
-    if (cur && next) {
-      cur.style.transition = "none";
-      next.style.transition = "none";
-      cur.style.transform = "";
-      next.style.transform = "";
-      next.textContent = "";
-      cur.textContent = "0";
-      txt.style.width = "";
-      txt._rollText = "0";
-      void txt.offsetWidth;
-      cur.style.transition = "";
-      next.style.transition = "";
-    }
-  }
+  // 从「102.9 MB / 1.0 GB」直接切到「0」：先硬切掉旧文案，免得百分比被撑成存储用量那么宽
+  setRollTextInstant(document.getElementById("storageText"), "0");
   var pct = document.getElementById("storagePct");
   if (pct) pct.classList.remove("hidden");
   setUploadPercent(0);
@@ -5229,24 +5460,7 @@ function beginDownloadBar() {
   barMode = "download";
   rollText(document.getElementById("storageLabel"), "下载");
   // 从「102.9 MB / 1.0 GB」直接切到「0」：先硬切掉旧文案（同 beginUploadBar）
-  var txt = document.getElementById("storageText");
-  if (txt) {
-    var cur = txt.querySelector(".rt-cur");
-    var next = txt.querySelector(".rt-next");
-    if (cur && next) {
-      cur.style.transition = "none";
-      next.style.transition = "none";
-      cur.style.transform = "";
-      next.style.transform = "";
-      next.textContent = "";
-      cur.textContent = "0";
-      txt.style.width = "";
-      txt._rollText = "0";
-      void txt.offsetWidth;
-      cur.style.transition = "";
-      next.style.transition = "";
-    }
-  }
+  setRollTextInstant(document.getElementById("storageText"), "0");
   var pct = document.getElementById("storagePct");
   if (pct) pct.classList.remove("hidden");
   setDownloadPercent(0);
@@ -5256,7 +5470,7 @@ function setDownloadPercent(pct) {
   if (barMode !== "download") return;
   var fill = document.getElementById("storageBarFill");
   if (fill) fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
-  rollText(document.getElementById("storageText"), String(Math.round(pct)));
+  rollDigits(document.getElementById("storageText"), String(Math.round(pct)));
 }
 
 function endDownloadBar() {
@@ -5264,6 +5478,37 @@ function endDownloadBar() {
   if (downloadCount > 0) return;
   var bar = document.getElementById("storageBar");
   if (bar) { bar.classList.remove("downloading"); bar.title = ""; }
+  barMode = "storage";
+  var pctEl = document.getElementById("storagePct");
+  if (pctEl) pctEl.classList.add("hidden");
+  rollText(document.getElementById("storageLabel"), "存储");
+  loadStorage(true);
+}
+
+// ===== 打包下载进度条：文案「存储」→「合并」；结束后回存储 =====
+var mergeCount = 0;
+function beginMergeBar() {
+  mergeCount++;
+  var bar = document.getElementById("storageBar");
+  if (bar) bar.classList.add("merging");
+  barMode = "merge";
+  rollText(document.getElementById("storageLabel"), "合并");
+  setRollTextInstant(document.getElementById("storageText"), "0");
+  var pct = document.getElementById("storagePct");
+  if (pct) pct.classList.remove("hidden");
+  setMergePercent(0);
+}
+function setMergePercent(pct) {
+  if (barMode !== "merge") return;
+  var fill = document.getElementById("storageBarFill");
+  if (fill) fill.style.width = Math.max(0, Math.min(100, pct)) + "%";
+  rollDigits(document.getElementById("storageText"), String(Math.round(pct)));
+}
+function endMergeBar() {
+  mergeCount = Math.max(0, mergeCount - 1);
+  if (mergeCount > 0) return;
+  var bar = document.getElementById("storageBar");
+  if (bar) { bar.classList.remove("merging"); bar.title = ""; }
   barMode = "storage";
   var pctEl = document.getElementById("storagePct");
   if (pctEl) pctEl.classList.add("hidden");
@@ -5400,23 +5645,25 @@ document.addEventListener("click", function(e) {
   downloadWithProgress(href, name, size);
 }, true);
 
-function uploadFiles(fileList) {
+function uploadFiles(fileList, uploadPrefix) {
+  if (barMode === "merge") { showToast("正在打包下载，请稍后再上传", "info"); return; }
+  var dest = uploadPrefix === undefined ? currentPrefix : uploadPrefix;
   var THRESHOLD = 95 * 1024 * 1024;
   var small = [], large = [];
   for (var i = 0; i < fileList.length; i++) {
     if (fileList[i].size >= THRESHOLD) large.push(fileList[i]);
     else small.push(fileList[i]);
   }
-  if (small.length > 0) uploadSmallFiles(small);
-  if (large.length > 0) uploadLargeFiles(large, 0);
+  if (small.length > 0) uploadSmallFiles(small, dest);
+  if (large.length > 0) uploadLargeFiles(large, 0, dest);
 }
 
-function uploadSmallFiles(fileList) {
+function uploadSmallFiles(fileList, prefix) {
   var formData = new FormData();
   for (var i = 0; i < fileList.length; i++) {
     formData.append("file", fileList[i]);
   }
-  if (currentPrefix) formData.append("prefix", currentPrefix);
+  if (prefix) formData.append("prefix", prefix);
 
   beginUploadBar();
   setUploadBarTitle("正在上传 " + fileList.length + " 个文件");
@@ -5459,15 +5706,15 @@ function uploadSmallFiles(fileList) {
 
   // 大文件分片上传（≥25MB）：每片 50MB，绕过 Workers 100MB 请求体限制
   js += block(String.raw`
-function uploadLargeFiles(list, idx) {
+function uploadLargeFiles(list, idx, prefix) {
   if (idx === 0) beginUploadBar();
   if (idx >= list.length) { endUploadBar(); return; }
   var file = list[idx];
   setUploadBarTitle("正在上传 " + file.name + "（" + (idx + 1) + "/" + list.length + "）");
   setUploadPercent(0);
-  uploadFileMultipart(file, currentPrefix).then(function() {
+  uploadFileMultipart(file, prefix).then(function() {
     loadFiles(currentPrefix);
-    uploadLargeFiles(list, idx + 1);
+    uploadLargeFiles(list, idx + 1, prefix);
   }).catch(function() {
     // 失败原因由 uploadFileMultipart 统一提示（那里知道是不是网络问题、能不能续传）
     endUploadBar();
@@ -5907,6 +6154,386 @@ if (window.ResizeObserver) {
   });
 }
 
+// ===== 首页多选 / 批量 ZIP 打包 =====
+function fileZipMetaFromRow(row) {
+  var key = row.getAttribute("data-key") || "";
+  var name = row.getAttribute("data-name") || key.split("/").pop() || "download";
+  return {
+    key: key, name: name,
+    size: Number(row.getAttribute("data-size")) || 0,
+    src: row.getAttribute("data-src") || storageSrc,
+    zipPath: searchActive ? key : name
+  };
+}
+function syncFileSelectionUI() {
+  var main = document.getElementById("mainContent");
+  var n = Object.keys(zipSelectedFiles).length;
+  if (main) {
+    var rows = main.querySelectorAll(".file-row");
+    for (var i = 0; i < rows.length; i++) {
+      var row = rows[i];
+      if (row.getAttribute("data-type") !== "file") continue;
+      var on = !!zipSelectedFiles[row.getAttribute("data-key")];
+      row.classList.toggle("selected", on);
+      var cb = row.querySelector(".file-select-cb");
+      if (cb) { cb.checked = on; cb.disabled = zipBusy; }
+    }
+  }
+  var btn = document.getElementById("zipDownloadBtn");
+  var label = document.getElementById("zipBtnLabel");
+  if (btn) {
+    btn.disabled = n === 0 || zipBusy;
+    btn.title = zipBusy ? "正在打包…" : (n ? "打包下载已选的 " + n + " 个文件" : "先勾选要打包的文件");
+  }
+  if (label) label.textContent = zipBusy ? "正在打包…" : (n ? "打包下载（" + n + "）" : "打包下载");
+  var allBtn = document.getElementById("selectAllFilesBtn");
+  if (allBtn) {
+    var boxes = main ? main.querySelectorAll(".file-select-cb") : [];
+    var allOn = boxes.length > 0;
+    for (var j = 0; j < boxes.length; j++) if (!boxes[j].checked) { allOn = false; break; }
+    allBtn.disabled = zipBusy || !boxes.length;
+    allBtn.textContent = allOn ? "取消全选" : "全选";
+    allBtn.title = allOn ? "取消选择当前列表中的全部文件" : "选择当前列表中的全部文件";
+  }
+}
+function clearFileSelection() {
+  zipSelectedFiles = {};
+  syncFileSelectionUI();
+}
+function toggleSelectAllFiles() {
+  if (zipBusy) return;
+  var main = document.getElementById("mainContent");
+  if (!main) return;
+  var rows = main.querySelectorAll(".file-row");
+  var allOn = true, files = [];
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i].getAttribute("data-type") !== "file") continue;
+    files.push(rows[i]);
+    if (!zipSelectedFiles[rows[i].getAttribute("data-key")]) allOn = false;
+  }
+  if (!files.length) return;
+  zipSelectedFiles = {};
+  if (!allOn) {
+    for (var j = 0; j < files.length; j++) {
+      var m = fileZipMetaFromRow(files[j]);
+      zipSelectedFiles[m.key] = m;
+    }
+  }
+  syncFileSelectionUI();
+}
+function zipStampNow() {
+  var d = new Date();
+  function p(n) { return (n < 10 ? "0" : "") + n; }
+  return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + "-" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
+}
+function zipSelectedFilesDownload() {
+  if (zipBusy) return;
+  if (barMode !== "storage") { showToast("有传输正在进行，请稍后再打包", "info"); return; }
+  var keys = Object.keys(zipSelectedFiles);
+  if (!keys.length) { showToast("请先勾选要打包的文件", "info"); return; }
+  var items = keys.map(function(k) { return zipSelectedFiles[k]; });
+  zipBusy = true;
+  syncFileSelectionUI();
+  beginMergeBar();
+  var totalBytes = 0;
+  for (var i = 0; i < items.length; i++) totalBytes += Number(items[i].size) || 0;
+  var doneBytes = 0, doneFiles = 0;
+  var pctNow = function() {
+    var p;
+    if (totalBytes > 0) p = Math.min(85, doneBytes / totalBytes * 85);
+    else p = items.length ? (doneFiles / items.length * 85) : 85;
+    setMergePercent(p);
+  };
+  loadScriptOnce(PREVIEW_LIBS.docx[0]).then(function() {
+    if (!window.JSZip) throw new Error("JSZip 未加载");
+    return window.JSZip;
+  }).then(function(JSZip) {
+    var zip = new JSZip();
+    var chain = Promise.resolve();
+    items.forEach(function(item) {
+      chain = chain.then(function() {
+        var url = "/api/file/" + encodeURIComponent(item.key) + "?src=" + encodeURIComponent(item.src || storageSrc);
+        return apiFetch(url).then(function(r) {
+          if (!r.ok) throw new Error("读取 " + item.name + " 失败（HTTP " + r.status + "）");
+          if (!r.body || !r.body.getReader) {
+            return r.arrayBuffer().then(function(buf) {
+              doneBytes += buf.byteLength; doneFiles++;
+              zip.file(item.zipPath || item.name, buf);
+              pctNow();
+            });
+          }
+          var reader = r.body.getReader();
+          var chunks = [], got = 0;
+          function pump() {
+            return reader.read().then(function(res) {
+              if (res.done) {
+                var out = new Uint8Array(got), off = 0;
+                for (var c = 0; c < chunks.length; c++) { out.set(chunks[c], off); off += chunks[c].length; }
+                zip.file(item.zipPath || item.name, out);
+                doneFiles++; pctNow();
+                return;
+              }
+              chunks.push(res.value); got += res.value.length; doneBytes += res.value.length;
+              pctNow();
+              return pump();
+            });
+          }
+          return pump();
+        });
+      });
+    });
+    return chain.then(function() {
+      return zip.generateAsync({ type: "blob", compression: "STORE" }, function(meta) {
+        setMergePercent(85 + (Number(meta.percent) || 0) * 0.15);
+      });
+    });
+  }).then(function(blob) {
+    setMergePercent(100);
+    var base = currentPrefix ? currentPrefix.replace(/\/$/, "").split("/").pop() : "Fireank-Files";
+    saveDownloadBlob(blob, (base || "Fireank-Files") + "-" + zipStampNow() + ".zip");
+    showToast("已打包 " + items.length + " 个文件", "success");
+    endMergeBar();
+  }).catch(function(err) {
+    showToast("打包失败：" + ((err && err.message) || "网络错误"), "error");
+    endMergeBar();
+  }).then(function() {
+    zipBusy = false;
+    syncFileSelectionUI();
+  });
+}
+
+// ===== 文件夹上传：选择页 + 目录树勾选 =====
+function openFolderUploadPicker(fileList) {
+  var raw = [];
+  for (var i = 0; i < fileList.length; i++) raw.push(fileList[i]);
+  if (!raw.length) { showToast("所选文件夹里没有可上传的文件", "info"); return; }
+  var files = [], dirSet = {};
+  for (var j = 0; j < raw.length; j++) {
+    var f = raw[j];
+    var rel = String(f.webkitRelativePath || f.name || "").replace(/^\/+/, "");
+    if (!rel) continue;
+    var parts = rel.split("/"), safe = [];
+    for (var p = 0; p < parts.length; p++) {
+      if (parts[p] && parts[p] !== "." && parts[p] !== "..") safe.push(parts[p]);
+    }
+    if (!safe.length) continue;
+    var r = safe.join("/"), dir = "";
+    if (safe.length > 1) {
+      for (var d = 1; d < safe.length; d++) dirSet[safe.slice(0, d).join("/")] = true;
+      dir = safe.slice(0, safe.length - 1).join("/");
+    }
+    files.push({ file: f, rel: r, name: safe[safe.length - 1], dir: dir, size: f.size || 0 });
+  }
+  if (!files.length) { showToast("所选文件夹里没有可上传的文件", "info"); return; }
+  var dirs = Object.keys(dirSet).sort(function(a, b) {
+    return a.split("/").length - b.split("/").length || a.localeCompare(b);
+  });
+  showFolderUploadPicker(files, dirs);
+}
+function showFolderUploadPicker(files, dirs) {
+  folderUploadState = { files: files, dirs: dirs, selFiles: {}, selDirs: {}, destPrefix: currentPrefix };
+  renderFolderUploadPicker();
+  openModalOverlay(document.getElementById("folderUploadModal"));
+}
+// 桌面 Chrome / Edge 的目录选择器能遍历空文件夹（webkitdirectory 的 FileList 看不到空目录）
+function walkDirectoryHandle(handle, relPath, outFiles, outDirs) {
+  outDirs.push(relPath);
+  var iter = handle.values();
+  function next() {
+    return iter.next().then(function(res) {
+      if (res.done) return;
+      var child = res.value;
+      var childPath = relPath + "/" + child.name;
+      if (child.kind === "directory") return walkDirectoryHandle(child, childPath, outFiles, outDirs).then(next);
+      if (child.kind === "file") {
+        return child.getFile().then(function(file) {
+          var parts = childPath.split("/");
+          outFiles.push({
+            file: file, rel: childPath, name: parts[parts.length - 1],
+            dir: parts.slice(0, parts.length - 1).join("/"), size: file.size || 0
+          });
+          return next();
+        });
+      }
+      return next();
+    });
+  }
+  return next();
+}
+function chooseFolderUpload() {
+  if (typeof window.showDirectoryPicker === "function") {
+    window.showDirectoryPicker().then(function(handle) {
+      var files = [], dirs = [];
+      return walkDirectoryHandle(handle, handle.name, files, dirs).then(function() {
+        showFolderUploadPicker(files, dirs);
+      });
+    }).catch(function(err) {
+      if (err && err.name === "AbortError") return;
+      showToast("读取文件夹失败：" + ((err && err.message) || err), "error");
+    });
+    return;
+  }
+  var inp = document.getElementById("folderInput");
+  if (inp) inp.click();
+}
+function renderFolderUploadPicker() {
+  var st = folderUploadState;
+  if (!st) return;
+  var dest = document.getElementById("folderUploadDest");
+  if (dest) dest.textContent = "上传到：" + (st.destPrefix ? "/" + st.destPrefix.replace(/\/$/, "") : "/ 根目录");
+  var dirChildren = {}, dirFiles = {};
+  st.dirs.forEach(function(dp) {
+    var cut = dp.lastIndexOf("/"), par = cut >= 0 ? dp.slice(0, cut) : "";
+    (dirChildren[par] = dirChildren[par] || []).push(dp);
+  });
+  st.files.forEach(function(f, idx) {
+    var par = f.dir || "";
+    (dirFiles[par] = dirFiles[par] || []).push(idx);
+  });
+  function rowsFor(dirPath) {
+    var h = "";
+    if (dirPath) {
+      var depth = dirPath.split("/").length - 1;
+      var checked = !!st.selDirs[dirPath];
+      h += '<div class="fu-row fu-dir" style="padding-left:' + (12 + depth * 18) + 'px">' +
+        '<input type="checkbox" class="fu-cb" data-kind="dir" data-path="' + escapeAttr(dirPath) + '"' + (checked ? " checked" : "") + ' aria-label="选择文件夹 ' + escapeAttr(dirPath) + '">' +
+        '<span class="fu-ico">' + getFolderIcon(16) + '</span>' +
+        '<span class="fu-name" title="' + escapeAttr(dirPath + "/") + '">' + escapeHtml(dirPath.split("/").pop()) + '/</span>' +
+        '<span class="fu-size">文件夹</span>' +
+        '</div>';
+    }
+    var kids = dirChildren[dirPath] || [];
+    for (var k = 0; k < kids.length; k++) h += rowsFor(kids[k]);
+    var fis = dirFiles[dirPath] || [];
+    for (var m = 0; m < fis.length; m++) {
+      var fi = fis[m], f = st.files[fi];
+      var fd = f.dir ? f.dir.split("/").length : 0;
+      h += '<div class="fu-row fu-file" style="padding-left:' + (12 + fd * 18) + 'px">' +
+        '<input type="checkbox" class="fu-cb" data-kind="file" data-idx="' + fi + '"' + (st.selFiles[fi] ? " checked" : "") + ' aria-label="选择文件 ' + escapeAttr(f.rel) + '">' +
+        '<span class="fu-ico">' + getFileIcon(f.name, 16) + '</span>' +
+        '<span class="fu-name" title="' + escapeAttr(f.rel) + '">' + escapeHtml(f.name) + '</span>' +
+        '<span class="fu-size">' + formatSize(f.size) + '</span>' +
+        '</div>';
+    }
+    return h;
+  }
+  var list = document.getElementById("folderUploadList");
+  if (list) list.innerHTML = rowsFor("") || '<div class="fu-empty">没有可上传的文件</div>';
+  syncFolderUploadUI();
+}
+function syncFolderUploadUI() {
+  var st = folderUploadState;
+  if (!st) return;
+  var boxes = document.querySelectorAll("#folderUploadList .fu-cb");
+  for (var i = 0; i < boxes.length; i++) {
+    var cb = boxes[i];
+    cb.checked = cb.getAttribute("data-kind") === "dir" ? !!st.selDirs[cb.getAttribute("data-path")] : !!st.selFiles[cb.getAttribute("data-idx")];
+  }
+  var nf = Object.keys(st.selFiles).length, nd = Object.keys(st.selDirs).length;
+  var cnt = document.getElementById("folderUploadCount");
+  if (cnt) cnt.textContent = "已选 " + nf + " / " + st.files.length + " 个文件" + (nd ? " · " + nd + " 个文件夹" : "");
+  var allBtn = document.getElementById("folderSelectAllBtn");
+  var allOn = st.files.length + st.dirs.length > 0 && nf === st.files.length && nd === st.dirs.length;
+  if (allBtn) allBtn.textContent = allOn ? "取消全选" : "全选";
+  var ok = document.getElementById("folderUploadConfirmBtn");
+  if (ok) ok.disabled = (nf + nd) === 0;
+}
+function onFolderUploadCheckChange(cb) {
+  var st = folderUploadState;
+  if (!st) return;
+  var checked = !!cb.checked;
+  if (cb.getAttribute("data-kind") === "dir") {
+    var path = cb.getAttribute("data-path") || "";
+    if (checked) {
+      st.dirs.forEach(function(p) { if (p === path || p.indexOf(path + "/") === 0) st.selDirs[p] = true; });
+      st.files.forEach(function(f, idx) { if (f.dir === path || f.dir.indexOf(path + "/") === 0) st.selFiles[idx] = true; });
+    } else {
+      delete st.selDirs[path];
+      st.dirs.forEach(function(p) { if (p.indexOf(path + "/") === 0) delete st.selDirs[p]; });
+      st.files.forEach(function(f, idx) { if (f.dir === path || f.dir.indexOf(path + "/") === 0) delete st.selFiles[idx]; });
+    }
+  } else {
+    var idx = cb.getAttribute("data-idx");
+    if (checked) {
+      st.selFiles[idx] = true;
+      var d = st.files[idx].dir;
+      while (d) { st.selDirs[d] = true; var cut = d.lastIndexOf("/"); d = cut >= 0 ? d.slice(0, cut) : ""; }
+    } else {
+      delete st.selFiles[idx];
+    }
+  }
+  syncFolderUploadUI();
+}
+function toggleFolderUploadSelectAll() {
+  var st = folderUploadState;
+  if (!st) return;
+  var nf = Object.keys(st.selFiles).length, nd = Object.keys(st.selDirs).length;
+  var allOn = nf === st.files.length && nd === st.dirs.length;
+  st.selFiles = {}; st.selDirs = {};
+  if (!allOn) {
+    st.files.forEach(function(_, i) { st.selFiles[i] = true; });
+    st.dirs.forEach(function(p) { st.selDirs[p] = true; });
+  }
+  syncFolderUploadUI();
+}
+function hideFolderUploadModal() {
+  closeModalOverlay(document.getElementById("folderUploadModal"));
+  folderUploadState = null;
+}
+function confirmFolderUpload() {
+  var st = folderUploadState;
+  if (!st) return;
+  var chosenFiles = [], chosenDirs = [];
+  st.files.forEach(function(f, idx) { if (st.selFiles[idx]) chosenFiles.push(f); });
+  st.dirs.forEach(function(p) { if (st.selDirs[p]) chosenDirs.push(p); });
+  if (!chosenFiles.length && !chosenDirs.length) { showToast("请先勾选要上传的文件或文件夹", "info"); return; }
+  if (!chosenFiles.length && currentRole !== "admin") {
+    showToast("空文件夹需要管理员权限；请至少勾选一个文件", "error"); return;
+  }
+  var dest = st.destPrefix || "";
+  closeModalOverlay(document.getElementById("folderUploadModal"));
+  folderUploadState = null;
+  var startFiles = function() {
+    if (!chosenFiles.length) {
+      showToast("文件夹已创建", "success");
+      if (currentPrefix === dest) loadFiles(dest);
+      return;
+    }
+    var cloned = [];
+    for (var i = 0; i < chosenFiles.length; i++) {
+      var f = chosenFiles[i].file;
+      cloned.push(new File([f], chosenFiles[i].rel, {
+        type: f.type || "application/octet-stream",
+        lastModified: f.lastModified || Date.now()
+      }));
+    }
+    uploadFiles(cloned, dest);
+  };
+  if (currentRole === "admin" && chosenDirs.length) {
+    var idx = 0;
+    var mk = function() {
+      if (idx >= chosenDirs.length) { startFiles(); return; }
+      var dp = chosenDirs[idx++];
+      apiFetch("/api/mkdir", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: dp, prefix: dest })
+      }).then(function(r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      }).then(function(data) {
+        if (!data.success) throw new Error(data.error || "创建失败");
+        mk();
+      }).catch(function(err) {
+        showToast("创建文件夹失败：" + ((err && err.message) || err), "error");
+      });
+    };
+    mk();
+  } else {
+    startFiles();
+  }
+}
+
 function renderFileList(items, headHtml) {
   var main = document.getElementById("mainContent");
   var html = "";
@@ -5940,6 +6567,7 @@ function renderFileList(items, headHtml) {
   js += '  html += \'</div>\';\n';
   js += '  main.innerHTML = html;\n';
   js += '  syncStickyOffset();\n';
+  js += '  syncFileSelectionUI();\n';
   js += '}\n';
 
   js += block(String.raw`
@@ -5951,14 +6579,18 @@ function renderFileRow(item, isFolder, idx) {
   var name = escapeHtml(item.name);
   // 错峰入场序号：超过 12 行就都算第 12 行，避免大目录一行一行慢慢冒出来
   var wave = typeof idx === "number" ? Math.min(idx, 12) : 0;
+  var isSel = !isFolder && !!zipSelectedFiles[item.key];
   var ownerTag = (currentRole === "admin" && item.owner) ? ' <span style="font-size:11px;color:#484f58;">(' + escapeHtml(item.owner) + ')</span>' : "";
   var parentTag = item.parent ? ' <span class="row-parent">' + escapeHtml(item.parent === "/" ? "根目录" : item.parent) + '</span>' : "";
   `);
 
   // 行内不再内联 onclick/oncontextmenu：统一 data-key + 事件委托（防文件名 XSS）
   js += block(String.raw`
-  var row = '<div class="file-row" data-key="' + escapeAttr(item.key) + '" data-type="' + (isFolder ? "folder" : "file") + '" style="--i:' + wave + '">';
-  row += '<div class="file-name"><span class="icon">' + icon + '</span><a class="name-text js-open" href="#">' + name + '</a>' + ownerTag + parentTag + '</div>';
+  var check = isFolder
+    ? '<span class="file-select-gap" aria-hidden="true"></span>'
+    : '<label class="file-select" title="选择此文件"><input type="checkbox" class="file-select-cb"' + (isSel ? " checked" : "") + ' aria-label="选择 ' + escapeAttr(item.name) + '"></label>';
+  var row = '<div class="file-row' + (isSel ? " selected" : "") + '" data-key="' + escapeAttr(item.key) + '" data-type="' + (isFolder ? "folder" : "file") + '" data-src="' + escapeAttr(item.src || storageSrc) + '" data-name="' + escapeAttr(item.name) + '" data-size="' + (Number(item.size) || 0) + '" style="--i:' + wave + '">';
+  row += '<div class="file-name">' + check + '<span class="icon">' + icon + '</span><a class="name-text js-open" href="#">' + name + '</a>' + ownerTag + parentTag + '</div>';
   row += '<div class="file-type">' + escapeHtml(typeStr) + '</div>';
   row += '<div class="file-size">' + sizeStr + '</div>';
   row += '<div class="file-date">' + dateStr + '</div>';
@@ -6041,6 +6673,7 @@ function onSearchInput() {
 }
 function runSearch(q) {
   searchActive = true;
+  clearFileSelection();
   var main = document.getElementById("mainContent");
   main.innerHTML = '<div class="loading"><div class="spinner"></div><p style="margin-top:16px;">正在搜索...</p></div>';
   var bc = document.getElementById("breadcrumb");

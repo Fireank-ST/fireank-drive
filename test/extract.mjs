@@ -264,9 +264,9 @@ console.log((/function switchStorageSource[\s\S]{0,400}loadFiles\(currentPrefix\
 console.log((clientJs.includes('params.set("src", storageSrc)') ? 'OK   ' : 'FAIL ') + '★ /api/files 带 src');
 console.log((clientJs.includes('function withSrc') && /withSrc\("\/api\/file\//.test(clientJs)
   ? 'OK   ' : 'FAIL ') + '★ 下载链接带 src');
-// 移动端样式只能有一个 (max-width:768px) 块（重复会让移动端样式错乱）
+// 移动端样式有两个必要的媒体块：基础响应式布局 + 毛玻璃块末尾的手机降级（必须排在 glass 规则之后才能覆盖）
 const media768 = (html.match(/@media\s*\(max-width:768px\)/g) || []).length;
-console.log((media768 === 1 ? 'OK   ' : 'FAIL ') + '只有一个 @media(max-width:768px) 块（实际 ' + media768 + ' 个）');
+console.log((media768 === 2 ? 'OK   ' : 'FAIL ') + '移动端基础布局 + 毛玻璃降级两个 @media(max-width:768px) 块（实际 ' + media768 + ' 个）');
 // 前端块里不能出现反引号 / ${（会被外层 String.raw 吞掉）
 console.log((!/\$\{/.test(clientJs) ? 'OK   ' : 'FAIL ') + 'client JS 里没有模板插值 ${');
 // S3 相关实现细节（后端源码断言）
@@ -399,8 +399,10 @@ console.log((clientJs.includes('a.displayMode === "glass" ? "glass" : "default"'
 console.log((html.includes('id="glassThickness"') && html.includes('id="glassThicknessRow"') && html.includes('type="range"') && html.includes('玻璃厚度') ? 'OK   ' : 'MISS ') + '外观面板有玻璃厚度滑块（仅毛玻璃模式显示）');
 console.log((html.includes('--glass-t:50;') && html.includes('--glass-d:calc(.35 + var(--glass-t,50) * .013)') && html.includes('--glass-blur-k:calc(.55 + var(--glass-t,50) * .009)') && html.includes('--glass-glow-k:calc(1 - max(0, var(--glass-t,50) - 50) * .008)') && html.includes('rgba(18,20,30,calc(.34 * var(--glass-d)))') && html.includes('rgba(255,255,255,calc(.035 * var(--glass-d)))') ? 'OK   ' : 'MISS ') + '玻璃厚度 → --glass-d / --glass-blur-k / --glass-glow-k 同时接通');
 console.log((html.includes('backdrop-filter:blur(calc(34px * var(--glass-blur-k))) saturate(180%);') && html.includes('backdrop-filter:blur(calc(16px * var(--glass-blur-k))) saturate(150%);') ? 'OK   ' : 'MISS ') + '毛玻璃各层 blur 半径随厚度缩放（calc * --glass-blur-k）');
-console.log((html.includes('html[data-display-mode="glass"] body{background:transparent;color:#f1f4f9;}') && !html.includes('html[data-display-mode="glass"] body{\n  background:') ? 'OK   ' : 'MISS ') + '★ 玻璃背景挂在根元素 html（滚动到底不再露纯色底）');
-console.log((html.includes('html[data-display-mode="glass"]{background:#0c0e15;}') && html.includes('.glass-range::-webkit-slider-thumb') && html.includes('.glass-thickness[hidden]{display:none;}') && html.includes('.glass-range:focus-visible::-webkit-slider-thumb') ? 'OK   ' : 'MISS ') + '厚度滑块样式 / 焦点环 + 回退时 html 背景实色');
+console.log((html.includes('html[data-display-mode="glass"] body{background:transparent;color:#f1f4f9;position:relative;z-index:0;}') && html.includes('html[data-display-mode="glass"] body::before{') && html.includes('position:fixed;') && html.includes('z-index:-1;') && !html.includes('background-attachment:fixed') ? 'OK   ' : 'MISS ') + '★ 玻璃背景光晕改为 fixed 伪元素（只合成一次；滚动到底不再露纯色底）');
+console.log((html.includes('html[data-display-mode="glass"]{background:#0c0e15;}') && html.includes('.glass-range::-webkit-slider-thumb') && html.includes('.glass-thickness[hidden]{display:none;}') && !html.includes('.glass-range:focus-visible') && html.includes('.glass-thickness-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;}') ? 'OK   ' : 'MISS ') + '厚度滑块：标签与滑块间距加大 / 无 focus 高亮框 + 回退时 html 背景实色');
+console.log(((html.match(/html\[data-display-mode="glass"\] body::before\{display:none;\}/g) || []).length >= 3 ? 'OK   ' : 'MISS ') + '无障碍回退（降低透明度 / 不支持 backdrop-filter / 高对比）同时隐藏固定光晕层');
+console.log((html.includes('@media (max-width:768px){\n  /* 缩小虚化半径') && html.includes('html[data-display-mode="glass"] .file-list-edge{display:none;}') && html.includes('html[data-display-mode="glass"] .file-row{animation:none;}') ? 'OK   ' : 'MISS ') + '★ 手机端毛玻璃降级：缩小虚化、隐藏表头边缘带、关闭行动画');
 for (const marker of ['function queueGlassPrefsSave', '/api/admin/appearance/prefs', 'function syncGlassThicknessUI', '--glass-t', 'glassThickness: Math.max(0, Math.min(100, gt))', 'displayModeSeg").addEventListener("change"', 'glassThickness").addEventListener("change"']) {
   console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'instant-prefs JS: ' + marker.slice(0, 60));
 }
@@ -415,6 +417,27 @@ console.log((clientJs.includes('file-list-head') && clientJs.includes('file-list
 // 登录成功过渡层也要是玻璃（用户截图里的「通行密钥登录成功」）
 console.log((html.includes('html[data-display-mode="glass"] .login-card.login-success-on > :not(.login-success){visibility:hidden;}') && html.includes('html[data-display-mode="glass"] .login-success{background:transparent;border-radius:inherit;}') ? 'OK   ' : 'MISS ') + '★ 玻璃模式下 .login-success 不再用实色 #1c1c1c 盖住玻璃卡');
 console.log((clientJs.includes('classList.add("login-success-on")') && clientJs.includes('classList.remove("login-success-on")') && clientJs.includes('getAttribute("data-display-mode") === "glass" ? "transparent" : "#131313"') ? 'OK   ' : 'MISS ') + '登录成功过渡 & 揭示动画：glass 下复用玻璃卡 / 不铺实色底');
+
+// 存储源卡片：半透明 provider logo，S3 卡片不再显示 endpoint
+console.log((clientJs.includes('var SRC_LOGO_PATHS') && clientJs.includes('function storageProviderInfo') && clientJs.includes('function storageProviderLogoSvg') && clientJs.includes('src-logo logo-') && clientJs.includes('cloudflarestorage.com') && clientJs.includes('amazonaws.com') && clientJs.includes('backblazeb2.com') && clientJs.includes('minio') ? 'OK   ' : 'MISS ') + '★ 存储源卡片按 endpoint 域名判定 Cloudflare/AWS/Backblaze/MinIO/通用 S3 并内联半透明 logo');
+console.log((html.includes('.src-logo{position:absolute;right:12px;top:50%;') && html.includes('opacity:.2;pointer-events:none;') && html.includes('.src-item{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 62px 10px 12px;') ? 'OK   ' : 'MISS ') + '存储源卡片右侧留出 logo 位（编辑/删除左移，不撞 logo）');
+console.log((!clientJs.includes('if (s.endpoint) bits.push(s.endpoint);') && clientJs.includes('if (s.bucket) bits.push(s.bucket);') ? 'OK   ' : 'MISS ') + '★ S3 存储源卡片不再显示 endpoint');
+
+// 进度条：文案换字高斯模糊 + 数字逐位（个位先滚）
+console.log((html.includes('.rolltext.rolling .rt-cur,.rolltext.rolling .rt-next{filter:blur(4px);}') && clientJs.includes('el.id === "storageLabel"') && clientJs.includes('el.classList.add("rolling")') ? 'OK   ' : 'MISS ') + '★ 进度条「存储」滚成其他文案时加高斯模糊');
+console.log((html.includes('.rolltext .d-col{') && html.includes('.rolltext .d-old,.rolltext .d-new{') && clientJs.includes('function rollDigits') && clientJs.includes('var DIGIT_ROLL_MS = 150') && clientJs.includes('var delay = fromRight * (DIGIT_ROLL_MS + DIGIT_ROLL_GAP)') && clientJs.includes('transition-delay:') ? 'OK   ' : 'MISS ') + '★ 百分比数字逐位滚动：个位先滚，十位再滚（延迟从右往左叠加）');
+console.log((clientJs.includes('function beginMergeBar') && clientJs.includes('bar.classList.add("merging")') && clientJs.includes('rollText(document.getElementById("storageLabel"), "合并")') && clientJs.includes('function setMergePercent') && clientJs.includes('function endMergeBar') && html.includes('.storage-bar.merging #storageBarFill{background:var(--accent-2);}') ? 'OK   ' : 'MISS ') + '★ 打包时进度条标签「存储」滚为「合并」，完成后滚回存储');
+
+// 首页多选 + ZIP 打包
+console.log((clientJs.includes('class="file-select-cb"') && clientJs.includes('function syncFileSelectionUI') && clientJs.includes('function toggleSelectAllFiles') && html.includes('id="zipDownloadBtn"') && html.includes('id="selectAllFilesBtn"') && clientJs.includes('function zipSelectedFilesDownload') ? 'OK   ' : 'MISS ') + '★ 首页多选文件（行内复选框 + 全选）与批量 ZIP 打包下载');
+console.log((clientJs.includes('window.JSZip') && clientJs.includes('loadScriptOnce(PREVIEW_LIBS.docx[0])') && clientJs.includes('zip.generateAsync({ type: "blob", compression: "STORE" }') && clientJs.includes('saveDownloadBlob(blob,') ? 'OK   ' : 'MISS ') + 'ZIP 打包复用 JSZip 懒加载并按文件逐个读取后生成 Blob 下载');
+console.log((clientJs.includes('if (zipBusy) return;') && clientJs.includes('zipBusy = false;') && clientJs.includes('if (barMode === "merge")') ? 'OK   ' : 'MISS ') + '打包期间防重复 / 与上传下载互斥');
+console.log((html.includes('input[type="checkbox"].file-select-cb,input[type="checkbox"].fu-cb{') && html.includes('input[type="checkbox"].file-select-cb::before,input[type="checkbox"].fu-cb::before{content:none;display:none;}') && html.includes('input[type="checkbox"].file-select-cb:checked,input[type="checkbox"].fu-cb:checked{background:var(--accent);') ? 'OK   ' : 'MISS ') + '新的文件选择框覆写全局 iOS 开关样式（保持方框勾选）');
+
+// 文件夹上传：先进入勾选页，全选包括文件夹，保持相对路径
+console.log((html.includes('id="folderUploadBtn"') && html.includes('id="folderInput" webkitdirectory multiple') && html.includes('id="folderUploadModal"') && html.includes('id="folderSelectAllBtn"') && html.includes('id="folderUploadList"') && html.includes('id="folderUploadConfirmBtn"') ? 'OK   ' : 'MISS ') + '★ 工具栏「上传文件夹」+ 文件夹内文件勾选页 + 全选按钮');
+console.log((clientJs.includes('function chooseFolderUpload') && clientJs.includes('window.showDirectoryPicker') && clientJs.includes('function walkDirectoryHandle') && clientJs.includes('function openFolderUploadPicker') && clientJs.includes('function renderFolderUploadPicker') && clientJs.includes('function syncFolderUploadUI') && clientJs.includes('function onFolderUploadCheckChange') && clientJs.includes('function toggleFolderUploadSelectAll') && clientJs.includes('function confirmFolderUpload') && clientJs.includes('f.webkitRelativePath') && clientJs.includes('selDirs') ? 'OK   ' : 'MISS ') + '★ 文件夹上传目录树：Chrome/Edge 目录句柄可遍历空文件夹，勾选文件自动带上祖先文件夹，全选包括所有文件夹节点');
+console.log((clientJs.includes('new File([f], chosenFiles[i].rel,') && clientJs.includes('formData.append("prefix", prefix)') && clientJs.includes('uploadFileMultipart(file, prefix)') && clientJs.includes('function uploadFiles(fileList, uploadPrefix)') && clientJs.includes('apiFetch("/api/mkdir"') && clientJs.includes('name: dp, prefix: dest') ? 'OK   ' : 'MISS ') + '★ 文件夹上传保留相对路径（克隆 File 名带目录），管理员先递归 mkdir 建出所选文件夹（含空文件夹）');
 
 // ---------- 汇总 ----------
 console.log = rawLog;
