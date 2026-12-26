@@ -24,7 +24,43 @@ export async function handleSaveAppearance(request, env) {
     if (body.displayMode !== 'default' && body.displayMode !== 'glass') return jsonResponse({ error: '显示模式无效' }, 400);
     displayMode = body.displayMode;
   }
-  const next = { accent: accent, title: title, subtitle: subtitle, icon: cur.icon || '', displayMode: displayMode };
+  // 玻璃厚度（0–100，整数，越大越厚实）：缺省保留当前值；旧数据没有这个字段时回退默认 50
+  let glassThickness = normalizeGlassThickness(cur.glassThickness);
+  if (glassThickness === null) glassThickness = DEFAULT_APPEARANCE.glassThickness;
+  if (body.glassThickness !== undefined && body.glassThickness !== null && body.glassThickness !== '') {
+    const gt = Number(body.glassThickness);
+    if (!Number.isInteger(gt) || gt < 0 || gt > 100) return jsonResponse({ error: '玻璃厚度必须是 0–100 的整数' }, 400);
+    glassThickness = gt;
+  }
+  const next = { accent: accent, title: title, subtitle: subtitle, icon: cur.icon || '', displayMode: displayMode, glassThickness: glassThickness };
+  await saveAppearance(env, next);
+  return jsonResponse({ success: true, appearance: next }, 200, { 'Cache-Control': 'no-store' });
+}
+
+// 显示模式 / 玻璃厚度的即时保存（设置里点一下、拖一下就生效，不用再点「保存」）。
+// 只改这两个字段，其它外观（主题色 / 标题 / 图标）原样保留，所以不会覆盖正在编辑但还没保存的内容。
+export async function handleSaveAppearancePrefs(request, env) {
+  let body = {};
+  try { body = (await request.json()) || {}; } catch (e) {
+    return jsonResponse({ error: '请求格式错误' }, 400);
+  }
+  if (body.displayMode === undefined && body.glassThickness === undefined) {
+    return jsonResponse({ error: '没有需要保存的显示设置' }, 400);
+  }
+  const cur = await loadAppearance(env);
+  let displayMode = cur.displayMode || 'default';
+  if (body.displayMode !== undefined) {
+    if (body.displayMode !== 'default' && body.displayMode !== 'glass') return jsonResponse({ error: '显示模式无效' }, 400);
+    displayMode = body.displayMode;
+  }
+  let glassThickness = normalizeGlassThickness(cur.glassThickness);
+  if (glassThickness === null) glassThickness = DEFAULT_APPEARANCE.glassThickness;
+  if (body.glassThickness !== undefined) {
+    const gt = Number(body.glassThickness);
+    if (!Number.isInteger(gt) || gt < 0 || gt > 100) return jsonResponse({ error: '玻璃厚度必须是 0–100 的整数' }, 400);
+    glassThickness = gt;
+  }
+  const next = { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: cur.icon || '', displayMode: displayMode, glassThickness: glassThickness };
   await saveAppearance(env, next);
   return jsonResponse({ success: true, appearance: next }, 200, { 'Cache-Control': 'no-store' });
 }
@@ -51,7 +87,7 @@ export async function handleUploadSiteIcon(request, env) {
   });
   const cur = await loadAppearance(env);
   const version = String(Date.now());
-  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: version, displayMode: cur.displayMode || 'default' });
+  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: version, displayMode: cur.displayMode || 'default', glassThickness: cur.glassThickness });
   return jsonResponse({ success: true, icon: version, iconUrl: '/favicon?v=' + encodeURIComponent(version) }, 200, { 'Cache-Control': 'no-store' });
 }
 
@@ -60,7 +96,7 @@ export async function handleDeleteSiteIcon(env) {
     if (env.MY_BUCKET) await env.MY_BUCKET.delete(SITE_ICON_KEY);
   } catch (e) { /* 桶里本来就没有也无所谓 */ }
   const cur = await loadAppearance(env);
-  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: '', displayMode: cur.displayMode || 'default' });
+  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: '', displayMode: cur.displayMode || 'default', glassThickness: cur.glassThickness });
   return jsonResponse({ success: true, iconUrl: '/favicon' }, 200, { 'Cache-Control': 'no-store' });
 }
 
@@ -97,7 +133,7 @@ export async function serveFavicon(request, env) {
 // ===== 外观（主题色 / 标题）：存 D1 settings 的 appearance 行 =====
 // 这些值要出现在未登录的登录页上，所以直接烘进服务端渲染的 HTML；
 // 缓存按外观内容做 key，改了外观自然失效，不用手工清缓存。
-export const DEFAULT_APPEARANCE = { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', icon: '', displayMode: 'default' };
+export const DEFAULT_APPEARANCE = { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', icon: '', displayMode: 'default', glassThickness: 50 };
 
 // 没上传自定义图标时用的默认 logo（顶栏 / 登录页 / favicon 共用同一个形状）
 export const DEFAULT_LOGO_SVG = '<svg viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z"/></svg>';
@@ -118,6 +154,14 @@ export function escapeHtmlServer(str) {
 export function normalizeAccent(v) {
   const s = String(v || '').trim();
   return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toLowerCase() : '';
+}
+
+// 玻璃厚度：0–100 的整数；非法/缺失返回 null，由调用方决定回退默认还是 400。
+export function normalizeGlassThickness(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0 || n > 100) return null;
+  return n;
 }
 
 // 提亮主色（hover / 上传态用），自己算比 color-mix 兼容性好
@@ -158,7 +202,12 @@ export async function loadAppearance(env) {
       // 图片字节本身在 R2 的 _settings/site-icon，/favicon 路由负责吐出来
       icon: typeof raw.icon === 'string' ? raw.icon.slice(0, 40) : '',
       // 显示模式：default = 原有深色主题；glass = 全局毛玻璃模式
-      displayMode: raw.displayMode === 'glass' ? 'glass' : 'default'
+      displayMode: raw.displayMode === 'glass' ? 'glass' : 'default',
+      // 玻璃厚度（0–100）：越大越厚实；旧数据没有就默认 50
+      glassThickness: (function() {
+        const gt = normalizeGlassThickness(raw.glassThickness);
+        return gt === null ? def.glassThickness : gt;
+      })()
     };
   } catch (e) {
     return def;

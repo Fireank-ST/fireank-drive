@@ -9,7 +9,7 @@ import { handlePublicFileInfo, handlePublicDownload, handleListFiles, handleSear
 import { handleCreateShare, handleListShares, handleDeleteShareApi, handleShareUnlock, handleShareInfo, handleShareDownload } from './shares.js';
 import { handleCreateRequest, handleListRequests, handleDeleteRequestApi, handleRequestInfo, handleRequestUpload } from './requests.js';
 import { handleListUsers, handleAddUser, handleDeleteUser, handleAdminListFiles, handleAdminPublishFile, handleGetSettings, handleSaveStorage, handleTestStorage } from './admin.js';
-import { handleSaveAppearance, handleUploadSiteIcon, handleDeleteSiteIcon, serveFavicon } from './appearance.js';
+import { handleSaveAppearance, handleSaveAppearancePrefs, handleUploadSiteIcon, handleDeleteSiteIcon, serveFavicon } from './appearance.js';
 import { handleWebdav, resolveWebdavRoute, handleSaveWebdav } from './webdav.js';
 import { servePage } from './pages.js';
 
@@ -150,6 +150,10 @@ export default {
       if (path === '/api/admin/appearance' && method === 'POST') {
         if (session.role !== 'admin') return jsonResponse({ error: '需要管理员权限' }, 403);
         return await handleSaveAppearance(request, env);
+      }
+      if (path === '/api/admin/appearance/prefs' && method === 'POST') {
+        if (session.role !== 'admin') return jsonResponse({ error: '需要管理员权限' }, 403);
+        return await handleSaveAppearancePrefs(request, env);
       }
       if (path === '/api/admin/appearance/icon' && method === 'POST') {
         if (session.role !== 'admin') return jsonResponse({ error: '需要管理员权限' }, 403);

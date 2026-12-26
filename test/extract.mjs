@@ -395,6 +395,16 @@ console.log((html.includes('.display-mode-seg input:checked + span{') && html.in
 console.log((clientJs.includes('root.setAttribute("data-display-mode"') && clientJs.includes('querySelector("#displayModeSeg input[name=\'displayMode\']:checked")') ? 'OK   ' : 'MISS ') + 'applyAppearance / readAppearanceInputs 接通 displayMode');
 console.log((clientJs.includes('a.displayMode === "glass" ? "glass" : "default"') && clientJs.includes('displayMode: modeEl') ? 'OK   ' : 'MISS ') + '前端显示模式默认回退 default');
 
+// 玻璃厚度滑块 + 即时生效 + 滚动到底不再露出纯色底
+console.log((html.includes('id="glassThickness"') && html.includes('id="glassThicknessRow"') && html.includes('type="range"') && html.includes('玻璃厚度') ? 'OK   ' : 'MISS ') + '外观面板有玻璃厚度滑块（仅毛玻璃模式显示）');
+console.log((html.includes('--glass-t:50;') && html.includes('--glass-d:calc(.55 + var(--glass-t,50) * .0095)') && html.includes('rgba(18,20,30,calc(.34 * var(--glass-d)))') && html.includes('rgba(255,255,255,calc(.035 * var(--glass-d)))') ? 'OK   ' : 'MISS ') + '玻璃厚度 → --glass-d 倍率接通各层底色 alpha');
+console.log((html.includes('html[data-display-mode="glass"] body{background:transparent;color:#f1f4f9;}') && !html.includes('html[data-display-mode="glass"] body{\n  background:') ? 'OK   ' : 'MISS ') + '★ 玻璃背景挂在根元素 html（滚动到底不再露纯色底）');
+console.log((html.includes('html[data-display-mode="glass"]{background:#0c0e15;}') && html.includes('.glass-range::-webkit-slider-thumb') && html.includes('.glass-thickness[hidden]{display:none;}') && html.includes('.glass-range:focus-visible::-webkit-slider-thumb') ? 'OK   ' : 'MISS ') + '厚度滑块样式 / 焦点环 + 回退时 html 背景实色');
+for (const marker of ['function queueGlassPrefsSave', '/api/admin/appearance/prefs', 'function syncGlassThicknessUI', '--glass-t', 'glassThickness: Math.max(0, Math.min(100, gt))', 'displayModeSeg").addEventListener("change"', 'glassThickness").addEventListener("change"']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'instant-prefs JS: ' + marker.slice(0, 60));
+}
+console.log((wsrc.includes('function handleSaveAppearancePrefs') && wsrc.includes('function normalizeGlassThickness') && wsrc.includes("path === '/api/admin/appearance/prefs'") ? 'OK   ' : 'MISS ') + '即时偏好接口 + 玻璃厚度校验');
+
 // ---------- 汇总 ----------
 console.log = rawLog;
 if (missCount || failCount) {

@@ -998,6 +998,7 @@ ok(r.data.appearance && r.data.appearance.title === '我的云盘', '★ 设置�
 // 显示模式：默认 default（原有 UI）→ glass（毛玻璃）→ 页面 html 属性 → 老调用保留 → 非法 400
 r = await api('GET', '/api/admin/settings', { cookie: adminCookie });
 ok(r.data.appearance.displayMode === 'default', '★ 外观显示模式默认 default（原有 UI）', r.data.appearance.displayMode);
+ok(r.data.appearance.glassThickness === 50, '★ 玻璃厚度默认 50', r.data.appearance.glassThickness);
 r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', displayMode: 'glass' } });
 ok(r.status === 200 && r.data.appearance.displayMode === 'glass', '★ 显示模式可切换为 glass（毛玻璃）', r.status + ' ' + JSON.stringify(r.data.appearance));
 const htmlGlassMode = await (await worker.fetch(new Request(BASE + '/'), env)).text();
@@ -1009,11 +1010,39 @@ r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { ac
 ok(r.status === 400, '非法显示模式被拒(400)', r.status);
 r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', displayMode: 'default' } });
 ok(r.status === 200 && r.data.appearance.displayMode === 'default', '显示模式可切回 default', r.status);
+
+// 玻璃厚度 + 即时偏好接口（点一下/拖一下立即保存，不用再点「保存」）
+r = await api('POST', '/api/admin/appearance/prefs', { json: { glassThickness: 72 } });
+ok(r.status === 401, '未登录改显示偏好被拒(401)', r.status);
+r = await api('POST', '/api/admin/appearance/prefs', { cookie: bobCookie, json: { glassThickness: 72 } });
+ok(r.status === 403, '★ 普通用户改显示偏好被拒(403)', r.status);
+r = await api('POST', '/api/admin/appearance/prefs', { cookie: adminCookie, json: { glassThickness: 72 } });
+ok(r.status === 200 && r.data.appearance.glassThickness === 72 && r.data.appearance.displayMode === 'default' && r.data.appearance.accent === '#f5923e' && r.data.appearance.title === 'Fireank Drive', '★ 玻璃厚度可即时保存（不动主题色/标题）', r.status + ' ' + JSON.stringify(r.data.appearance));
+r = await api('POST', '/api/admin/appearance/prefs', { cookie: adminCookie, json: { displayMode: 'glass' } });
+ok(r.status === 200 && r.data.appearance.displayMode === 'glass' && r.data.appearance.glassThickness === 72, '★ 即时切换显示模式会保留厚度等其它外观', JSON.stringify(r.data.appearance));
+const htmlThick = await (await worker.fetch(new Request(BASE + '/'), env)).text();
+ok(htmlThick.indexOf('--glass-t:72;') >= 0 && htmlThick.indexOf('data-display-mode="glass"') >= 0, '★ 玻璃厚度注入页面 CSS 变量（--glass-t:72）', '');
+ok(htmlThick.indexOf('id="glassThickness"') >= 0 && htmlThick.indexOf('type="range"') >= 0, '外观面板有玻璃厚度滑块', '');
+for (const bad of [101, -1, 2.5, 'abc']) {
+  r = await api('POST', '/api/admin/appearance/prefs', { cookie: adminCookie, json: { glassThickness: bad } });
+  ok(r.status === 400, '非法玻璃厚度被拒(400): ' + JSON.stringify(bad), r.status);
+}
+r = await api('POST', '/api/admin/appearance/prefs', { cookie: adminCookie, json: {} });
+ok(r.status === 400, '即时偏好接口空请求被拒(400)', r.status);
+r = await api('POST', '/api/admin/appearance/prefs', { cookie: adminCookie, json: { displayMode: 'potato' } });
+ok(r.status === 400, '即时偏好接口非法显示模式被拒(400)', r.status);
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#3b82f6', title: 'Fireank Drive', subtitle: 'powered by Fireank' } });
+ok(r.status === 200 && r.data.appearance.displayMode === 'glass' && r.data.appearance.glassThickness === 72, '★ 不带显示模式/厚度的全量保存保留当前值', JSON.stringify(r.data.appearance));
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', displayMode: 'default', glassThickness: 35 } });
+ok(r.status === 200 && r.data.appearance.displayMode === 'default' && r.data.appearance.glassThickness === 35, '全量保存可同时写显示模式与玻璃厚度', r.status);
+const htmlDefaultThick = await (await worker.fetch(new Request(BASE + '/'), env)).text();
+ok(htmlDefaultThick.indexOf('--glass-t:35;') >= 0 && htmlDefaultThick.indexOf('data-display-mode="default"') >= 0, '切回默认模式后厚度仍保留在 HTML 变量里', '');
 // 复位，避免影响后续断言
-r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank' } });
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', displayMode: 'default', glassThickness: 50 } });
 ok(r.status === 200, '外观可恢复默认', r.status);
 const htmlReset = await (await worker.fetch(new Request(BASE + '/'), env)).text();
 ok(htmlReset.includes('--accent:#f5923e') && htmlReset.includes('<title>Fireank Drive</title>'), '★ 恢复默认后首页回到默认主题', '--accent:#f5923e');
+ok(htmlReset.indexOf('--glass-t:50;') >= 0 && htmlReset.indexOf('data-display-mode="default"') >= 0, '★ 恢复默认后玻璃厚度回到 50、默认模式', '');
 
 console.log('== 文件请求：单链接上传总量上限（750MB） ==');
 const LIMIT = 750 * 1024 * 1024;
