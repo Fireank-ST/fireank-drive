@@ -102,7 +102,7 @@
   - 带「测试连接」，保存前就能验证 Endpoint / 桶名 / 密钥是否可用
   - 删除源**不会删除**该源上已有的文件（桶里的字节和 D1 记录都留着），只是界面不再列出；重新添加会得到新 id，无法自动认回旧记录
 - **外观**：**显示模式（默认模式 / 毛玻璃模式）**、主题色（6 个预设 + 任意 #RRGGBB）、站点标题、登录页副标题、**站点图标**（顶栏 + 浏览器标签 favicon，格式不限、上限 1 MB，可一键恢复默认）；保存后立即生效，主题色同时作用于登录页
-  - **显示模式**是外观里的分段控件：默认模式 = 原来的深色界面；毛玻璃模式给整套界面换上可透视的磨砂材质——顶栏、设置面板、弹窗、菜单、toast、文件列表行、卡片、输入框、按钮、登录卡、详情卡、PDF 工具条、灯箱、暗色 TXT 阅读器都会透出随主题色变化的深色光晕并做背景虚化（内容层用更厚的霜面守住文字对比度，浮层用更薄的玻璃）。样式全部挂在 `html[data-display-mode="glass"]` 下，默认模式零改动；系统 `prefers-reduced-transparency` / `prefers-contrast` 有不透明降级，`@supports not (backdrop-filter)` 回退实色底。设置存 D1 `appearance.displayMode`（`default` | `glass`，缺省 `default`），`POST /api/admin/appearance` 不带这个字段时保留当前值。
+  - **显示模式**是外观里的分段控件：默认模式 = 原来的深色界面；毛玻璃模式给整套界面换上可透视的磨砂材质——顶栏、设置面板、弹窗、菜单、toast、文件列表行、卡片、输入框、按钮、登录卡、详情卡、PDF 工具条、灯箱、暗色 TXT 阅读器都会透出随主题色变化的深色光晕并做背景虚化（玻璃填充偏薄：浮层底色 alpha 约 0.24–0.36，列表行 / 卡片的高光白底 alpha 约 0.025–0.045；次要文字提到 `#b6c0d0` 一档守住对比度）。样式全部挂在 `html[data-display-mode="glass"]` 下，默认模式零改动；系统 `prefers-reduced-transparency` 会去掉虚化并把主要表面换成实色底，`prefers-contrast` 压平背景提亮文字，`@supports not (backdrop-filter)` 也回退实色表面。设置存 D1 `appearance.displayMode`（`default` | `glass`，缺省 `default`），`POST /api/admin/appearance` 不带这个字段时保留当前值。
 - 安全：会话签名来源、密码哈希状态、Turnstile 状态，以及一键生成管理员密码哈希
 - 通行密钥：注册 / 删除本机凭据（原来在顶栏单独开弹窗，现在并进设置里）
 - 关闭后下次打开会回到上次停留的分栏

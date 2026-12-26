@@ -747,24 +747,26 @@ input[type="checkbox"]:disabled{opacity:.45;cursor:not-allowed;}
 html[data-display-mode="glass"]{color-scheme:dark;background:#07080f;}
 html[data-display-mode="glass"] body{
   background:
-    radial-gradient(1100px 760px at 6% -10%, rgba(var(--accent-rgb),.36), transparent 62%),
-    radial-gradient(1000px 700px at 103% 3%, rgba(56,106,190,.30), transparent 64%),
-    radial-gradient(820px 700px at 82% 106%, rgba(24,128,146,.22), transparent 66%),
-    radial-gradient(700px 560px at 0% 100%, rgba(42,82,140,.20), transparent 64%),
-    #07080f;
+    radial-gradient(1200px 860px at 5% -12%, rgba(var(--accent-rgb),.46), transparent 64%),
+    radial-gradient(1100px 800px at 104% 2%, rgba(62,118,214,.42), transparent 66%),
+    radial-gradient(960px 760px at 82% 108%, rgba(28,150,166,.32), transparent 66%),
+    radial-gradient(820px 640px at 0% 102%, rgba(52,100,180,.28), transparent 64%),
+    radial-gradient(900px 600px at 54% 40%, rgba(74,96,168,.16), transparent 70%),
+    #080b15;
   background-attachment:fixed;
+  color:#f1f4f9;
 }
 
 /* --- 浮在内容之上的功能层：薄玻璃（regular glass） --- */
 html[data-display-mode="glass"] .header{
-  background:rgba(16,18,28,.46);
+  background:rgba(16,18,28,.30);
   -webkit-backdrop-filter:blur(28px) saturate(180%);
   backdrop-filter:blur(28px) saturate(180%);
   border-bottom:1px solid rgba(255,255,255,.13);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 10px 30px rgba(0,0,0,.22);
 }
 html[data-display-mode="glass"] .topstack{
-  background:rgba(16,18,28,.36);
+  background:rgba(16,18,28,.24);
   -webkit-backdrop-filter:blur(26px) saturate(170%);
   backdrop-filter:blur(26px) saturate(170%);
   border-bottom:1px solid rgba(255,255,255,.09);
@@ -775,13 +777,13 @@ html[data-display-mode="glass"] .storage-bar{background:transparent;border-top:1
 html[data-display-mode="glass"] .storage-track{background:rgba(255,255,255,.12);}
 
 html[data-display-mode="glass"] .modal-overlay{
-  background:rgba(4,6,12,.42);
+  background:rgba(4,6,12,.28);
   -webkit-backdrop-filter:blur(22px) saturate(130%);
   backdrop-filter:blur(22px) saturate(130%);
 }
 html[data-display-mode="glass"] .modal,
 html[data-display-mode="glass"] .settings-panel{
-  background:rgba(18,20,30,.56);
+  background:rgba(18,20,30,.34);
   -webkit-backdrop-filter:blur(34px) saturate(180%);
   backdrop-filter:blur(34px) saturate(180%);
   border:1px solid rgba(255,255,255,.16);
@@ -791,7 +793,7 @@ html[data-display-mode="glass"] .settings-panel{
 html[data-display-mode="glass"] .context-menu,
 html[data-display-mode="glass"] .file-actions .action-menu,
 html[data-display-mode="glass"] .nsel-list{
-  background:rgba(18,20,30,.58);
+  background:rgba(18,20,30,.36);
   -webkit-backdrop-filter:blur(26px) saturate(180%);
   backdrop-filter:blur(26px) saturate(180%);
   border:1px solid rgba(255,255,255,.16);
@@ -801,18 +803,18 @@ html[data-display-mode="glass"] .context-menu .menu-item:hover{background:rgba(2
 html[data-display-mode="glass"] .nsel-item:hover,
 html[data-display-mode="glass"] .nsel-item.hl{background:rgba(255,255,255,.10);}
 html[data-display-mode="glass"] .toast{
-  background:rgba(28,30,42,.55);
+  background:rgba(28,30,42,.36);
   -webkit-backdrop-filter:blur(24px) saturate(180%);
   backdrop-filter:blur(24px) saturate(180%);
   border:1px solid rgba(255,255,255,.16);
   box-shadow:0 16px 40px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.14);
 }
-html[data-display-mode="glass"] .toast.success{background:rgba(30,110,60,.55);border-color:rgba(120,220,150,.3);}
-html[data-display-mode="glass"] .toast.error{background:rgba(150,36,34,.55);border-color:rgba(255,140,130,.3);}
-html[data-display-mode="glass"] .toast.info{background:rgba(var(--accent-rgb),.46);border-color:rgba(var(--accent-rgb),.55);}
+html[data-display-mode="glass"] .toast.success{background:rgba(30,110,60,.42);border-color:rgba(120,220,150,.3);}
+html[data-display-mode="glass"] .toast.error{background:rgba(150,36,34,.42);border-color:rgba(255,140,130,.3);}
+html[data-display-mode="glass"] .toast.info{background:rgba(var(--accent-rgb),.38);border-color:rgba(var(--accent-rgb),.55);}
 
 html[data-display-mode="glass"] .pdf-bar{
-  background:rgba(16,18,28,.52);
+  background:rgba(16,18,28,.30);
   -webkit-backdrop-filter:blur(24px) saturate(170%);
   backdrop-filter:blur(24px) saturate(170%);
   border-radius:12px;
@@ -820,19 +822,19 @@ html[data-display-mode="glass"] .pdf-bar{
 }
 html[data-display-mode="glass"] .pdf-btn{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);}
 html[data-display-mode="glass"] .lightbox{
-  background:rgba(4,5,10,.80);
+  background:rgba(4,5,10,.62);
   -webkit-backdrop-filter:blur(24px) saturate(130%);
   backdrop-filter:blur(24px) saturate(130%);
 }
 html[data-display-mode="glass"] .lightbox-bar{
-  background:rgba(28,30,42,.42);
+  background:rgba(28,30,42,.28);
   -webkit-backdrop-filter:blur(24px) saturate(180%);
   backdrop-filter:blur(24px) saturate(180%);
   border:1px solid rgba(255,255,255,.16);
   box-shadow:0 16px 40px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.14);
 }
 html[data-display-mode="glass"] .drop-hint-inner{
-  background:rgba(16,18,28,.55);
+  background:rgba(16,18,28,.34);
   -webkit-backdrop-filter:blur(30px) saturate(170%);
   backdrop-filter:blur(30px) saturate(170%);
 }
@@ -840,7 +842,7 @@ html[data-display-mode="glass"] .drop-hint-inner{
 /* --- 内容层：厚磨砂 / 半透明面（靠 alpha 与描边，不叠第二层大模糊） --- */
 html[data-display-mode="glass"] .login-page{background:transparent;}
 html[data-display-mode="glass"] .login-card{
-  background:rgba(20,22,32,.42);
+  background:rgba(20,22,32,.28);
   -webkit-backdrop-filter:blur(30px) saturate(180%);
   backdrop-filter:blur(30px) saturate(180%);
   border:1px solid rgba(255,255,255,.16);
@@ -850,7 +852,8 @@ html[data-display-mode="glass"] .login-card{
 
 html[data-display-mode="glass"] .file-list{display:flex;flex-direction:column;gap:6px;padding-top:12px;}
 html[data-display-mode="glass"] .file-list-header{
-  background:rgba(22,24,34,.50);
+  background:rgba(22,24,34,.28);
+  color:#b6c0d0;
   -webkit-backdrop-filter:blur(22px) saturate(160%);
   backdrop-filter:blur(22px) saturate(160%);
   border:1px solid rgba(255,255,255,.10);
@@ -860,7 +863,7 @@ html[data-display-mode="glass"] .file-list-header{
   box-shadow:inset 0 1px 0 rgba(255,255,255,.08);
 }
 html[data-display-mode="glass"] .file-row{
-  background:rgba(255,255,255,.055);
+  background:rgba(255,255,255,.035);
   border:1px solid rgba(255,255,255,.10);
   border-radius:12px;
   padding:10px 14px;
@@ -868,7 +871,7 @@ html[data-display-mode="glass"] .file-row{
   transition:background .12s var(--ease-out),border-color .12s var(--ease-out),box-shadow .12s var(--ease-out);
 }
 html[data-display-mode="glass"] .file-row:hover{
-  background:rgba(255,255,255,.10);
+  background:rgba(255,255,255,.075);
   border-color:rgba(255,255,255,.2);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 6px 20px rgba(0,0,0,.16);
 }
@@ -877,13 +880,13 @@ html[data-display-mode="glass"] .file-row.selected{
   border-color:rgba(var(--accent-rgb),.5);
 }
 html[data-display-mode="glass"] .empty-state{
-  background:rgba(255,255,255,.045);
+  background:rgba(255,255,255,.03);
   border:1px solid rgba(255,255,255,.10);
   border-radius:16px;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.06);
 }
 html[data-display-mode="glass"] .detail-card{
-  background:rgba(20,22,32,.42);
+  background:rgba(20,22,32,.28);
   -webkit-backdrop-filter:blur(28px) saturate(150%);
   backdrop-filter:blur(28px) saturate(150%);
   border:1px solid rgba(255,255,255,.14);
@@ -891,57 +894,69 @@ html[data-display-mode="glass"] .detail-card{
   box-shadow:0 20px 60px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.12);
 }
 html[data-display-mode="glass"] .doc-preview,
-html[data-display-mode="glass"] .text-preview{background:rgba(10,12,18,.42);border-color:rgba(255,255,255,.08);}
+html[data-display-mode="glass"] .text-preview{background:rgba(10,12,18,.26);border-color:rgba(255,255,255,.08);}
 html[data-display-mode="glass"] .text-src,
-html[data-display-mode="glass"] .html-src{background:rgba(8,10,16,.5);}
+html[data-display-mode="glass"] .html-src{background:rgba(8,10,16,.32);}
 html[data-display-mode="glass"] .share-section{border-top-color:rgba(255,255,255,.1);}
 
 /* 设置面板内部（面板本身已是玻璃：内部用 rgba 白 + 发丝线区分层次） */
 html[data-display-mode="glass"] .settings-head{border-bottom-color:rgba(255,255,255,.10);}
-html[data-display-mode="glass"] .settings-nav{background:rgba(255,255,255,.035);border-right-color:rgba(255,255,255,.08);}
-html[data-display-mode="glass"] .settings-nav-btn{color:#a7b0be;}
-html[data-display-mode="glass"] .settings-nav-btn:hover{background:rgba(255,255,255,.07);color:#fff;}
-html[data-display-mode="glass"] .settings-nav-btn.active{background:rgba(255,255,255,.12);color:#fff;}
+html[data-display-mode="glass"] .settings-nav{background:rgba(255,255,255,.02);border-right-color:rgba(255,255,255,.08);}
+html[data-display-mode="glass"] .settings-nav-btn{color:#b9c3d1;}
+html[data-display-mode="glass"] .settings-nav-btn:hover{background:rgba(255,255,255,.06);color:#fff;}
+html[data-display-mode="glass"] .settings-nav-btn.active{background:rgba(255,255,255,.10);color:#fff;}
 html[data-display-mode="glass"] .card{
-  background:rgba(255,255,255,.055);
+  background:rgba(255,255,255,.035);
   border:1px solid rgba(255,255,255,.12);
   border-radius:14px;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 6px 18px rgba(0,0,0,.12);
 }
 html[data-display-mode="glass"] .src-item,
-html[data-display-mode="glass"] .wd-path-row{background:rgba(255,255,255,.04);border-color:rgba(255,255,255,.10);border-radius:10px;}
+html[data-display-mode="glass"] .wd-path-row{background:rgba(255,255,255,.025);border-color:rgba(255,255,255,.10);border-radius:10px;}
 html[data-display-mode="glass"] .user-table th,
 html[data-display-mode="glass"] .user-table td{border-bottom-color:rgba(255,255,255,.08);}
-html[data-display-mode="glass"] .user-table th{color:#a7b0be;}
+html[data-display-mode="glass"] .user-table th{color:#b9c3d1;}
 html[data-display-mode="glass"] .card .hint,
-html[data-display-mode="glass"] .hint{color:#a7b0be;}
+html[data-display-mode="glass"] .hint{color:#b9c3d1;}
+html[data-display-mode="glass"] .file-size,
+html[data-display-mode="glass"] .file-type,
+html[data-display-mode="glass"] .file-date,
+html[data-display-mode="glass"] .storage-row,
+html[data-display-mode="glass"] .header-user{color:#b6c0d0;}
+html[data-display-mode="glass"] .file-name a.name-text,
+html[data-display-mode="glass"] .breadcrumb .current{color:#f3f6fb;}
+html[data-display-mode="glass"] .file-name .icon{color:#9fadbf;}
+html[data-display-mode="glass"] .file-row:hover .file-name .icon{color:#e6edf7;}
+html[data-display-mode="glass"] .row-parent{color:#9aa6b8;}
+html[data-display-mode="glass"] .login-card .subtitle,
+html[data-display-mode="glass"] .modal p{color:#bcc6d5;}
 
 /* --- 控件：玻璃胶囊 / 玻璃输入 --- */
 html[data-display-mode="glass"] .search-box{
-  background:rgba(255,255,255,.07);
+  background:rgba(255,255,255,.045);
   border:1px solid rgba(255,255,255,.16);
   border-radius:10px;
 }
 html[data-display-mode="glass"] .search-box input{background:transparent;}
-html[data-display-mode="glass"] .search-box input::placeholder{color:#9aa3b2;}
+html[data-display-mode="glass"] .search-box input::placeholder{color:#b0bbcb;}
 html[data-display-mode="glass"] .nsel-btn{
-  background:rgba(255,255,255,.06);
+  background:rgba(255,255,255,.04);
   border:1px solid rgba(255,255,255,.16);
   border-radius:10px;
   color:#f0f2f6;
 }
-html[data-display-mode="glass"] .nsel-btn:hover{background:rgba(255,255,255,.10);border-color:rgba(255,255,255,.26);}
-html[data-display-mode="glass"] .storage-src-wrap .nsel-btn{background:rgba(255,255,255,.07);}
+html[data-display-mode="glass"] .nsel-btn:hover{background:rgba(255,255,255,.075);border-color:rgba(255,255,255,.26);}
+html[data-display-mode="glass"] .storage-src-wrap .nsel-btn{background:rgba(255,255,255,.045);}
 html[data-display-mode="glass"] .nsel.open .nsel-btn{border-color:var(--accent);box-shadow:0 0 0 2px rgba(var(--accent-rgb),.2);}
 
 html[data-display-mode="glass"] .btn-outline,
 html[data-display-mode="glass"] .btn-outline:hover:not(:disabled){
-  background:rgba(255,255,255,.06);
+  background:rgba(255,255,255,.035);
   border-color:rgba(255,255,255,.18);
   color:#eef1f6;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.08);
 }
-html[data-display-mode="glass"] .btn-outline:hover:not(:disabled){background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.28);}
+html[data-display-mode="glass"] .btn-outline:hover:not(:disabled){background:rgba(255,255,255,.09);border-color:rgba(255,255,255,.28);}
 html[data-display-mode="glass"] .btn-primary{
   background:rgba(var(--accent-rgb),.9);
   color:#1a1612;
@@ -956,7 +971,7 @@ html[data-display-mode="glass"] .btn-danger{
   box-shadow:inset 0 1px 0 rgba(255,255,255,.16);
 }
 html[data-display-mode="glass"] .btn-danger:hover:not(:disabled){background:rgba(180,42,40,.8);}
-html[data-display-mode="glass"] .drop-zone{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.22);border-radius:14px;}
+html[data-display-mode="glass"] .drop-zone{background:rgba(255,255,255,.03);border-color:rgba(255,255,255,.22);border-radius:14px;}
 html[data-display-mode="glass"] .drop-zone.active{background:rgba(var(--accent-rgb),.08);border-color:var(--accent);}
 html[data-display-mode="glass"] .drop-zone.dragover{background:rgba(var(--accent-rgb),.12);border-color:var(--accent-2);}
 
@@ -966,46 +981,121 @@ html[data-display-mode="glass"] .wd-path-row input,
 html[data-display-mode="glass"] .share-link-box input,
 html[data-display-mode="glass"] .pdf-page-input,
 html[data-display-mode="glass"] .field select{
-  background:rgba(255,255,255,.06);
+  background:rgba(255,255,255,.035);
   border:1px solid rgba(255,255,255,.15);
   border-radius:8px;
   color:#f0f2f6;
 }
 html[data-display-mode="glass"] .modal input::placeholder,
-html[data-display-mode="glass"] .login-card input::placeholder{color:#9aa3b2;}
+html[data-display-mode="glass"] .login-card input::placeholder{color:#b0bbcb;}
 html[data-display-mode="glass"] .modal input:focus:not([type="checkbox"]),
 html[data-display-mode="glass"] .login-card input:focus,
 html[data-display-mode="glass"] .wd-path-row input:focus,
 html[data-display-mode="glass"] .share-link-box input:focus{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
 
 /* 空态/加载等细节 */
-html[data-display-mode="glass"] .empty-state .sub{color:#9aa3b2;}
-html[data-display-mode="glass"] .loading{color:#a7b0be;}
+html[data-display-mode="glass"] .empty-state .sub{color:#b6c0d0;}
+html[data-display-mode="glass"] .loading{color:#b9c3d1;}
 
 /* --- 阅读器 & 灯箱工具条：暗色主题跟着玻璃化；浅色/护眼主题保持可读的纸面 --- */
 html[data-display-mode="glass"] .txt-reader[data-theme="dark"]{
-  background:rgba(10,12,20,.72);
+  background:rgba(10,12,20,.50);
   -webkit-backdrop-filter:blur(30px) saturate(150%);
   backdrop-filter:blur(30px) saturate(150%);
 }
 html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-bar{
-  background:rgba(20,22,34,.5);
+  background:rgba(20,22,34,.32);
   -webkit-backdrop-filter:blur(22px) saturate(170%);
   backdrop-filter:blur(22px) saturate(170%);
   border-bottom-color:rgba(255,255,255,.10);
 }
 html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-foot{
-  background:rgba(20,22,34,.5);
+  background:rgba(20,22,34,.32);
   border-top-color:rgba(255,255,255,.10);
 }
 
 /* --- 无障碍回退：系统要求降低透明度 / 浏览器不支持 backdrop-filter --- */
+/* 玻璃变薄以后，这两条回退不能只“去掉 blur 还继续透”：把主要表面换成实色底。 */
 @media (prefers-reduced-transparency:reduce){
   html[data-display-mode="glass"] body{background:#0c0e15;}
   html[data-display-mode="glass"] *{-webkit-backdrop-filter:none !important;backdrop-filter:none !important;}
+  html[data-display-mode="glass"] .header,
+  html[data-display-mode="glass"] .topstack,
+  html[data-display-mode="glass"] .modal-overlay,
+  html[data-display-mode="glass"] .modal,
+  html[data-display-mode="glass"] .settings-panel,
+  html[data-display-mode="glass"] .context-menu,
+  html[data-display-mode="glass"] .file-actions .action-menu,
+  html[data-display-mode="glass"] .nsel-list,
+  html[data-display-mode="glass"] .toast,
+  html[data-display-mode="glass"] .pdf-bar,
+  html[data-display-mode="glass"] .lightbox-bar,
+  html[data-display-mode="glass"] .drop-hint-inner,
+  html[data-display-mode="glass"] .login-card,
+  html[data-display-mode="glass"] .detail-card,
+  html[data-display-mode="glass"] .file-list-header{background:#141824;}
+  html[data-display-mode="glass"] .file-row,
+  html[data-display-mode="glass"] .card,
+  html[data-display-mode="glass"] .empty-state,
+  html[data-display-mode="glass"] .src-item,
+  html[data-display-mode="glass"] .wd-path-row,
+  html[data-display-mode="glass"] .settings-nav,
+  html[data-display-mode="glass"] .search-box,
+  html[data-display-mode="glass"] .nsel-btn,
+  html[data-display-mode="glass"] .btn-outline,
+  html[data-display-mode="glass"] .login-card input,
+  html[data-display-mode="glass"] .modal input:not([type="checkbox"]):not([type="radio"]),
+  html[data-display-mode="glass"] .wd-path-row input,
+  html[data-display-mode="glass"] .share-link-box input,
+  html[data-display-mode="glass"] .pdf-page-input,
+  html[data-display-mode="glass"] .field select,
+  html[data-display-mode="glass"] .doc-preview,
+  html[data-display-mode="glass"] .text-preview,
+  html[data-display-mode="glass"] .text-src,
+  html[data-display-mode="glass"] .html-src,
+  html[data-display-mode="glass"] .txt-reader[data-theme="dark"],
+  html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-bar,
+  html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-foot{background:#0f131e;}
 }
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
   html[data-display-mode="glass"] body{background:#0c0e15;}
+  html[data-display-mode="glass"] .header,
+  html[data-display-mode="glass"] .topstack,
+  html[data-display-mode="glass"] .modal-overlay,
+  html[data-display-mode="glass"] .modal,
+  html[data-display-mode="glass"] .settings-panel,
+  html[data-display-mode="glass"] .context-menu,
+  html[data-display-mode="glass"] .file-actions .action-menu,
+  html[data-display-mode="glass"] .nsel-list,
+  html[data-display-mode="glass"] .toast,
+  html[data-display-mode="glass"] .pdf-bar,
+  html[data-display-mode="glass"] .lightbox-bar,
+  html[data-display-mode="glass"] .drop-hint-inner,
+  html[data-display-mode="glass"] .login-card,
+  html[data-display-mode="glass"] .detail-card,
+  html[data-display-mode="glass"] .file-list-header{background:#141824;}
+  html[data-display-mode="glass"] .file-row,
+  html[data-display-mode="glass"] .card,
+  html[data-display-mode="glass"] .empty-state,
+  html[data-display-mode="glass"] .src-item,
+  html[data-display-mode="glass"] .wd-path-row,
+  html[data-display-mode="glass"] .settings-nav,
+  html[data-display-mode="glass"] .search-box,
+  html[data-display-mode="glass"] .nsel-btn,
+  html[data-display-mode="glass"] .btn-outline,
+  html[data-display-mode="glass"] .login-card input,
+  html[data-display-mode="glass"] .modal input:not([type="checkbox"]):not([type="radio"]),
+  html[data-display-mode="glass"] .wd-path-row input,
+  html[data-display-mode="glass"] .share-link-box input,
+  html[data-display-mode="glass"] .pdf-page-input,
+  html[data-display-mode="glass"] .field select,
+  html[data-display-mode="glass"] .doc-preview,
+  html[data-display-mode="glass"] .text-preview,
+  html[data-display-mode="glass"] .text-src,
+  html[data-display-mode="glass"] .html-src,
+  html[data-display-mode="glass"] .txt-reader[data-theme="dark"],
+  html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-bar,
+  html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-foot{background:#0f131e;}
 }
 @media (prefers-contrast:more){
   html[data-display-mode="glass"] body{background:#070a12;}
