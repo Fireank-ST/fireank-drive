@@ -7,15 +7,36 @@ import { loadUsers, loadPasskeys, savePasskeys } from './db.js';
 import { getTokenSecret, createSessionToken } from './auth.js';
 
 // ============ 通行密钥（WebAuthn / Passkey） ============
-// 仅支持 ES256（ECDSA P-256 + SHA-256）——Windows Hello / Android / iOS / macOS
-// 平台认证器默认算法即为 ES256；其他算法在注册时明确拒绝并给出提示。
-// 凭据存储：R2 `_users/passkeys.json` = { "<username>": [ {id, pubKey, alg, label, created, lastUsed, counter} ] }
+// 支持多种 WebAuthn 算法（COSE alg）：ES256(-7) / ES384(-35) / ES512(-36) / EdDSA(-8，Ed25519)
+// 以及 RSA：RS256/RS384/RS512(-257/-258/-259)、PS256/PS384/PS512(-37/-38/-39)。
+// 注册 begin 的 pubKeyCredParams 按 PASSKEY_ALGORITHMS 的顺序列出（ES256 平台默认，排第一），
+// 由认证器挑它支持且最偏好的那个；finish 时按 COSE 公钥实际的 alg 记下来。
+// 凭据存 D1 `passkeys` 表（由 db.js 的 loadPasskeys/savePasskeys 读写）。
+// pubKey 列：ES256 沿用旧格式 = 65 字节未压缩点(base64url)；
+//            其它算法 = 'jwk:' + base64url(JSON.stringify(jwk))（EC / OKP / RSA JWK）。
 // 挑战值不落库：HMAC 签名后交给客户端，回来验签 + 校验时效（无状态，不增加存储）
 
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 
 // P-256 公钥的 SPKI DER 前缀（'raw' 导入不被支持时的回退路径）
 export const P256_SPKI_PREFIX_B64 = 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAA';
+
+// 支持的 WebAuthn 公钥算法表（顺序即注册时 pubKeyCredParams 的偏好顺序）。
+// cose = COSE alg；kty = COSE key type（2=EC2, 1=OKP, 3=RSA）；size = ECDSA 坐标字节数；
+// salt = RSA-PSS 的盐长（=哈希输出长度）。RS1(-65535)/ES256K(-47) 不支持。
+export const PASSKEY_ALGORITHMS = [
+  { cose: -7, name: 'ES256', kty: 2, crv: 1, curve: 'P-256', hash: 'SHA-256', size: 32 },
+  { cose: -8, name: 'EdDSA', kty: 1, crv: 6, curve: 'Ed25519' },
+  { cose: -35, name: 'ES384', kty: 2, crv: 2, curve: 'P-384', hash: 'SHA-384', size: 48 },
+  { cose: -36, name: 'ES512', kty: 2, crv: 3, curve: 'P-521', hash: 'SHA-512', size: 66 },
+  { cose: -257, name: 'RS256', kty: 3, hash: 'SHA-256' },
+  { cose: -258, name: 'RS384', kty: 3, hash: 'SHA-384' },
+  { cose: -259, name: 'RS512', kty: 3, hash: 'SHA-512' },
+  { cose: -37, name: 'PS256', kty: 3, hash: 'SHA-256', salt: 32 },
+  { cose: -38, name: 'PS384', kty: 3, hash: 'SHA-384', salt: 48 },
+  { cose: -39, name: 'PS512', kty: 3, hash: 'SHA-512', salt: 64 }
+];
+export const PASSKEY_PUBKEY_CRED_PARAMS = PASSKEY_ALGORITHMS.map(function(a) { return { type: 'public-key', alg: a.cose }; });
 
 export function newChallenge() {
   return base64urlEncode(crypto.getRandomValues(new Uint8Array(32)));
@@ -75,18 +96,33 @@ export function cborDecode(data, off) {
   throw new Error('CBOR 解码失败: 不支持的 major type ' + major);
 }
 
-// COSE(ES256) → 未压缩点 0x04||x||y
-export function coseToRawP256(cose) {
-  if (cose['1'] !== 2) throw new Error('该凭据不是 EC2 类型密钥');
-  if (cose['3'] !== -7) throw new Error('该通行密钥使用非 ES256 算法，暂不支持（请在认证器设置中改用 ES256）');
-  if (cose['-1'] !== 1) throw new Error('仅支持 P-256 曲线');
-  const x = cose['-2'], y = cose['-3'];
-  if (!x || !y || x.length !== 32 || y.length !== 32) throw new Error('公钥坐标长度异常');
-  const raw = new Uint8Array(65);
-  raw[0] = 4;
-  raw.set(x, 1);
-  raw.set(y, 33);
-  return raw;
+// COSE 公钥（EC2 / OKP / RSA）→ JWK。返回 { alg: 算法名, jwk }；参数不合规就抛错。
+export function coseToJwk(cose) {
+  if (!cose || typeof cose !== 'object') throw new Error('公钥格式异常');
+  const kty = cose['1'];
+  const alg = PASSKEY_ALGORITHMS.find(function(a) { return a.cose === cose['3']; });
+  if (!alg) throw new Error('该通行密钥使用的算法不受支持（支持 ES256 / ES384 / ES512 / EdDSA / RS256 / RS384 / RS512 / PS256 / PS384 / PS512）');
+  if (kty !== alg.kty) throw new Error('公钥类型与算法不匹配');
+  if (kty === 2) {
+    if (cose['-1'] !== alg.crv) throw new Error('公钥曲线与算法不匹配');
+    const x = cose['-2'], y = cose['-3'];
+    if (!(x instanceof Uint8Array) || !(y instanceof Uint8Array) || x.length !== alg.size || y.length !== alg.size) throw new Error('公钥坐标长度异常');
+    return { alg: alg.name, jwk: { kty: 'EC', crv: alg.curve, x: base64urlEncode(x), y: base64urlEncode(y) } };
+  }
+  if (kty === 1) {
+    if (cose['-1'] !== alg.crv) throw new Error('公钥曲线与算法不匹配');
+    const x = cose['-2'];
+    if (!(x instanceof Uint8Array) || x.length !== 32) throw new Error('Ed25519 公钥长度异常');
+    return { alg: alg.name, jwk: { kty: 'OKP', crv: 'Ed25519', x: base64urlEncode(x) } };
+  }
+  if (kty === 3) {
+    const n = cose['-1'], e = cose['-2'];
+    if (!(n instanceof Uint8Array) || !(e instanceof Uint8Array)) throw new Error('RSA 公钥参数缺失');
+    if (n.length < 256 || n.length > 1024) throw new Error('RSA 公钥长度不合适（需 2048–8192 位）');
+    if (!e.length || e.length > 8) throw new Error('RSA 公钥参数异常');
+    return { alg: alg.name, jwk: { kty: 'RSA', n: base64urlEncode(n), e: base64urlEncode(e) } };
+  }
+  throw new Error('不支持的公钥类型');
 }
 
 // WebAuthn 的 ES256 签名是 DER 编码（SEQUENCE{INTEGER r, INTEGER s}），
@@ -134,6 +170,57 @@ export async function importP256PublicKey(rawPoint) {
   }
 }
 
+// 按算法把 JWK 公钥导入成可 verify 的 CryptoKey。
+async function importPasskeyJwk(alg, jwk) {
+  if (alg.kty === 2) return crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: alg.curve }, false, ['verify']);
+  if (alg.kty === 1) return crypto.subtle.importKey('jwk', jwk, { name: 'Ed25519' }, false, ['verify']);
+  if (alg.cose === -257 || alg.cose === -258 || alg.cose === -259) return crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: alg.hash }, false, ['verify']);
+  return crypto.subtle.importKey('jwk', jwk, { name: 'RSA-PSS', hash: alg.hash }, false, ['verify']);
+}
+
+// 用存储的公钥验证 WebAuthn 签名。cred = { alg, pubKey }。
+//  - ES256 的旧格式：pubKey = base64url(0x04||x||y)（65 字节未压缩点）——兼容已注册的凭据
+//  - 其它算法：pubKey = 'jwk:' + base64url(JSON.stringify(jwk))
+// ECDSA 的 WebAuthn 签名是 DER（SEQUENCE{INTEGER r, INTEGER s}），WebCrypto 要 r||s（P1363），需转换；
+// EdDSA / RSA 的签名原样喂给 verify。
+export async function verifyPasskeySignature(cred, signatureB64, signedData) {
+  const rawSig = base64urlDecode(signatureB64 || '');
+  const algName = String(cred.alg || 'ES256');
+  if (algName === 'ES256') {
+    if (String(cred.pubKey || '').indexOf('jwk:') === 0) {
+      // 将来若 ES256 也改存 JWK 也能验
+      const jwk = JSON.parse(decoder.decode(base64urlDecode(cred.pubKey.slice(4))));
+      const k = await crypto.subtle.importKey('jwk', jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+      const s = rawSig.length === 64 ? rawSig : derToP1363(rawSig, 32);
+      return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, k, s, signedData);
+    }
+    const key = await importP256PublicKey(base64urlDecode(cred.pubKey));
+    const sig = rawSig.length === 64 ? rawSig : derToP1363(rawSig, 32);
+    return await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sig, signedData);
+  }
+  const stored = String(cred.pubKey || '');
+  if (stored.indexOf('jwk:') !== 0) throw new Error('公钥存储格式不受支持');
+  const jwk = JSON.parse(decoder.decode(base64urlDecode(stored.slice(4))));
+  const alg = PASSKEY_ALGORITHMS.find(function(a) { return a.name === algName; });
+  if (!alg) throw new Error('不支持的通行密钥算法: ' + algName);
+  if (alg.kty === 2) {
+    const key = await importPasskeyJwk(alg, jwk);
+    const size = alg.size;
+    const sig = rawSig.length === size * 2 ? rawSig : derToP1363(rawSig, size);
+    return await crypto.subtle.verify({ name: 'ECDSA', hash: alg.hash }, key, sig, signedData);
+  }
+  if (alg.kty === 1) {
+    const key = await importPasskeyJwk(alg, jwk);
+    return await crypto.subtle.verify({ name: 'Ed25519' }, key, rawSig, signedData);
+  }
+  if (alg.cose === -257 || alg.cose === -258 || alg.cose === -259) {
+    const key = await importPasskeyJwk(alg, jwk);
+    return await crypto.subtle.verify({ name: 'RSASSA-PKCS1-v1_5' }, key, rawSig, signedData);
+  }
+  const key = await importPasskeyJwk(alg, jwk);
+  return await crypto.subtle.verify({ name: 'RSA-PSS', saltLength: alg.salt }, key, rawSig, signedData);
+}
+
 export function concatBytes(a, b) {
   const out = new Uint8Array(a.length + b.length);
   out.set(a, 0);
@@ -165,7 +252,7 @@ export async function handlePasskeyRegisterBegin(request, env, session) {
         name: session.username,
         displayName: session.username
       },
-      pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+      pubKeyCredParams: PASSKEY_PUBKEY_CRED_PARAMS,
       timeout: 60000,
       attestation: 'none',
       // residentKey 必须为 required：免用户名登录依赖"可发现凭据"（常驻密钥）
@@ -214,11 +301,31 @@ export async function handlePasskeyRegisterFinish(request, env, session) {
   }
   const credId = authData.slice(55, 55 + credIdLen);
 
-  let rawPoint;
+  let keyInfo;
   try {
-    rawPoint = coseToRawP256(cborDecode(authData.slice(55 + credIdLen))[0]);
+    keyInfo = coseToJwk(cborDecode(authData.slice(55 + credIdLen))[0]);
   } catch (e) {
     return jsonResponse({ error: e.message }, 400);
+  }
+  // 确认当前运行环境能导入这把公钥（例如 Worker 是否支持该曲线/算法），不能就当场拒绝，
+  // 避免「注册成功却登录时验不了签」。
+  try {
+    const algDef = PASSKEY_ALGORITHMS.find(function(a) { return a.name === keyInfo.alg; });
+    await importPasskeyJwk(algDef, keyInfo.jwk);
+  } catch (e) {
+    return jsonResponse({ error: '该公钥算法在当前运行环境不可用：' + (e && e.message ? e.message : e) }, 400);
+  }
+  // ES256 保持旧存储格式（raw 未压缩点），已注册凭据与现有读取方都不受影响；其它算法存 JWK。
+  let storedPubKey;
+  if (keyInfo.alg === 'ES256') {
+    const x = base64urlDecode(keyInfo.jwk.x), y = base64urlDecode(keyInfo.jwk.y);
+    const rawPoint = new Uint8Array(65);
+    rawPoint[0] = 4;
+    rawPoint.set(x, 1);
+    rawPoint.set(y, 33);
+    storedPubKey = base64urlEncode(rawPoint);
+  } else {
+    storedPubKey = 'jwk:' + base64urlEncode(encoder.encode(JSON.stringify(keyInfo.jwk)));
   }
 
   const signCount = (authData[33] << 24) | (authData[34] << 16) | (authData[35] << 8) | authData[36];
@@ -231,8 +338,8 @@ export async function handlePasskeyRegisterFinish(request, env, session) {
   }
   mine.push({
     id: credIdB64,
-    pubKey: base64urlEncode(rawPoint),
-    alg: 'ES256',
+    pubKey: storedPubKey,
+    alg: keyInfo.alg,
     label: (body.label || '').trim().slice(0, 40) || '通行密钥',
     created: new Date().toISOString(),
     lastUsed: null,
@@ -333,10 +440,7 @@ export async function handlePasskeyLoginFinish(request, env) {
 
   let verified = false;
   try {
-    const key = await importP256PublicKey(base64urlDecode(cred.pubKey));
-    const rawSig = base64urlDecode(body.signature || '');
-    const sig = rawSig.length === 64 ? rawSig : derToP1363(rawSig, 32);
-    verified = await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, sig, signedData);
+    verified = await verifyPasskeySignature(cred, body.signature, signedData);
   } catch (e) {
     verified = false;
   }

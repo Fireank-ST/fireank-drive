@@ -328,9 +328,14 @@ console.log((htmlTS.includes('id="turnstileWrap"') && htmlTS.includes('display:n
 console.log((!html.includes('id="turnstileWrap"') && !html.includes('__TURNSTILE_SITE_KEY__') ? 'OK   ' : 'FAIL ') + '未配置 TURNSTILE_SITE_KEY → Turnstile 块被剥离');
 console.log((htmlTS.includes('data-sitekey="TEST_SITE_KEY_123"') && htmlTS.includes('id="turnstileWrap"') ? 'OK   ' : 'FAIL ') + '配置后站点密钥正确注入 widget');
 console.log((htmlTS.includes('challenges.cloudflare.com/turnstile/v0/api.js') ? 'OK   ' : 'FAIL ') + 'Turnstile 脚本已引入');
-for (const marker of ['function derToP1363', 'function cborDecode', 'function coseToRawP256', 'function verifyTurnstile', 'function verifyChallengeToken', 'function handlePasskeyLoginFinish']) {
+for (const marker of ['function derToP1363', 'function cborDecode', 'function coseToJwk', 'function verifyTurnstile', 'function verifyChallengeToken', 'function handlePasskeyLoginFinish']) {
   console.log((wsrc.includes(marker) ? 'OK   ' : 'MISS ') + 'worker has ' + marker);
 }
+for (const algName of ['ES256', 'ES384', 'ES512', 'EdDSA', 'RS256', 'RS384', 'RS512', 'PS256', 'PS384', 'PS512']) {
+  console.log((wsrc.includes("name: '" + algName + "'") ? 'OK   ' : 'MISS ') + 'Passkey 算法表含 ' + algName);
+}
+console.log((wsrc.includes('pubKeyCredParams: PASSKEY_PUBKEY_CRED_PARAMS') ? 'OK   ' : 'MISS ') + '注册 begin 下发全部支持的算法');
+console.log((wsrc.includes("curve: 'P-384'") && wsrc.includes("curve: 'P-521'") && wsrc.includes("curve: 'Ed25519'") && wsrc.includes('function verifyPasskeySignature') ? 'OK   ' : 'MISS ') + 'Passkey 验签支持 P-384 / P-521 / Ed25519 / RSA');
 
 // 预览增强：文本/代码、图片灯箱、PDF 翻页缩放
 for (const marker of ['function renderTextPreview', 'function isTextLikeFile', 'id="textPreview"', 'highlightElement', 'var TEXT_PREVIEW_MAX', 'var TEXT_EXTS', 'function openLightbox', 'function closeLightbox', 'function lightboxStep', 'lightboxRotate', 'lightboxZoom', 'pdf-bar', 'pdfPageInput', 'pdfZoomLabel', 'data-pdf="next"', 'id="detailImage"']) {

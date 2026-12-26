@@ -541,7 +541,9 @@ function rawToDer(raw, size) {
   }
   const rb = pad(r), sb = pad(s);
   const body = Buffer.concat([Buffer.from([0x02, rb.length]), rb, Buffer.from([0x02, sb.length]), sb]);
-  return Buffer.concat([Buffer.from([0x30, body.length]), body]);
+  // P-521 的 DER 正文 > 127 字节，必须用长格式长度（0x81 len）
+  const head = body.length < 128 ? Buffer.from([0x30, body.length]) : Buffer.from([0x30, 0x81, body.length]);
+  return Buffer.concat([head, body]);
 }
 async function sha256b(buf) { return Buffer.from(await crypto.subtle.digest('SHA-256', buf)); }
 
@@ -676,6 +678,123 @@ r = await api('POST', '/api/passkey/login/begin', { json: { username: 'admin' } 
 ok(r.status === 404, '删除后无法再发起通行密钥登录(404)', r.status);
 r = await api('POST', '/api/passkey/login/begin', { json: {} });
 ok(r.status === 200, '免用户名 begin 不依赖账号状态（是否有凭据由浏览器侧决定）', r.status);
+
+// ===== Passkey 多算法：ES384 / ES512 / EdDSA(Ed25519) / RS256-512 / PS256-512 =====
+console.log('== Passkey 多算法（真实密钥对逐个注册+登录） ==');
+{
+  const beginAlgs = (regBegin.publicKey.pubKeyCredParams || []).map(function(p) { return p.alg; });
+  const needAlgs = [-7, -8, -35, -36, -257, -258, -259, -37, -38, -39];
+  ok(needAlgs.every(function(a) { return beginAlgs.indexOf(a) >= 0; }), '★ 注册 begin 的 pubKeyCredParams 下发 10 种算法', beginAlgs);
+  ok(beginAlgs[0] === -7, 'ES256 仍排第一（平台默认优先）', beginAlgs[0]);
+
+  function cborHead(major, n) {
+    if (n < 24) return Buffer.from([(major << 5) | n]);
+    if (n < 256) return Buffer.from([(major << 5) | 24, n]);
+    if (n < 65536) return Buffer.from([(major << 5) | 25, (n >> 8) & 0xff, n & 0xff]);
+    return Buffer.from([(major << 5) | 26, (n >>> 24) & 0xff, (n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff]);
+  }
+  function cborInt(n) { return n >= 0 ? cborHead(0, n) : cborHead(1, -1 - n); }
+  function cborBytes(b) { return Buffer.concat([cborHead(2, b.length), Buffer.from(b)]); }
+  function cborMap(pairs) {
+    const parts = [cborHead(5, pairs.length)];
+    for (const [k, v] of pairs) { parts.push(cborInt(k)); parts.push(v); }
+    return Buffer.concat(parts);
+  }
+  function b64uByte(s) { return Buffer.from(s, 'base64url'); }
+
+  const multiAlgs = [
+    { name: 'ES384', alg: -35, kind: 'ec', curve: 'P-384', hash: 'SHA-384', crv: 2, size: 48 },
+    { name: 'ES512', alg: -36, kind: 'ec', curve: 'P-521', hash: 'SHA-512', crv: 3, size: 66 },
+    { name: 'EdDSA', alg: -8, kind: 'okp' },
+    { name: 'RS256', alg: -257, kind: 'rsa', hash: 'SHA-256', rsaName: 'RSASSA-PKCS1-v1_5' },
+    { name: 'RS384', alg: -258, kind: 'rsa', hash: 'SHA-384', rsaName: 'RSASSA-PKCS1-v1_5' },
+    { name: 'RS512', alg: -259, kind: 'rsa', hash: 'SHA-512', rsaName: 'RSASSA-PKCS1-v1_5' },
+    { name: 'PS256', alg: -37, kind: 'rsa', hash: 'SHA-256', rsaName: 'RSA-PSS', salt: 32 },
+    { name: 'PS384', alg: -38, kind: 'rsa', hash: 'SHA-384', rsaName: 'RSA-PSS', salt: 48 },
+    { name: 'PS512', alg: -39, kind: 'rsa', hash: 'SHA-512', rsaName: 'RSA-PSS', salt: 64 }
+  ];
+  let rsaPrivateJwk = null;
+  for (const c of multiAlgs) {
+    let coseKey, signFn;
+    if (c.kind === 'ec') {
+      const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: c.curve }, true, ['sign', 'verify']);
+      const jwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
+      coseKey = cborMap([[1, cborInt(2)], [3, cborInt(c.alg)], [-1, cborInt(c.crv)], [-2, cborBytes(b64uByte(jwk.x))], [-3, cborBytes(b64uByte(jwk.y))]]);
+      signFn = async function(data) { return Buffer.from(await crypto.subtle.sign({ name: 'ECDSA', hash: c.hash }, kp.privateKey, data)); };
+    } else if (c.kind === 'okp') {
+      const kp = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+      const jwk = await crypto.subtle.exportKey('jwk', kp.publicKey);
+      coseKey = cborMap([[1, cborInt(1)], [3, cborInt(-8)], [-1, cborInt(6)], [-2, cborBytes(b64uByte(jwk.x))]]);
+      signFn = async function(data) { return Buffer.from(await crypto.subtle.sign({ name: 'Ed25519' }, kp.privateKey, data)); };
+    } else {
+      if (!rsaPrivateJwk) {
+        const kp = await crypto.subtle.generateKey({ name: 'RSASSA-PKCS1-v1_5', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: 'SHA-256' }, true, ['sign', 'verify']);
+        rsaPrivateJwk = await crypto.subtle.exportKey('jwk', kp.privateKey);
+      }
+      const privJwk = Object.assign({}, rsaPrivateJwk); delete privJwk.alg;
+      const importAlg = c.rsaName === 'RSA-PSS' ? { name: 'RSA-PSS', hash: c.hash } : { name: 'RSASSA-PKCS1-v1_5', hash: c.hash };
+      const priv = await crypto.subtle.importKey('jwk', privJwk, importAlg, false, ['sign']);
+      coseKey = cborMap([[1, cborInt(3)], [3, cborInt(c.alg)], [-1, cborBytes(b64uByte(rsaPrivateJwk.n))], [-2, cborBytes(b64uByte(rsaPrivateJwk.e))]]);
+      signFn = async function(data) {
+        if (c.rsaName === 'RSA-PSS') return Buffer.from(await crypto.subtle.sign({ name: 'RSA-PSS', saltLength: c.salt }, priv, data));
+        return Buffer.from(await crypto.subtle.sign({ name: 'RSASSA-PKCS1-v1_5' }, priv, data));
+      };
+    }
+
+    const cid = Buffer.from('multi-' + c.name + '-cred');
+    const regAD = Buffer.concat([rpIdHash, Buffer.from([0x45]), Buffer.from([0, 0, 0, 1]), Buffer.alloc(16), Buffer.from([0, cid.length]), cid, coseKey]);
+    const regAtt = Buffer.concat([Buffer.from([0xa3]), cborText('fmt'), cborText('none'), cborText('attStmt'), Buffer.from([0xa0]), cborText('authData'), cborByteString(regAD)]);
+    let rb = await api('POST', '/api/passkey/register/begin', { cookie: adminCookie2, json: {} });
+    let rcd = JSON.stringify({ type: 'webauthn.create', challenge: rb.data.publicKey.challenge, origin: ORIGIN });
+    let rr = await api('POST', '/api/passkey/register/finish', {
+      cookie: adminCookie2,
+      json: { challengeToken: rb.data.challengeToken, clientDataJSON: b64u(Buffer.from(rcd)), attestationObject: b64u(regAtt), label: '算法 ' + c.name }
+    });
+    ok(rr.status === 200 && rr.data.success, '★ 注册 ' + c.name + ' 凭据通过', rr.status + ' ' + JSON.stringify(rr.data));
+
+    let list = await api('GET', '/api/passkeys', { cookie: adminCookie2 });
+    let item = list.data.passkeys.find(function(p) { return p.id === b64u(cid); });
+    ok(!!item && item.alg === c.name, c.name + ' 凭据列表 alg=' + c.name, item && item.alg);
+    if (c.name === 'EdDSA') {
+      const jr = dbq('SELECT pub_key, alg FROM passkeys WHERE id = ?', b64u(cid));
+      ok(!!jr && jr.pub_key.indexOf('jwk:') === 0 && jr.alg === 'EdDSA', '非 ES256 公钥以 jwk: 前缀存 D1', jr && (jr.pub_key || '').slice(0, 12));
+    }
+
+    let lb = await api('POST', '/api/passkey/login/begin', { json: { username: 'admin' } });
+    ok((lb.data.publicKey.allowCredentials || []).some(function(x) { return x.id === b64u(cid); }), c.name + ' login begin 的 allowCredentials 含该凭据', (lb.data.publicKey.allowCredentials || []).length);
+    const lcd = JSON.stringify({ type: 'webauthn.get', challenge: lb.data.publicKey.challenge, origin: ORIGIN });
+    const lad = Buffer.concat([rpIdHash, Buffer.from([0x05]), Buffer.from([0, 0, 0, 2])]);
+    const lcdh = await sha256b(Buffer.from(lcd, 'utf8'));
+    let sg = await signFn(Buffer.concat([lad, lcdh]));
+    if (c.kind === 'ec') sg = rawToDer(sg, c.size);   // 认证器给 DER；EdDSA/RSA 原样
+    const finishBody = { challengeToken: lb.data.challengeToken, id: b64u(cid), userHandle: b64u(Buffer.from('admin', 'utf8')), clientDataJSON: b64u(Buffer.from(lcd)), authenticatorData: b64u(lad), signature: b64u(sg) };
+    let lr = await api('POST', '/api/passkey/login/finish', { json: finishBody });
+    ok(lr.status === 200 && lr.data.success && lr.data.username === 'admin', '★ ' + c.name + ' 登录验签通过', lr.status + ' ' + JSON.stringify(lr.data));
+    const bad = Buffer.from(sg); bad[bad.length - 1] ^= 0xff;
+    let br = await api('POST', '/api/passkey/login/finish', { json: Object.assign({}, finishBody, { signature: b64u(bad) }) });
+    ok(br.status === 401, c.name + ' 篡改签名被拒绝', br.status);
+  }
+
+  // 不支持的算法：RS1 (COSE -65535) 在注册 finish 就该被拒
+  {
+    const cid = Buffer.from('multi-RS1-bad');
+    const cose = cborMap([[1, cborInt(3)], [3, cborInt(-65535)], [-1, cborBytes(Buffer.alloc(256, 1))], [-2, cborBytes(Buffer.from([1, 0, 1]))]]);
+    const ad = Buffer.concat([rpIdHash, Buffer.from([0x45]), Buffer.from([0, 0, 0, 1]), Buffer.alloc(16), Buffer.from([0, cid.length]), cid, cose]);
+    const att = Buffer.concat([Buffer.from([0xa3]), cborText('fmt'), cborText('none'), cborText('attStmt'), Buffer.from([0xa0]), cborText('authData'), cborByteString(ad)]);
+    let rb = await api('POST', '/api/passkey/register/begin', { cookie: adminCookie2, json: {} });
+    const cd = JSON.stringify({ type: 'webauthn.create', challenge: rb.data.publicKey.challenge, origin: ORIGIN });
+    let rr = await api('POST', '/api/passkey/register/finish', { cookie: adminCookie2, json: { challengeToken: rb.data.challengeToken, clientDataJSON: b64u(Buffer.from(cd)), attestationObject: b64u(att) } });
+    ok(rr.status === 400 && /不受支持/.test(rr.data.error || ''), '不支持的算法（RS1）注册被拒 400', rr.status + ' ' + JSON.stringify(rr.data));
+  }
+
+  let finalList = await api('GET', '/api/passkeys', { cookie: adminCookie2 });
+  ok(finalList.data.passkeys.length === 9, '凭据列表：9 个新算法凭据都在', finalList.data.passkeys.map(function(p) { return p.alg; }).join(','));
+  for (const c of multiAlgs) {
+    await api('DELETE', '/api/passkey/' + encodeURIComponent(b64u(Buffer.from('multi-' + c.name + '-cred'))), { cookie: adminCookie2 });
+  }
+  let afterDel = await api('GET', '/api/passkeys', { cookie: adminCookie2 });
+  ok(afterDel.data.passkeys.length === 0, '清理多算法凭据后列表为空', afterDel.data.passkeys.length);
+}
 
 delete env.TURNSTILE_SECRET;
 globalThis.fetch = realFetch;
