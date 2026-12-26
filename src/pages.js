@@ -179,7 +179,11 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .pct-sign{display:inline-block;margin-left:1px;vertical-align:middle;font-variant-numeric:tabular-nums;}
 .rolltext .rt-cur,.rolltext .rt-next{display:block;white-space:nowrap;transition:transform 260ms var(--ease-out),filter 150ms linear;}
 .rolltext .rt-next{position:absolute;left:0;top:100%;}
-.rolltext.rolling .rt-cur,.rolltext.rolling .rt-next{filter:blur(4px);}
+/* 进度条标签换字：短距离软滚动 + 交叉淡化 + 轻微景深模糊。
+   滚动时放开 overflow 并把下一行叠到同一位置，模糊不会被矩形盒裁出硬边。 */
+#storageLabel .rt-cur,#storageLabel .rt-next{transition:transform 260ms var(--ease-out),opacity 200ms linear,filter 220ms linear;}
+.rolltext.rolling{overflow:visible;}
+.rolltext.rolling .rt-next{top:0;}
 /* 百分比的逐位滚动：个位先滚，十位、百位依次延迟 */
 .rolltext .d-col{display:inline-block;vertical-align:top;position:relative;overflow:hidden;height:1.5em;line-height:1.5em;font-variant-numeric:tabular-nums;}
 .rolltext .d-old,.rolltext .d-new{display:block;height:1.5em;line-height:1.5em;transition:transform 150ms var(--ease-out);}
@@ -745,8 +749,8 @@ input[type="checkbox"]:disabled{opacity:.45;cursor:not-allowed;}
 
   // 文件多选 / 批量打包 / 文件夹上传选择页
   c += block(String.raw`
-.file-select{display:inline-flex;align-items:center;justify-content:center;flex:none;width:22px;height:24px;margin:-2px 0 -2px -4px;cursor:pointer;}
-.file-select-gap{display:inline-block;flex:none;width:0;height:24px;margin:-2px 0 -2px -4px;}
+.file-select{display:inline-flex;align-items:center;justify-content:center;flex:none;width:18px;height:24px;margin:0;cursor:pointer;}
+.file-select-gap{display:inline-block;flex:none;width:18px;height:24px;margin:0;}
 input[type="checkbox"].file-select-cb,input[type="checkbox"].fu-cb{width:18px;height:18px;box-sizing:border-box;border-radius:50%;border:1.5px solid #737d8a;background:rgba(255,255,255,.035);position:relative;flex:none;margin:0;padding:0;cursor:pointer;vertical-align:middle;box-shadow:none;transition:background-color .15s,border-color .15s;}
 input[type="checkbox"].file-select-cb::before,input[type="checkbox"].fu-cb::before{content:none;display:none;}
 input[type="checkbox"].file-select-cb::after,input[type="checkbox"].fu-cb::after{content:"";position:absolute;left:4px;top:1px;width:4px;height:8px;border:solid #1a1612;border-width:0 2px 2px 0;border-radius:0;background:transparent;box-shadow:none;transform:rotate(45deg) scale(0);transition:transform .12s var(--ease-out);}
@@ -1237,9 +1241,39 @@ html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-foot{
 }
   `);
 
-  // 文件行内操作（下载 / 删除）不要按钮方框：只保留图标和文字，悬停给一点淡底色。
-  // 必须放在 glass / 回退块之后，才能压过 html[data-display-mode="glass"] .btn-outline 的描边。
+  // 文件行内操作（下载 / 删除）：按 HIG 的 plain button 处理 —— 桌面端直接是图标+文字，
+  // 不要按钮框，也不要一个包住两枚按钮的菜单容器（.action-menu 的玻璃面板样式只属于手机端 ⋯ 下拉菜单）。
+  // 必须放在 glass / 回退块之后，并限定 ≥769px，才能在桌面压掉容器背景/描边/backdrop-filter，同时不破坏手机菜单。
   c += block(String.raw`
+@media (min-width:769px){
+.file-actions .action-menu,
+html[data-display-mode="glass"] .file-actions .action-menu{
+  background:transparent;
+  border:0;
+  border-radius:0;
+  box-shadow:none;
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+  padding:0;
+  margin:0;
+  gap:6px;
+}
+.file-actions .action-menu > .btn-outline,
+html[data-display-mode="glass"] .file-actions .action-menu > .btn-outline{
+  background:transparent;
+  border:0;
+  border-radius:6px;
+  box-shadow:none;
+  padding:4px 4px;
+  min-height:28px;
+}
+.file-actions .action-menu > .btn-outline:hover:not(:disabled),
+html[data-display-mode="glass"] .file-actions .action-menu > .btn-outline:hover:not(:disabled){
+  background:rgba(255,255,255,.08);
+  box-shadow:none;
+}
+}
+/* 手机端菜单里的按钮也按无框菜单项呈现，只保留菜单容器本身的玻璃底 */
 .file-actions .action-menu > .btn-outline,
 html[data-display-mode="glass"] .file-actions .action-menu > .btn-outline{
   background:transparent;
@@ -5305,6 +5339,10 @@ function rollText(el, text) {
   next.style.transition = "none";
   cur.style.transform = "";
   next.style.transform = "";
+  cur.style.opacity = "";
+  next.style.opacity = "";
+  cur.style.filter = "";
+  next.style.filter = "";
   next.textContent = "";
   el.style.width = "";
   cur.textContent = current;
@@ -5313,13 +5351,36 @@ function rollText(el, text) {
   next.style.transition = "";
   el._rollText = text;
   if (reducedMotion()) { cur.textContent = text; return; }
-  if (el.id === "storageLabel") el.classList.add("rolling");
   var w1 = cur.offsetWidth;
   next.textContent = text;
   var w2 = next.offsetWidth;
   el.style.width = Math.max(w1, w2) + "px";
-  next.style.transform = "translateY(-100%)";
-  cur.style.transform = "translateY(-100%)";
+  var soft = el.id === "storageLabel";
+  if (soft) {
+    // 标签用「软滚动」：旧字轻轻上浮并淡出，新字从下方浮上来并变清楚。
+    // 不用整行裁切，两层在同一位置交叉淡化，边缘是自然消失的模糊而不是一条矩形硬边。
+    cur.style.transition = "none";
+    next.style.transition = "none";
+    cur.style.opacity = "1";
+    cur.style.filter = "blur(0px)";
+    cur.style.transform = "";
+    next.style.opacity = "0";
+    next.style.filter = "blur(2px)";
+    next.style.transform = "translateY(26%)";
+    void el.offsetWidth;
+    el.classList.add("rolling");
+    cur.style.transition = "";
+    next.style.transition = "";
+    cur.style.opacity = "0";
+    cur.style.filter = "blur(2px)";
+    cur.style.transform = "translateY(-26%)";
+    next.style.opacity = "1";
+    next.style.filter = "blur(0px)";
+    next.style.transform = "translateY(0)";
+  } else {
+    next.style.transform = "translateY(-100%)";
+    cur.style.transform = "translateY(-100%)";
+  }
   el._rollTimer = setTimeout(function() {
     el._rollTimer = null;
     cur.textContent = text;
@@ -5327,6 +5388,10 @@ function rollText(el, text) {
     next.style.transition = "none";
     cur.style.transform = "";
     next.style.transform = "";
+    cur.style.opacity = "";
+    next.style.opacity = "";
+    cur.style.filter = "";
+    next.style.filter = "";
     next.textContent = "";
     el.style.width = "";
     void el.offsetWidth;
@@ -5349,6 +5414,10 @@ function setRollTextInstant(txt, text) {
     next.style.transition = "none";
     cur.style.transform = "";
     next.style.transform = "";
+    cur.style.opacity = "";
+    next.style.opacity = "";
+    cur.style.filter = "";
+    next.style.filter = "";
     next.textContent = "";
     cur.textContent = text;
     txt.style.width = "";
