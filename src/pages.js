@@ -767,14 +767,18 @@ input[type="checkbox"]:disabled{opacity:.45;cursor:not-allowed;}
    下面会露出一截纯色底（看起来就像玻璃缺了一块）。根元素的背景始终铺满整个画布。 */
 html[data-display-mode="glass"]{
   color-scheme:dark;
-  /* --glass-t 由服务端按外观设置注入（0–100，50 为默认）；--glass-d 是各层底色 alpha 的倍率 */
-  --glass-d:calc(.55 + var(--glass-t,50) * .0095);
+  /* --glass-t 由服务端按外观设置注入（0–100，50 为默认）。
+     玻璃厚度同时调三件事：底色不透明度倍率、虚化半径倍率、厚玻璃一侧的背景光晕强度。
+     50 时 d=1 / blur=1 / glow=1（保持默认观感）；0 最通透，100 最厚实。 */
+  --glass-d:calc(.35 + var(--glass-t,50) * .013);
+  --glass-blur-k:calc(.55 + var(--glass-t,50) * .009);
+  --glass-glow-k:calc(1 - max(0, var(--glass-t,50) - 50) * .008);
   background:
-    radial-gradient(1200px 860px at 5% -12%, rgba(var(--accent-rgb),.46), transparent 64%),
-    radial-gradient(1100px 800px at 104% 2%, rgba(62,118,214,.42), transparent 66%),
-    radial-gradient(960px 760px at 82% 108%, rgba(28,150,166,.32), transparent 66%),
-    radial-gradient(820px 640px at 0% 102%, rgba(52,100,180,.28), transparent 64%),
-    radial-gradient(900px 600px at 54% 40%, rgba(74,96,168,.16), transparent 70%),
+    radial-gradient(1200px 860px at 5% -12%, rgba(var(--accent-rgb),calc(.46 * var(--glass-glow-k))), transparent 64%),
+    radial-gradient(1100px 800px at 104% 2%, rgba(62,118,214,calc(.42 * var(--glass-glow-k))), transparent 66%),
+    radial-gradient(960px 760px at 82% 108%, rgba(28,150,166,calc(.32 * var(--glass-glow-k))), transparent 66%),
+    radial-gradient(820px 640px at 0% 102%, rgba(52,100,180,calc(.28 * var(--glass-glow-k))), transparent 64%),
+    radial-gradient(900px 600px at 54% 40%, rgba(74,96,168,calc(.16 * var(--glass-glow-k))), transparent 70%),
     #080b15;
   background-attachment:fixed;
 }
@@ -783,15 +787,15 @@ html[data-display-mode="glass"] body{background:transparent;color:#f1f4f9;}
 /* --- 浮在内容之上的功能层：薄玻璃（regular glass） --- */
 html[data-display-mode="glass"] .header{
   background:rgba(16,18,28,calc(.30 * var(--glass-d)));
-  -webkit-backdrop-filter:blur(28px) saturate(180%);
-  backdrop-filter:blur(28px) saturate(180%);
+  -webkit-backdrop-filter:blur(calc(28px * var(--glass-blur-k))) saturate(180%);
+  backdrop-filter:blur(calc(28px * var(--glass-blur-k))) saturate(180%);
   border-bottom:1px solid rgba(255,255,255,.13);
   box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 10px 30px rgba(0,0,0,.22);
 }
 html[data-display-mode="glass"] .topstack{
   background:rgba(16,18,28,calc(.24 * var(--glass-d)));
-  -webkit-backdrop-filter:blur(26px) saturate(170%);
-  backdrop-filter:blur(26px) saturate(170%);
+  -webkit-backdrop-filter:blur(calc(26px * var(--glass-blur-k))) saturate(170%);
+  backdrop-filter:blur(calc(26px * var(--glass-blur-k))) saturate(170%);
   border-bottom:1px solid rgba(255,255,255,.09);
   box-shadow:0 10px 30px rgba(0,0,0,.16);
 }
@@ -801,14 +805,14 @@ html[data-display-mode="glass"] .storage-track{background:rgba(255,255,255,calc(
 
 html[data-display-mode="glass"] .modal-overlay{
   background:rgba(4,6,12,calc(.28 * var(--glass-d)));
-  -webkit-backdrop-filter:blur(22px) saturate(130%);
-  backdrop-filter:blur(22px) saturate(130%);
+  -webkit-backdrop-filter:blur(calc(22px * var(--glass-blur-k))) saturate(130%);
+  backdrop-filter:blur(calc(22px * var(--glass-blur-k))) saturate(130%);
 }
 html[data-display-mode="glass"] .modal,
 html[data-display-mode="glass"] .settings-panel{
   background:rgba(18,20,30,calc(.34 * var(--glass-d)));
-  -webkit-backdrop-filter:blur(34px) saturate(180%);
-  backdrop-filter:blur(34px) saturate(180%);
+  -webkit-backdrop-filter:blur(calc(34px * var(--glass-blur-k))) saturate(180%);
+  backdrop-filter:blur(calc(34px * var(--glass-blur-k))) saturate(180%);
   border:1px solid rgba(255,255,255,.16);
   border-radius:14px;
   box-shadow:0 30px 90px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.16);
@@ -817,8 +821,8 @@ html[data-display-mode="glass"] .context-menu,
 html[data-display-mode="glass"] .file-actions .action-menu,
 html[data-display-mode="glass"] .nsel-list{
   background:rgba(18,20,30,calc(.36 * var(--glass-d)));
-  -webkit-backdrop-filter:blur(26px) saturate(180%);
-  backdrop-filter:blur(26px) saturate(180%);
+  -webkit-backdrop-filter:blur(calc(26px * var(--glass-blur-k))) saturate(180%);
+  backdrop-filter:blur(calc(26px * var(--glass-blur-k))) saturate(180%);
   border:1px solid rgba(255,255,255,.16);
   box-shadow:0 20px 50px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.14);
 }
@@ -827,8 +831,8 @@ html[data-display-mode="glass"] .nsel-item:hover,
 html[data-display-mode="glass"] .nsel-item.hl{background:rgba(255,255,255,calc(.10 * var(--glass-d)));}
 html[data-display-mode="glass"] .toast{
   background:rgba(28,30,42,calc(.36 * var(--glass-d)));
-  -webkit-backdrop-filter:blur(24px) saturate(180%);
-  backdrop-filter:blur(24px) saturate(180%);
+  -webkit-backdrop-filter:blur(calc(24px * var(--glass-blur-k))) saturate(180%);
+  backdrop-filter:blur(calc(24px * var(--glass-blur-k))) saturate(180%);
   border:1px solid rgba(255,255,255,.16);
   box-shadow:0 16px 40px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.14);
 }
@@ -838,36 +842,36 @@ html[data-display-mode="glass"] .toast.info{background:rgba(var(--accent-rgb),ca
 
 html[data-display-mode="glass"] .pdf-bar{
   background:rgba(16,18,28,calc(.30 * var(--glass-d)));
-  -webkit-backdrop-filter:blur(24px) saturate(170%);
-  backdrop-filter:blur(24px) saturate(170%);
+  -webkit-backdrop-filter:blur(calc(24px * var(--glass-blur-k))) saturate(170%);
+  backdrop-filter:blur(calc(24px * var(--glass-blur-k))) saturate(170%);
   border-radius:12px;
   border:1px solid rgba(255,255,255,.10);
 }
 html[data-display-mode="glass"] .pdf-btn{background:rgba(255,255,255,calc(.08 * var(--glass-d)));border:1px solid rgba(255,255,255,.16);}
 html[data-display-mode="glass"] .lightbox{
   background:rgba(4,5,10,.62);
-  -webkit-backdrop-filter:blur(24px) saturate(130%);
-  backdrop-filter:blur(24px) saturate(130%);
+  -webkit-backdrop-filter:blur(calc(24px * var(--glass-blur-k))) saturate(130%);
+  backdrop-filter:blur(calc(24px * var(--glass-blur-k))) saturate(130%);
 }
 html[data-display-mode="glass"] .lightbox-bar{
   background:rgba(28,30,42,calc(.28 * var(--glass-d)));
-  -webkit-backdrop-filter:blur(24px) saturate(180%);
-  backdrop-filter:blur(24px) saturate(180%);
+  -webkit-backdrop-filter:blur(calc(24px * var(--glass-blur-k))) saturate(180%);
+  backdrop-filter:blur(calc(24px * var(--glass-blur-k))) saturate(180%);
   border:1px solid rgba(255,255,255,.16);
   box-shadow:0 16px 40px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.14);
 }
 html[data-display-mode="glass"] .drop-hint-inner{
   background:rgba(16,18,28,calc(.34 * var(--glass-d)));
-  -webkit-backdrop-filter:blur(30px) saturate(170%);
-  backdrop-filter:blur(30px) saturate(170%);
+  -webkit-backdrop-filter:blur(calc(30px * var(--glass-blur-k))) saturate(170%);
+  backdrop-filter:blur(calc(30px * var(--glass-blur-k))) saturate(170%);
 }
 
 /* --- 内容层：厚磨砂 / 半透明面（靠 alpha 与描边，不叠第二层大模糊） --- */
 html[data-display-mode="glass"] .login-page{background:transparent;}
 html[data-display-mode="glass"] .login-card{
   background:rgba(20,22,32,calc(.28 * var(--glass-d)));
-  -webkit-backdrop-filter:blur(30px) saturate(180%);
-  backdrop-filter:blur(30px) saturate(180%);
+  -webkit-backdrop-filter:blur(calc(30px * var(--glass-blur-k))) saturate(180%);
+  backdrop-filter:blur(calc(30px * var(--glass-blur-k))) saturate(180%);
   border:1px solid rgba(255,255,255,.16);
   border-radius:20px;
   box-shadow:0 30px 80px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18);
@@ -876,30 +880,32 @@ html[data-display-mode="glass"] .login-card{
 html[data-display-mode="glass"] .file-list{display:flex;flex-direction:column;gap:6px;padding-top:12px;}
 html[data-display-mode="glass"] .file-list-header{
   background:rgba(22,24,34,calc(.28 * var(--glass-d)));
-  color:#b6c0d0;
-  -webkit-backdrop-filter:blur(22px) saturate(160%);
-  backdrop-filter:blur(22px) saturate(160%);
+  color:#cbd4e0;
+  -webkit-backdrop-filter:blur(calc(22px * var(--glass-blur-k))) saturate(160%);
+  backdrop-filter:blur(calc(22px * var(--glass-blur-k))) saturate(160%);
   border:1px solid rgba(255,255,255,.10);
   border-radius:12px;
   margin-bottom:2px;
   padding:8px 14px;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.08);
 }
-/* 表头 ↔ 文件行的接触面：向下渐隐的模糊带（scroll edge effect）。
-   .file-list-edge 必须与 .file-list-header 同级（都在 .file-list-head 里）：做成表头的 ::after
-   会落在表头 backdrop-filter 形成的 Backdrop Root 内，糊不到后面的行。 */
+/* 表头 ↔ 文件行的接触面：只有虚化、没有底色的渐隐模糊带（scroll edge effect）。
+   - 不要给这层加 background / border-radius：任何一点底色都会在表头圆角下面露出自己的边角。
+     现在只有 blur，再用「纵向渐隐 × 横向两端淡出」的遮罩，边界完全融进表头与页面背景。
+   - .file-list-edge 必须与 .file-list-header 同级（都在 .file-list-head 里）：做成表头的 ::after
+     会落在表头 backdrop-filter 形成的 Backdrop Root 内，糊不到后面的行。 */
 html[data-display-mode="glass"] .file-list-edge{
   display:block;
   position:absolute;
-  left:0;right:0;top:100%;
-  height:28px;
+  left:0;right:0;top:calc(100% - 2px);
+  height:30px;
   pointer-events:none;
-  -webkit-backdrop-filter:blur(16px) saturate(150%);
-  backdrop-filter:blur(16px) saturate(150%);
-  -webkit-mask-image:linear-gradient(to bottom,#000 0,rgba(0,0,0,.88) 35%,rgba(0,0,0,.45) 68%,transparent 100%);
-  mask-image:linear-gradient(to bottom,#000 0,rgba(0,0,0,.88) 35%,rgba(0,0,0,.45) 68%,transparent 100%);
-  background:linear-gradient(to bottom,rgba(22,24,34,calc(.26 * var(--glass-d))) 0,rgba(22,24,34,calc(.12 * var(--glass-d))) 55%,rgba(22,24,34,0) 100%);
-  border-radius:0 0 14px 14px;
+  -webkit-backdrop-filter:blur(calc(16px * var(--glass-blur-k))) saturate(150%);
+  backdrop-filter:blur(calc(16px * var(--glass-blur-k))) saturate(150%);
+  -webkit-mask-image:linear-gradient(to bottom,#000 0,rgba(0,0,0,.88) 32%,rgba(0,0,0,.45) 66%,transparent 100%),linear-gradient(to right,transparent 0,#000 20px,#000 calc(100% - 20px),transparent 100%);
+  mask-image:linear-gradient(to bottom,#000 0,rgba(0,0,0,.88) 32%,rgba(0,0,0,.45) 66%,transparent 100%),linear-gradient(to right,transparent 0,#000 20px,#000 calc(100% - 20px),transparent 100%);
+  -webkit-mask-composite:source-in;
+  mask-composite:intersect;
 }
 html[data-display-mode="glass"] .file-row{
   background:rgba(255,255,255,calc(.035 * var(--glass-d)));
@@ -926,8 +932,8 @@ html[data-display-mode="glass"] .empty-state{
 }
 html[data-display-mode="glass"] .detail-card{
   background:rgba(20,22,32,calc(.28 * var(--glass-d)));
-  -webkit-backdrop-filter:blur(28px) saturate(150%);
-  backdrop-filter:blur(28px) saturate(150%);
+  -webkit-backdrop-filter:blur(calc(28px * var(--glass-blur-k))) saturate(150%);
+  backdrop-filter:blur(calc(28px * var(--glass-blur-k))) saturate(150%);
   border:1px solid rgba(255,255,255,.14);
   border-radius:16px;
   box-shadow:0 20px 60px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.12);
@@ -941,7 +947,7 @@ html[data-display-mode="glass"] .share-section{border-top-color:rgba(255,255,255
 /* 设置面板内部（面板本身已是玻璃：内部用 rgba 白 + 发丝线区分层次） */
 html[data-display-mode="glass"] .settings-head{border-bottom-color:rgba(255,255,255,.10);}
 html[data-display-mode="glass"] .settings-nav{background:rgba(255,255,255,calc(.02 * var(--glass-d)));border-right-color:rgba(255,255,255,.08);}
-html[data-display-mode="glass"] .settings-nav-btn{color:#b9c3d1;}
+html[data-display-mode="glass"] .settings-nav-btn{color:#cdd6e2;}
 html[data-display-mode="glass"] .settings-nav-btn:hover{background:rgba(255,255,255,calc(.06 * var(--glass-d)));color:#fff;}
 html[data-display-mode="glass"] .settings-nav-btn.active{background:rgba(255,255,255,calc(.10 * var(--glass-d)));color:#fff;}
 html[data-display-mode="glass"] .card{
@@ -954,27 +960,27 @@ html[data-display-mode="glass"] .src-item,
 html[data-display-mode="glass"] .wd-path-row{background:rgba(255,255,255,calc(.025 * var(--glass-d)));border-color:rgba(255,255,255,.10);border-radius:10px;}
 html[data-display-mode="glass"] .user-table th,
 html[data-display-mode="glass"] .user-table td{border-bottom-color:rgba(255,255,255,.08);}
-html[data-display-mode="glass"] .user-table th{color:#b9c3d1;}
+html[data-display-mode="glass"] .user-table th{color:#cdd6e2;}
 html[data-display-mode="glass"] .card .hint,
-html[data-display-mode="glass"] .hint{color:#b9c3d1;}
+html[data-display-mode="glass"] .hint{color:#cdd6e2;}
 html[data-display-mode="glass"] .file-size,
 html[data-display-mode="glass"] .file-type,
 html[data-display-mode="glass"] .file-date,
 html[data-display-mode="glass"] .storage-row,
-html[data-display-mode="glass"] .header-user{color:#b6c0d0;}
+html[data-display-mode="glass"] .header-user{color:#cbd4e0;}
 html[data-display-mode="glass"] .file-name a.name-text,
 html[data-display-mode="glass"] .breadcrumb .current{color:#f3f6fb;}
-html[data-display-mode="glass"] .file-name .icon{color:#9fadbf;}
+html[data-display-mode="glass"] .file-name .icon{color:#b4c0d0;}
 html[data-display-mode="glass"] .file-row:hover .file-name .icon{color:#e6edf7;}
-html[data-display-mode="glass"] .row-parent{color:#9aa6b8;}
+html[data-display-mode="glass"] .row-parent{color:#b8c3d2;}
 html[data-display-mode="glass"] .login-card .subtitle,
-html[data-display-mode="glass"] .modal p{color:#bcc6d5;}
+html[data-display-mode="glass"] .modal p{color:#ccd6e2;}
 
 /* 玻璃厚度滑块（设置 → 外观） */
 html[data-display-mode="glass"] .glass-thickness{border-top-color:rgba(255,255,255,.10);}
 html[data-display-mode="glass"] .glass-thickness-head label{color:#f1f4f9;}
 html[data-display-mode="glass"] .glass-thickness-val,
-html[data-display-mode="glass"] .glass-thickness-ends{color:#b9c3d1;}
+html[data-display-mode="glass"] .glass-thickness-ends{color:#cdd6e2;}
 html[data-display-mode="glass"] .glass-range::-webkit-slider-runnable-track{background:linear-gradient(90deg,var(--accent) 0,var(--accent) var(--pct),rgba(255,255,255,.18) var(--pct),rgba(255,255,255,.18) 100%);}
 html[data-display-mode="glass"] .glass-range::-moz-range-track{background:rgba(255,255,255,.18);}
 html[data-display-mode="glass"] .glass-range:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 2px rgba(10,12,18,.9),0 0 0 4px var(--accent);}
@@ -987,7 +993,7 @@ html[data-display-mode="glass"] .search-box{
   border-radius:10px;
 }
 html[data-display-mode="glass"] .search-box input{background:transparent;}
-html[data-display-mode="glass"] .search-box input::placeholder{color:#b0bbcb;}
+html[data-display-mode="glass"] .search-box input::placeholder{color:#c2ccd9;}
 html[data-display-mode="glass"] .nsel-btn{
   background:rgba(255,255,255,calc(.04 * var(--glass-d)));
   border:1px solid rgba(255,255,255,.16);
@@ -1036,26 +1042,26 @@ html[data-display-mode="glass"] .field select{
   color:#f0f2f6;
 }
 html[data-display-mode="glass"] .modal input::placeholder,
-html[data-display-mode="glass"] .login-card input::placeholder{color:#b0bbcb;}
+html[data-display-mode="glass"] .login-card input::placeholder{color:#c2ccd9;}
 html[data-display-mode="glass"] .modal input:focus:not([type="checkbox"]),
 html[data-display-mode="glass"] .login-card input:focus,
 html[data-display-mode="glass"] .wd-path-row input:focus,
 html[data-display-mode="glass"] .share-link-box input:focus{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
 
 /* 空态/加载等细节 */
-html[data-display-mode="glass"] .empty-state .sub{color:#b6c0d0;}
-html[data-display-mode="glass"] .loading{color:#b9c3d1;}
+html[data-display-mode="glass"] .empty-state .sub{color:#cbd4e0;}
+html[data-display-mode="glass"] .loading{color:#cdd6e2;}
 
 /* --- 阅读器 & 灯箱工具条：暗色主题跟着玻璃化；浅色/护眼主题保持可读的纸面 --- */
 html[data-display-mode="glass"] .txt-reader[data-theme="dark"]{
   background:rgba(10,12,20,calc(.50 * var(--glass-d)));
-  -webkit-backdrop-filter:blur(30px) saturate(150%);
-  backdrop-filter:blur(30px) saturate(150%);
+  -webkit-backdrop-filter:blur(calc(30px * var(--glass-blur-k))) saturate(150%);
+  backdrop-filter:blur(calc(30px * var(--glass-blur-k))) saturate(150%);
 }
 html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-bar{
   background:rgba(20,22,34,calc(.32 * var(--glass-d)));
-  -webkit-backdrop-filter:blur(22px) saturate(170%);
-  backdrop-filter:blur(22px) saturate(170%);
+  -webkit-backdrop-filter:blur(calc(22px * var(--glass-blur-k))) saturate(170%);
+  backdrop-filter:blur(calc(22px * var(--glass-blur-k))) saturate(170%);
   border-bottom-color:rgba(255,255,255,.10);
 }
 html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-foot{

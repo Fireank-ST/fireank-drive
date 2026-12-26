@@ -397,7 +397,8 @@ console.log((clientJs.includes('a.displayMode === "glass" ? "glass" : "default"'
 
 // 玻璃厚度滑块 + 即时生效 + 滚动到底不再露出纯色底
 console.log((html.includes('id="glassThickness"') && html.includes('id="glassThicknessRow"') && html.includes('type="range"') && html.includes('玻璃厚度') ? 'OK   ' : 'MISS ') + '外观面板有玻璃厚度滑块（仅毛玻璃模式显示）');
-console.log((html.includes('--glass-t:50;') && html.includes('--glass-d:calc(.55 + var(--glass-t,50) * .0095)') && html.includes('rgba(18,20,30,calc(.34 * var(--glass-d)))') && html.includes('rgba(255,255,255,calc(.035 * var(--glass-d)))') ? 'OK   ' : 'MISS ') + '玻璃厚度 → --glass-d 倍率接通各层底色 alpha');
+console.log((html.includes('--glass-t:50;') && html.includes('--glass-d:calc(.35 + var(--glass-t,50) * .013)') && html.includes('--glass-blur-k:calc(.55 + var(--glass-t,50) * .009)') && html.includes('--glass-glow-k:calc(1 - max(0, var(--glass-t,50) - 50) * .008)') && html.includes('rgba(18,20,30,calc(.34 * var(--glass-d)))') && html.includes('rgba(255,255,255,calc(.035 * var(--glass-d)))') ? 'OK   ' : 'MISS ') + '玻璃厚度 → --glass-d / --glass-blur-k / --glass-glow-k 同时接通');
+console.log((html.includes('backdrop-filter:blur(calc(34px * var(--glass-blur-k))) saturate(180%);') && html.includes('backdrop-filter:blur(calc(16px * var(--glass-blur-k))) saturate(150%);') ? 'OK   ' : 'MISS ') + '毛玻璃各层 blur 半径随厚度缩放（calc * --glass-blur-k）');
 console.log((html.includes('html[data-display-mode="glass"] body{background:transparent;color:#f1f4f9;}') && !html.includes('html[data-display-mode="glass"] body{\n  background:') ? 'OK   ' : 'MISS ') + '★ 玻璃背景挂在根元素 html（滚动到底不再露纯色底）');
 console.log((html.includes('html[data-display-mode="glass"]{background:#0c0e15;}') && html.includes('.glass-range::-webkit-slider-thumb') && html.includes('.glass-thickness[hidden]{display:none;}') && html.includes('.glass-range:focus-visible::-webkit-slider-thumb') ? 'OK   ' : 'MISS ') + '厚度滑块样式 / 焦点环 + 回退时 html 背景实色');
 for (const marker of ['function queueGlassPrefsSave', '/api/admin/appearance/prefs', 'function syncGlassThicknessUI', '--glass-t', 'glassThickness: Math.max(0, Math.min(100, gt))', 'displayModeSeg").addEventListener("change"', 'glassThickness").addEventListener("change"']) {
@@ -407,7 +408,8 @@ console.log((wsrc.includes('function handleSaveAppearancePrefs') && wsrc.include
 
 // 文件表头与文件行的接触面模糊（glass 模式的 scroll edge effect）
 console.log((html.includes('.file-list-head{position:sticky;') && html.includes('.file-list-edge{display:none;}') ? 'OK   ' : 'MISS ') + '文件表头吸顶外层容器 + 默认模式隐藏边缘模糊带');
-console.log((html.includes('html[data-display-mode="glass"] .file-list-edge{') && html.includes('mask-image:linear-gradient(to bottom,#000 0,rgba(0,0,0,.88) 35%') && html.includes('backdrop-filter:blur(16px) saturate(150%);') ? 'OK   ' : 'MISS ') + '★ 毛玻璃模式表头下沿的渐隐模糊带');
+console.log((html.includes('html[data-display-mode="glass"] .file-list-edge{') && html.includes('mask-image:linear-gradient(to bottom,#000 0,rgba(0,0,0,.88) 32%') && html.includes('mask-composite:intersect') && html.includes('backdrop-filter:blur(calc(16px * var(--glass-blur-k))) saturate(150%);') ? 'OK   ' : 'MISS ') + '★ 毛玻璃模式表头下沿的纯虚化渐隐带（纵向×横向两端淡出）');
+console.log((!html.includes('html[data-display-mode="glass"] .file-list-edge{\n  display:block;\n  position:absolute;\n  left:0;right:0;top:100%') && html.includes('top:calc(100% - 2px);\n  height:30px;') ? 'OK   ' : 'MISS ') + '模糊带去掉底色与圆角（不再露出自己的边角）');
 console.log((clientJs.includes('file-list-head') && clientJs.includes('file-list-edge') && clientJs.includes('aria-hidden="true"') ? 'OK   ' : 'MISS ') + '表头与模糊带为同级节点（避免落在表头 backdrop root 内）');
 
 // ---------- 汇总 ----------
