@@ -876,6 +876,13 @@ html[data-display-mode="glass"] .login-card{
   border-radius:20px;
   box-shadow:0 30px 80px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18);
 }
+/* 登录成功过渡层：base 的 .login-success 是实色 #1c1c1c，会把玻璃卡片整个盖住。
+   glass 下由 JS 给 .login-card 加 login-success-on：其它直接子元素 visibility:hidden，
+   成功层只做透明覆盖，直接复用同一张玻璃卡（不再叠第二层 blur，也就不受 Backdrop Root 影响）。 */
+html[data-display-mode="glass"] .login-card.login-success-on > :not(.login-success){visibility:hidden;}
+html[data-display-mode="glass"] .login-success{background:transparent;border-radius:inherit;}
+html[data-display-mode="glass"] .login-success .ls-text{color:#f3f6fb;}
+html[data-display-mode="glass"] .login-success .ls-countdown{color:#cdd6e2;}
 
 html[data-display-mode="glass"] .file-list{display:flex;flex-direction:column;gap:6px;padding-top:12px;}
 html[data-display-mode="glass"] .file-list-header{
@@ -1760,6 +1767,7 @@ function checkAuth() {
   // 清掉登录成功过渡层：否则登出后会一直显示「X 登录成功」盖住表单
   js += '  var lsBox = document.getElementById("loginSuccess");\n';
   js += '  if (lsBox) lsBox.classList.remove("show");\n';
+  js += '  if (lsBox && lsBox.parentNode) lsBox.parentNode.classList.remove("login-success-on");\n';
   // 同时取消可能在跑的倒计时，避免登录后 2 秒内登出又被踢进首页
   js += '  if (loginSuccessTimer) { clearTimeout(loginSuccessTimer); loginSuccessTimer = null; }\n';
   js += '}\n';
@@ -1774,6 +1782,7 @@ function showLoginSuccess(method) {
   if (!box) { showApp(); return; }   // 兜底：结构异常时直接进首页，别把人卡住
   if (textEl) textEl.textContent = method + "登录成功";
   box.classList.add("show");
+  if (box.parentNode) box.parentNode.classList.add("login-success-on");
   var left = 2;
   var tick = function() {
     if (cdEl) cdEl.textContent = left + " 秒后进入首页";
@@ -1849,7 +1858,7 @@ function enterAppWithReveal() {
   // 首页平时是透明的（露出 body 底色），扩张时要补上同色底，否则卡片会透出来。
   app.style.position = "relative";
   app.style.zIndex = "2";
-  app.style.backgroundColor = "#131313";
+  app.style.backgroundColor = document.documentElement.getAttribute("data-display-mode") === "glass" ? "transparent" : "#131313";
   app.style.minHeight = "100vh";
   // 边框：和裁剪窗口同步长大，最后淡出（单纯给 appPage 加 border 会被 clip-path 裁掉）
   var frame = document.getElementById("revealFrame");

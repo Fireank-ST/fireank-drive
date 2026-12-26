@@ -412,6 +412,10 @@ console.log((html.includes('html[data-display-mode="glass"] .file-list-edge{') &
 console.log((!html.includes('html[data-display-mode="glass"] .file-list-edge{\n  display:block;\n  position:absolute;\n  left:0;right:0;top:100%') && html.includes('top:calc(100% - 2px);\n  height:30px;') ? 'OK   ' : 'MISS ') + '模糊带去掉底色与圆角（不再露出自己的边角）');
 console.log((clientJs.includes('file-list-head') && clientJs.includes('file-list-edge') && clientJs.includes('aria-hidden="true"') ? 'OK   ' : 'MISS ') + '表头与模糊带为同级节点（避免落在表头 backdrop root 内）');
 
+// 登录成功过渡层也要是玻璃（用户截图里的「通行密钥登录成功」）
+console.log((html.includes('html[data-display-mode="glass"] .login-card.login-success-on > :not(.login-success){visibility:hidden;}') && html.includes('html[data-display-mode="glass"] .login-success{background:transparent;border-radius:inherit;}') ? 'OK   ' : 'MISS ') + '★ 玻璃模式下 .login-success 不再用实色 #1c1c1c 盖住玻璃卡');
+console.log((clientJs.includes('classList.add("login-success-on")') && clientJs.includes('classList.remove("login-success-on")') && clientJs.includes('getAttribute("data-display-mode") === "glass" ? "transparent" : "#131313"') ? 'OK   ' : 'MISS ') + '登录成功过渡 & 揭示动画：glass 下复用玻璃卡 / 不铺实色底');
+
 // ---------- 汇总 ----------
 console.log = rawLog;
 if (missCount || failCount) {
