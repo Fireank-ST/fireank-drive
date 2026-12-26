@@ -1307,130 +1307,133 @@ html[data-notification-style="island"] .toast-container{
   max-width:calc(100vw - 24px);
   pointer-events:none;
 }
-/* 类型色只留给左侧图标；整颗岛的底色保持深色，避免绿/红整块闪在屏幕顶端。 */
+/* 扁平化岛型通知：类型色只留给左侧色块；整颗岛是纯色圆角矩形，不加渐变、描边和高光。
+   结构是两列 grid：收起时小胶囊只占 64×30，展开时第二列从 0fr → 1fr，宽高一起长成大胶囊。 */
 html[data-notification-style="island"] .toast.island-toast,
 html[data-notification-style="island"] .toast.island-toast.success,
 html[data-notification-style="island"] .toast.island-toast.error,
 html[data-notification-style="island"] .toast.island-toast.info,
 html[data-notification-style="island"] .toast.island-toast.bad{
-  display:inline-flex;
+  display:inline-grid;
+  grid-template-columns:28px minmax(0,0fr);
   align-items:center;
-  gap:10px;
+  column-gap:8px;
   width:auto;
   max-width:min(430px, calc(100vw - 24px));
-  padding:7px 18px 7px 8px;
-  border:1px solid rgba(255,255,255,.16);
+  padding:1px 14px;
+  border:0;
   border-radius:999px;
-  background:linear-gradient(180deg,#1d1f26 0%,#090a0e 100%);
-  color:#f4f6fa;
+  background:#0b0c0e;
+  color:#f2f3f5;
   font-size:13px;
   font-weight:500;
   line-height:1.35;
   text-align:left;
-  box-shadow:0 14px 34px rgba(0,0,0,.48),0 2px 6px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.16);
+  box-shadow:none;
+  overflow:hidden;
   -webkit-backdrop-filter:none;
   backdrop-filter:none;
   transform-origin:top center;
-  animation:islandIn 380ms cubic-bezier(.22,1.15,.36,1) both;
-  will-change:transform,opacity,filter;
+  transition:grid-template-columns 360ms cubic-bezier(.22,.9,.24,1),padding 360ms cubic-bezier(.22,.9,.24,1);
+  animation:none;
+}
+html[data-notification-style="island"] .toast.island-toast.island-open{
+  grid-template-columns:28px minmax(0,1fr);
+  padding:7px 14px 7px 7px;
 }
 html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast,
 html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast.success,
 html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast.error,
 html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast.info,
 html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast.bad{
-  background:linear-gradient(180deg,rgba(32,34,44,.97) 0%,rgba(8,9,13,.98) 100%);
-  border-color:rgba(255,255,255,.2);
-  box-shadow:0 16px 40px rgba(0,0,0,.52),0 2px 6px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.2);
+  background:#0b0c0e;
+  border:0;
+  box-shadow:none;
 }
 html[data-notification-style="island"] .toast.island-toast > .toast-icon{
   display:inline-flex;
   align-items:center;
   justify-content:center;
   flex:none;
-  width:30px;
-  height:30px;
-  border-radius:50%;
-  background:linear-gradient(150deg,var(--accent-2) 0%,var(--accent) 72%);
-  color:#1a1612;
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 2px 6px rgba(0,0,0,.35);
-  animation:islandIconIn 420ms var(--ease-spring) both;
+  width:28px;
+  height:28px;
+  border-radius:8px;
+  background:var(--accent);
+  color:#17130e;
+  box-shadow:none;
+  opacity:0;
+  transform:scale(.72);
+  transition:opacity 140ms linear,transform 260ms cubic-bezier(.2,.8,.2,1);
+}
+html[data-notification-style="island"] .toast.island-toast.island-open > .toast-icon{
+  opacity:1;
+  transform:scale(1);
+  transition-delay:70ms;
 }
 html[data-notification-style="island"] .toast.island-toast > .toast-icon svg{
   display:block;
-  width:17px;
-  height:17px;
+  width:16px;
+  height:16px;
 }
 html[data-notification-style="island"] .toast.island-toast > .toast-icon svg .ti-dot{fill:currentColor;stroke:none;}
 html[data-notification-style="island"] .toast.island-toast.error > .toast-icon,
 html[data-notification-style="island"] .toast.island-toast.bad > .toast-icon{
-  background:linear-gradient(150deg,#ff9a88 0%,#e5484d 78%);
-  color:#2a0b0b;
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.38),0 2px 6px rgba(0,0,0,.35);
+  background:#e5484d;
+  color:#fff;
+  box-shadow:none;
 }
 html[data-notification-style="island"] .toast.island-toast.info > .toast-icon{
-  background:linear-gradient(150deg,#363a49 0%,#1e212b 100%);
-  color:var(--accent-2);
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.13),0 2px 6px rgba(0,0,0,.35);
+  background:#2b2e36;
+  color:#f1f3f5;
+  box-shadow:none;
 }
 html[data-notification-style="island"] .toast.island-toast > .toast-msg{
-  flex:0 1 auto;
   min-width:0;
+  /* 文案盒保持最终宽度（max-content），展开时只让 grid 列宽从 0fr→1fr 裁切揭示它；
+     否则中间宽度会把短文案临时挤成两行、高度先鼓后缩，形变动画就不干净。 */
+  width:max-content;
   max-width:min(350px, calc(100vw - 94px));
   display:-webkit-box;
   -webkit-box-orient:vertical;
   -webkit-line-clamp:2;
   overflow:hidden;
   overflow-wrap:anywhere;
-  color:#f4f6fa;
+  color:#f2f3f5;
   letter-spacing:.01em;
-  animation:islandMsgIn 300ms var(--ease-out) both;
+  opacity:0;
+  transform:translateX(-8px);
+  transition:opacity 150ms linear,transform 300ms cubic-bezier(.2,.8,.2,1);
 }
-/* 同一个岛里的下一次通知：不新增卡片，整体轻压一下、图标与文字原地换新。 */
-html[data-notification-style="island"] .toast.island-toast.island-swap{
-  animation:islandSwap 300ms var(--ease-out) both;
+html[data-notification-style="island"] .toast.island-toast.island-open > .toast-msg{
+  opacity:1;
+  transform:translateX(0);
+  transition-delay:90ms;
 }
+/* 同一个岛里的下一次通知：不新增卡片；容器保持展开，只让图标与文案原地换新。 */
 html[data-notification-style="island"] .toast.island-toast.island-swap > .toast-icon{
-  animation:islandIconSwap 420ms var(--ease-spring) both;
+  animation:islandIconSwap 260ms cubic-bezier(.2,.8,.2,1) both;
 }
 html[data-notification-style="island"] .toast.island-toast.island-swap > .toast-msg{
-  animation:islandMsgSwap 260ms var(--ease-out) both;
+  animation:islandMsgSwap 220ms cubic-bezier(.2,.8,.2,1) both;
 }
+/* 收回：宽高沿同一圆角轮廓反向收拢成小胶囊、内容先隐去、最后淡出 ——
+   对应小米超级岛在摘要态和展开态之间按动画宽高重算圆角矩形的形变，而不是整颗缩放弹走。 */
 html[data-notification-style="island"] .toast.island-toast.island-out{
-  animation:islandOut 240ms var(--ease-out) both;
+  animation:islandCollapse 340ms cubic-bezier(.4,0,.2,1) both;
   pointer-events:none;
 }
-@keyframes islandIn{
-  0%{opacity:0;transform:translateY(-12px) scale(.72,.86);filter:blur(6px);}
-  58%{opacity:1;transform:translateY(1px) scale(1.03,1.02);filter:blur(0);}
-  100%{opacity:1;transform:translateY(0) scale(1);filter:blur(0);}
-}
-@keyframes islandOut{
-  0%{opacity:1;transform:translateY(0) scale(1);filter:blur(0);}
-  100%{opacity:0;transform:translateY(-10px) scale(.8,.82);filter:blur(4px);}
-}
-@keyframes islandSwap{
-  0%{transform:scale(.94);opacity:.72;}
-  58%{transform:scale(1.025);opacity:1;}
-  100%{transform:scale(1);opacity:1;}
-}
-@keyframes islandIconIn{
-  0%{opacity:0;transform:scale(.4) rotate(-12deg);}
-  62%{opacity:1;transform:scale(1.08) rotate(2deg);}
-  100%{opacity:1;transform:scale(1) rotate(0);}
-}
 @keyframes islandIconSwap{
-  0%{opacity:.25;transform:scale(.65) rotate(-10deg);}
-  60%{opacity:1;transform:scale(1.12) rotate(3deg);}
-  100%{opacity:1;transform:scale(1) rotate(0);}
-}
-@keyframes islandMsgIn{
-  0%{opacity:0;transform:translateX(-4px);}
-  100%{opacity:1;transform:translateX(0);}
+  0%{opacity:0;transform:scale(.82);}
+  100%{opacity:1;transform:scale(1);}
 }
 @keyframes islandMsgSwap{
   0%{opacity:0;transform:translateY(4px);}
   100%{opacity:1;transform:translateY(0);}
+}
+@keyframes islandCollapse{
+  0%{grid-template-columns:28px minmax(0,1fr);padding:7px 14px 7px 7px;opacity:1;transform:translateY(0);}
+  68%{opacity:1;}
+  100%{grid-template-columns:28px minmax(0,0fr);padding:1px 14px;opacity:0;transform:translateY(-4px);}
 }
   `);
 
@@ -1828,7 +1831,7 @@ export function buildBodyHtml() {
           </div>
           <div class="card">
             <h4>通知样式</h4>
-            <p class="hint">默认模式保留右上角的通知卡片。岛型模式把通知收进屏幕顶部中央的深色胶囊岛：左边是类型图标，右边是通知内容（例如「已上传」）。连续通知会在同一个岛里原地更新，不堆叠，也不挡住正在做的事。</p>
+            <p class="hint">默认模式保留右上角的通知卡片。岛型模式把通知收进屏幕顶部中央的扁平深色胶囊岛：会先以小胶囊出现再展开，左边是色块类型图标，右边是通知内容（例如「已上传」），几秒后收拢回去。连续通知会在同一个岛里原地更新，不堆叠，也不挡住正在做的事。</p>
             <div class="display-mode-seg" id="notificationStyleSeg" role="radiogroup" aria-label="通知样式">
               <label class="seg-opt"><input type="radio" name="notificationStyle" value="default"><span>默认模式</span></label>
               <label class="seg-opt"><input type="radio" name="notificationStyle" value="island"><span>岛型模式</span></label>
@@ -7115,13 +7118,14 @@ function clearToastForStyleSwitch() {
 }
 
 // 岛型模式：同一时间只有一颗岛。新通知不追加卡片，而是在原位置换图标与文案
-// （短脉冲 → 图标轻弹 → 3 秒后收起）；连续操作时重置倒计时，不刷出一排岛。
+// （小胶囊 → 宽高展开 + 图标/文案渐显 → 3 秒后反向收拢淡出）；连续操作时重置倒计时，不刷出一排岛。
 function showIslandToast(msg, type) {
   var container = document.getElementById("toastContainer");
   if (!container) return;
   if (islandToastTimer) { clearTimeout(islandToastTimer); islandToastTimer = null; }
   if (islandToastOutTimer) { clearTimeout(islandToastOutTimer); islandToastOutTimer = null; }
   var toast = container.querySelector(".toast.island-toast");
+  var isNew = !toast;
   if (!toast) {
     container.innerHTML = "";
     toast = document.createElement("div");
@@ -7132,7 +7136,7 @@ function showIslandToast(msg, type) {
     toast.classList.remove("island-swap");
     toast.classList.remove("island-out");
     void toast.offsetWidth;
-    toast.className = "toast " + type + " island-toast island-swap";
+    toast.className = "toast " + type + " island-toast island-open island-swap";
   }
   var icon = toast.querySelector(".toast-icon");
   var msgEl = toast.querySelector(".toast-msg");
@@ -7147,14 +7151,20 @@ function showIslandToast(msg, type) {
     msgEl.textContent = text;
     msgEl.title = text;
   }
+  if (isNew) {
+    // 先让浏览器记住收起的小胶囊（64×30），再加 island-open，宽高和内容才会展开而不是直接跳出
+    void toast.offsetWidth;
+    toast.classList.add("island-open");
+  }
   islandToastTimer = setTimeout(function() {
     islandToastTimer = null;
     toast.classList.remove("island-swap");
+    toast.classList.remove("island-open");
     toast.classList.add("island-out");
     islandToastOutTimer = setTimeout(function() {
       islandToastOutTimer = null;
       if (toast.parentNode) toast.remove();
-    }, 240);
+    }, 380);
   }, 3000);
 }
 
