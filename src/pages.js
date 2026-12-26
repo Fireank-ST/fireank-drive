@@ -747,12 +747,12 @@ input[type="checkbox"]:disabled{opacity:.45;cursor:not-allowed;}
   c += block(String.raw`
 .file-select{display:inline-flex;align-items:center;justify-content:center;flex:none;width:22px;height:24px;margin:-2px 0 -2px -4px;cursor:pointer;}
 .file-select-gap{display:inline-block;flex:none;width:0;height:24px;margin:-2px 0 -2px -4px;}
-input[type="checkbox"].file-select-cb,input[type="checkbox"].fu-cb{width:18px;height:18px;box-sizing:border-box;border-radius:5px;border:1.5px solid #5a6068;background:rgba(255,255,255,.04);position:relative;flex:none;margin:0;padding:0;cursor:pointer;vertical-align:middle;box-shadow:none;transition:background-color .15s,border-color .15s;}
+input[type="checkbox"].file-select-cb,input[type="checkbox"].fu-cb{width:18px;height:18px;box-sizing:border-box;border-radius:50%;border:1.5px solid #737d8a;background:rgba(255,255,255,.035);position:relative;flex:none;margin:0;padding:0;cursor:pointer;vertical-align:middle;box-shadow:none;transition:background-color .15s,border-color .15s;}
 input[type="checkbox"].file-select-cb::before,input[type="checkbox"].fu-cb::before{content:none;display:none;}
 input[type="checkbox"].file-select-cb::after,input[type="checkbox"].fu-cb::after{content:"";position:absolute;left:4px;top:1px;width:4px;height:8px;border:solid #1a1612;border-width:0 2px 2px 0;border-radius:0;background:transparent;box-shadow:none;transform:rotate(45deg) scale(0);transition:transform .12s var(--ease-out);}
 input[type="checkbox"].file-select-cb:checked,input[type="checkbox"].fu-cb:checked{background:var(--accent);border-color:var(--accent);}
 input[type="checkbox"].file-select-cb:checked::after,input[type="checkbox"].fu-cb:checked::after{transform:rotate(45deg) scale(1);}
-input[type="checkbox"].file-select-cb:hover:not(:disabled),input[type="checkbox"].fu-cb:hover:not(:disabled){background:rgba(255,255,255,.10);border-color:#7a828c;}
+input[type="checkbox"].file-select-cb:hover:not(:disabled),input[type="checkbox"].fu-cb:hover:not(:disabled){background:rgba(255,255,255,.10);border-color:#a3adba;}
 input[type="checkbox"].file-select-cb:checked:hover:not(:disabled),input[type="checkbox"].fu-cb:checked:hover:not(:disabled){background:var(--accent);filter:none;}
 input[type="checkbox"].file-select-cb:active:not(:disabled)::after,input[type="checkbox"].fu-cb:active:not(:disabled)::after{width:4px;height:8px;left:4px;top:1px;}
 input[type="checkbox"].file-select-cb:disabled,input[type="checkbox"].fu-cb:disabled{opacity:.5;cursor:not-allowed;}
@@ -1234,6 +1234,23 @@ html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-foot{
   html[data-display-mode="glass"] .card .hint,
   html[data-display-mode="glass"] .file-list-header,
   html[data-display-mode="glass"] .user-table th{color:#c4ccd9;}
+}
+  `);
+
+  // 文件行内操作（下载 / 删除）不要按钮方框：只保留图标和文字，悬停给一点淡底色。
+  // 必须放在 glass / 回退块之后，才能压过 html[data-display-mode="glass"] .btn-outline 的描边。
+  c += block(String.raw`
+.file-actions .action-menu > .btn-outline,
+html[data-display-mode="glass"] .file-actions .action-menu > .btn-outline{
+  background:transparent;
+  border-color:transparent;
+  box-shadow:none;
+}
+.file-actions .action-menu > .btn-outline:hover:not(:disabled),
+html[data-display-mode="glass"] .file-actions .action-menu > .btn-outline:hover:not(:disabled){
+  background:rgba(255,255,255,.08);
+  border-color:transparent;
+  box-shadow:none;
 }
   `);
 
@@ -6625,7 +6642,7 @@ function renderFileRow(item, isFolder, idx) {
   // 删除：管理员可删全部；普通用户可删自己的文件
   js += block(String.raw`
   if (canDelete(item, isFolder)) {
-    actions += '<button class="btn btn-outline btn-sm" data-action="delete" style="color:#f85149;border-color:#4a3030;">' + menuIcon("del") + '删除</button>';
+    actions += '<button class="btn btn-outline btn-sm" data-action="delete" style="color:#f85149;">' + menuIcon("del") + '删除</button>';
   }
   actions += '</div>';
   actions += '</div>';
