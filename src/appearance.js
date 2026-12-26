@@ -18,7 +18,13 @@ export async function handleSaveAppearance(request, env) {
   if (title.length > 40) return jsonResponse({ error: '标题最多 40 个字符' }, 400);
   if (subtitle.length > 80) return jsonResponse({ error: '副标题最多 80 个字符' }, 400);
   const cur = await loadAppearance(env);
-  const next = { accent: accent, title: title, subtitle: subtitle, icon: cur.icon || '' };
+  // 显示模式：default = 现状深色主题；glass = 全局毛玻璃。老调用没带这个字段时保持当前值。
+  let displayMode = cur.displayMode || 'default';
+  if (body.displayMode !== undefined && body.displayMode !== null && body.displayMode !== '') {
+    if (body.displayMode !== 'default' && body.displayMode !== 'glass') return jsonResponse({ error: '显示模式无效' }, 400);
+    displayMode = body.displayMode;
+  }
+  const next = { accent: accent, title: title, subtitle: subtitle, icon: cur.icon || '', displayMode: displayMode };
   await saveAppearance(env, next);
   return jsonResponse({ success: true, appearance: next }, 200, { 'Cache-Control': 'no-store' });
 }
@@ -45,7 +51,7 @@ export async function handleUploadSiteIcon(request, env) {
   });
   const cur = await loadAppearance(env);
   const version = String(Date.now());
-  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: version });
+  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: version, displayMode: cur.displayMode || 'default' });
   return jsonResponse({ success: true, icon: version, iconUrl: '/favicon?v=' + encodeURIComponent(version) }, 200, { 'Cache-Control': 'no-store' });
 }
 
@@ -54,7 +60,7 @@ export async function handleDeleteSiteIcon(env) {
     if (env.MY_BUCKET) await env.MY_BUCKET.delete(SITE_ICON_KEY);
   } catch (e) { /* 桶里本来就没有也无所谓 */ }
   const cur = await loadAppearance(env);
-  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: '' });
+  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: '', displayMode: cur.displayMode || 'default' });
   return jsonResponse({ success: true, iconUrl: '/favicon' }, 200, { 'Cache-Control': 'no-store' });
 }
 
@@ -91,7 +97,7 @@ export async function serveFavicon(request, env) {
 // ===== 外观（主题色 / 标题）：存 D1 settings 的 appearance 行 =====
 // 这些值要出现在未登录的登录页上，所以直接烘进服务端渲染的 HTML；
 // 缓存按外观内容做 key，改了外观自然失效，不用手工清缓存。
-export const DEFAULT_APPEARANCE = { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', icon: '' };
+export const DEFAULT_APPEARANCE = { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', icon: '', displayMode: 'default' };
 
 // 没上传自定义图标时用的默认 logo（顶栏 / 登录页 / favicon 共用同一个形状）
 export const DEFAULT_LOGO_SVG = '<svg viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z"/></svg>';
@@ -150,7 +156,9 @@ export async function loadAppearance(env) {
       subtitle: subtitle === null ? def.subtitle : subtitle,
       // 站点图标：存的是版本号（每上传一次换一个），空 = 用默认 SVG；
       // 图片字节本身在 R2 的 _settings/site-icon，/favicon 路由负责吐出来
-      icon: typeof raw.icon === 'string' ? raw.icon.slice(0, 40) : ''
+      icon: typeof raw.icon === 'string' ? raw.icon.slice(0, 40) : '',
+      // 显示模式：default = 原有深色主题；glass = 全局毛玻璃模式
+      displayMode: raw.displayMode === 'glass' ? 'glass' : 'default'
     };
   } catch (e) {
     return def;

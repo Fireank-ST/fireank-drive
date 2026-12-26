@@ -385,6 +385,16 @@ console.log((html.includes('#lightboxImg.zoomed{cursor:grab;}') && html.includes
 console.log((clientJs.includes('if (dv && !dv.classList.contains("hidden")) return false;') && clientJs.includes('if (mc && mc.classList.contains("hidden")) return false;') ? 'OK   ' : 'MISS ') + 'canDrop 看 detailView/mainContent 的真实可见性（不只 hash）');
 console.log((clientJs.includes('id="detailImage" draggable="false"') ? 'OK   ' : 'MISS ') + '详情页预览图不可原生拖拽');
 
+// 显示模式：默认 / 毛玻璃（全局玻璃材质）
+console.log((html.includes('data-display-mode="default"') && html.includes('id="displayModeSeg"') ? 'OK   ' : 'MISS ') + '页面根元素带 data-display-mode，外观面板有显示模式分段控件');
+console.log((html.includes('value="default"') && html.includes('value="glass"') && html.includes('默认模式') && html.includes('毛玻璃模式') ? 'OK   ' : 'MISS ') + '显示模式两个选项：默认模式 / 毛玻璃模式');
+for (const marker of ['html[data-display-mode="glass"] body{', 'html[data-display-mode="glass"] .header{', 'html[data-display-mode="glass"] .modal,', 'html[data-display-mode="glass"] .file-row{', 'html[data-display-mode="glass"] .card{', 'html[data-display-mode="glass"] .search-box{', 'html[data-display-mode="glass"] .btn-primary{', 'html[data-display-mode="glass"] .login-card{', 'html[data-display-mode="glass"] .toast{', 'html[data-display-mode="glass"] .txt-reader[data-theme="dark"]{', 'prefers-reduced-transparency:reduce', 'prefers-contrast:more', '@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px)))']) {
+  console.log((html.includes(marker) ? 'OK   ' : 'MISS ') + 'glass-mode CSS: ' + marker.slice(0, 60));
+}
+console.log((html.includes('.display-mode-seg input:checked + span{') && html.includes('.display-mode-seg input:focus-visible + span{') ? 'OK   ' : 'MISS ') + '分段控件选中态 + 键盘焦点环');
+console.log((clientJs.includes('root.setAttribute("data-display-mode"') && clientJs.includes('querySelector("#displayModeSeg input[name=\'displayMode\']:checked")') ? 'OK   ' : 'MISS ') + 'applyAppearance / readAppearanceInputs 接通 displayMode');
+console.log((clientJs.includes('a.displayMode === "glass" ? "glass" : "default"') && clientJs.includes('displayMode: modeEl') ? 'OK   ' : 'MISS ') + '前端显示模式默认回退 default');
+
 // ---------- 汇总 ----------
 console.log = rawLog;
 if (missCount || failCount) {

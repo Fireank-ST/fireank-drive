@@ -995,6 +995,20 @@ ok(htmlAppearance.includes('副标题测试'), '★ 登录页副标题可自定�
 ok(!htmlAppearance.includes('Fireank Drive</title>'), '★ 自定义标题后默认标题被替换', 'title');
 r = await api('GET', '/api/admin/settings', { cookie: adminCookie });
 ok(r.data.appearance && r.data.appearance.title === '我的云盘', '★ 设置接口回传外观配置', JSON.stringify(r.data.appearance));
+// 显示模式：默认 default（原有 UI）→ glass（毛玻璃）→ 页面 html 属性 → 老调用保留 → 非法 400
+r = await api('GET', '/api/admin/settings', { cookie: adminCookie });
+ok(r.data.appearance.displayMode === 'default', '★ 外观显示模式默认 default（原有 UI）', r.data.appearance.displayMode);
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', displayMode: 'glass' } });
+ok(r.status === 200 && r.data.appearance.displayMode === 'glass', '★ 显示模式可切换为 glass（毛玻璃）', r.status + ' ' + JSON.stringify(r.data.appearance));
+const htmlGlassMode = await (await worker.fetch(new Request(BASE + '/'), env)).text();
+ok(htmlGlassMode.indexOf('data-display-mode="glass"') >= 0, '★ 毛玻璃模式：首页 <html data-display-mode="glass">', '');
+ok(htmlGlassMode.indexOf('id="displayModeSeg"') >= 0 && htmlGlassMode.indexOf('毛玻璃模式') >= 0, '外观面板有「显示模式」分段控件', '');
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#3b82f6', title: 'Fireank Drive', subtitle: 'powered by Fireank' } });
+ok(r.status === 200 && r.data.appearance.accent === '#3b82f6' && r.data.appearance.displayMode === 'glass', '★ 不带 displayMode 的老调用保留毛玻璃模式', JSON.stringify(r.data.appearance));
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', displayMode: 'potato' } });
+ok(r.status === 400, '非法显示模式被拒(400)', r.status);
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', displayMode: 'default' } });
+ok(r.status === 200 && r.data.appearance.displayMode === 'default', '显示模式可切回 default', r.status);
 // 复位，避免影响后续断言
 r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank' } });
 ok(r.status === 200, '外观可恢复默认', r.status);

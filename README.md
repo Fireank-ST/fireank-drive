@@ -101,7 +101,8 @@
   - S3 的 Secret 用 AES-GCM 加密后存进 D1，页面只回显打码后的 Access Key
   - 带「测试连接」，保存前就能验证 Endpoint / 桶名 / 密钥是否可用
   - 删除源**不会删除**该源上已有的文件（桶里的字节和 D1 记录都留着），只是界面不再列出；重新添加会得到新 id，无法自动认回旧记录
-- **外观**：主题色（6 个预设 + 任意 #RRGGBB）、站点标题、登录页副标题、**站点图标**（顶栏 + 浏览器标签 favicon，格式不限、上限 1 MB，可一键恢复默认）；保存后立即生效，主题色同时作用于登录页
+- **外观**：**显示模式（默认模式 / 毛玻璃模式）**、主题色（6 个预设 + 任意 #RRGGBB）、站点标题、登录页副标题、**站点图标**（顶栏 + 浏览器标签 favicon，格式不限、上限 1 MB，可一键恢复默认）；保存后立即生效，主题色同时作用于登录页
+  - **显示模式**是外观里的分段控件：默认模式 = 原来的深色界面；毛玻璃模式给整套界面换上可透视的磨砂材质——顶栏、设置面板、弹窗、菜单、toast、文件列表行、卡片、输入框、按钮、登录卡、详情卡、PDF 工具条、灯箱、暗色 TXT 阅读器都会透出随主题色变化的深色光晕并做背景虚化（内容层用更厚的霜面守住文字对比度，浮层用更薄的玻璃）。样式全部挂在 `html[data-display-mode="glass"]` 下，默认模式零改动；系统 `prefers-reduced-transparency` / `prefers-contrast` 有不透明降级，`@supports not (backdrop-filter)` 回退实色底。设置存 D1 `appearance.displayMode`（`default` | `glass`，缺省 `default`），`POST /api/admin/appearance` 不带这个字段时保留当前值。
 - 安全：会话签名来源、密码哈希状态、Turnstile 状态，以及一键生成管理员密码哈希
 - 通行密钥：注册 / 删除本机凭据（原来在顶栏单独开弹窗，现在并进设置里）
 - 关闭后下次打开会回到上次停留的分栏
@@ -433,7 +434,7 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 | GET | `/api/admin/settings` | 设置面板数据（`storage.sources[]` 含每源文件数/占用/是否上传目标 + 外观 + 安全状态，**不含任何密钥**） |
 | POST | `/api/admin/settings/storage` | 存储源管理，action 式（见下）；**不带 `action` 时按老语义处理** |
 | POST | `/api/admin/settings/storage/test` | 用请求里的配置（或已保存的那个源，可带 `id`）试连一次 S3 |
-| POST | `/api/admin/appearance` | 保存外观，body `{accent, title, subtitle}`（accent 必须 #RRGGBB，title 1–40 字，subtitle 0–80 字）；**不会清掉已上传的站点图标** |
+| POST | `/api/admin/appearance` | 保存外观，body `{accent, title, subtitle, displayMode?}`（accent 必须 #RRGGBB，title 1–40 字，subtitle 0–80 字，displayMode 为 `default` 或 `glass`，缺省保留当前值）；**不会清掉已上传的站点图标** |
 | POST | `/api/admin/appearance/icon` | 上传站点图标（body 为图片原始字节，`Content-Type: image/*`，≤1 MB；非图片 415、超限 413） |
 | DELETE | `/api/admin/appearance/icon` | 恢复默认图标（删掉 R2 里的 `_settings/site-icon`） |
 | GET | `/favicon` | 公开：有自定义图标则返回其字节（带 ETag / 304），否则返回跟随主题色的默认 SVG | |

@@ -35,7 +35,7 @@ export async function servePage(env) {
   const logoHtml = site.icon
     ? '<img class="site-icon" src="' + iconUrl + '" alt="">'
     : DEFAULT_LOGO_SVG;
-  const key = [site.accent, site.title, site.subtitle, site.icon].join('\u0000');
+  const key = [site.accent, site.title, site.subtitle, site.icon, site.displayMode].join('\u0000');
   if (!cachedPage.html || cachedPage.key !== key) {
     cachedPage = { key: key, html: buildHtml() };
   }
@@ -48,7 +48,8 @@ export async function servePage(env) {
     .split('__SITE_ICON_URL__').join(iconUrl)
     .split('__SITE_LOGO__').join(logoHtml)
     .split('__SITE_TITLE__').join(escapeHtmlServer(site.title))
-    .split('__SITE_SUBTITLE__').join(escapeHtmlServer(site.subtitle));
+    .split('__SITE_SUBTITLE__').join(escapeHtmlServer(site.subtitle))
+    .split('__DISPLAY_MODE__').join(site.displayMode === 'glass' ? 'glass' : 'default');
   const siteKey = (env && env.TURNSTILE_SITE_KEY) || '';
   if (siteKey) {
     html = html.split('__TURNSTILE_SITE_KEY__').join(siteKey);
@@ -69,7 +70,7 @@ export function buildHtml() {
   let h = '';
   h += '<!DOCTYPE html>\n';
   h += '<!-- build: ' + BUILD + ' -->\n';
-  h += '<html lang="zh-CN">\n';
+  h += '<html lang="zh-CN" data-display-mode="__DISPLAY_MODE__">\n';
   h += '<head>\n';
   h += '<meta charset="UTF-8">\n';
   h += '<meta name="viewport" content="width=device-width, initial-scale=1.0">\n';
@@ -723,6 +724,304 @@ input[type="checkbox"]:disabled{opacity:.45;cursor:not-allowed;}
 }
   `);
 
+  // ===== 显示模式：分段控件 + 毛玻璃模式 =====
+  // 参考 apple-design skill（liquid-glass.md / materials.md / color.md / accessibility.md）：
+  //  - Liquid Glass 本意只给「浮在内容之上的功能层」；这里是用户主动选的「显示模式」，
+  //    所以内容层用更厚、更不透明的磨砂（保住 4.5:1 文字对比度），浮层才用薄玻璃 + backdrop blur。
+  //  - 颜色克制：玻璃本身不染色，色彩来自背后的主题色光晕；只有主按钮/危险按钮保留强调色。
+  //  - prefers-reduced-transparency / 不支持 backdrop-filter → 退回实色背景（见末尾回退块）。
+  c += block(String.raw`
+
+/* ===== 显示模式：分段控件（Segmented Control）===== */
+.display-mode-seg{display:inline-flex;gap:2px;padding:2px;border-radius:9px;background:#111;border:1px solid #2a2a2a;}
+.display-mode-seg .seg-opt{position:relative;display:block;cursor:pointer;}
+.display-mode-seg input{position:absolute;inset:0;width:100%;height:100%;opacity:0;margin:0;cursor:pointer;}
+.display-mode-seg .seg-opt span{display:block;padding:6px 14px;border-radius:7px;font-size:13px;color:#9d9d9d;white-space:nowrap;transition:background .15s var(--ease-out),color .15s var(--ease-out);}
+.display-mode-seg .seg-opt:hover span{color:#e6e6e6;}
+.display-mode-seg input:checked + span{background:#3a3a3d;color:#fff;box-shadow:0 1px 2px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.12);}
+.display-mode-seg input:focus-visible + span{outline:2px solid var(--accent);outline-offset:2px;}
+
+/* ===== 毛玻璃模式（html[data-display-mode="glass"]）===== */
+
+/* 环境层：深色底 + 随主题色走的缓慢光晕，给玻璃提供可折射的内容 */
+html[data-display-mode="glass"]{color-scheme:dark;background:#07080f;}
+html[data-display-mode="glass"] body{
+  background:
+    radial-gradient(1100px 760px at 6% -10%, rgba(var(--accent-rgb),.36), transparent 62%),
+    radial-gradient(1000px 700px at 103% 3%, rgba(56,106,190,.30), transparent 64%),
+    radial-gradient(820px 700px at 82% 106%, rgba(24,128,146,.22), transparent 66%),
+    radial-gradient(700px 560px at 0% 100%, rgba(42,82,140,.20), transparent 64%),
+    #07080f;
+  background-attachment:fixed;
+}
+
+/* --- 浮在内容之上的功能层：薄玻璃（regular glass） --- */
+html[data-display-mode="glass"] .header{
+  background:rgba(16,18,28,.46);
+  -webkit-backdrop-filter:blur(28px) saturate(180%);
+  backdrop-filter:blur(28px) saturate(180%);
+  border-bottom:1px solid rgba(255,255,255,.13);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.10),0 10px 30px rgba(0,0,0,.22);
+}
+html[data-display-mode="glass"] .topstack{
+  background:rgba(16,18,28,.36);
+  -webkit-backdrop-filter:blur(26px) saturate(170%);
+  backdrop-filter:blur(26px) saturate(170%);
+  border-bottom:1px solid rgba(255,255,255,.09);
+  box-shadow:0 10px 30px rgba(0,0,0,.16);
+}
+html[data-display-mode="glass"] .toolbar{background:transparent;border-bottom-color:transparent;}
+html[data-display-mode="glass"] .storage-bar{background:transparent;border-top:1px solid rgba(255,255,255,.07);}
+html[data-display-mode="glass"] .storage-track{background:rgba(255,255,255,.12);}
+
+html[data-display-mode="glass"] .modal-overlay{
+  background:rgba(4,6,12,.42);
+  -webkit-backdrop-filter:blur(22px) saturate(130%);
+  backdrop-filter:blur(22px) saturate(130%);
+}
+html[data-display-mode="glass"] .modal,
+html[data-display-mode="glass"] .settings-panel{
+  background:rgba(18,20,30,.56);
+  -webkit-backdrop-filter:blur(34px) saturate(180%);
+  backdrop-filter:blur(34px) saturate(180%);
+  border:1px solid rgba(255,255,255,.16);
+  border-radius:14px;
+  box-shadow:0 30px 90px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.16);
+}
+html[data-display-mode="glass"] .context-menu,
+html[data-display-mode="glass"] .file-actions .action-menu,
+html[data-display-mode="glass"] .nsel-list{
+  background:rgba(18,20,30,.58);
+  -webkit-backdrop-filter:blur(26px) saturate(180%);
+  backdrop-filter:blur(26px) saturate(180%);
+  border:1px solid rgba(255,255,255,.16);
+  box-shadow:0 20px 50px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.14);
+}
+html[data-display-mode="glass"] .context-menu .menu-item:hover{background:rgba(255,255,255,.10);}
+html[data-display-mode="glass"] .nsel-item:hover,
+html[data-display-mode="glass"] .nsel-item.hl{background:rgba(255,255,255,.10);}
+html[data-display-mode="glass"] .toast{
+  background:rgba(28,30,42,.55);
+  -webkit-backdrop-filter:blur(24px) saturate(180%);
+  backdrop-filter:blur(24px) saturate(180%);
+  border:1px solid rgba(255,255,255,.16);
+  box-shadow:0 16px 40px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.14);
+}
+html[data-display-mode="glass"] .toast.success{background:rgba(30,110,60,.55);border-color:rgba(120,220,150,.3);}
+html[data-display-mode="glass"] .toast.error{background:rgba(150,36,34,.55);border-color:rgba(255,140,130,.3);}
+html[data-display-mode="glass"] .toast.info{background:rgba(var(--accent-rgb),.46);border-color:rgba(var(--accent-rgb),.55);}
+
+html[data-display-mode="glass"] .pdf-bar{
+  background:rgba(16,18,28,.52);
+  -webkit-backdrop-filter:blur(24px) saturate(170%);
+  backdrop-filter:blur(24px) saturate(170%);
+  border-radius:12px;
+  border:1px solid rgba(255,255,255,.10);
+}
+html[data-display-mode="glass"] .pdf-btn{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);}
+html[data-display-mode="glass"] .lightbox{
+  background:rgba(4,5,10,.80);
+  -webkit-backdrop-filter:blur(24px) saturate(130%);
+  backdrop-filter:blur(24px) saturate(130%);
+}
+html[data-display-mode="glass"] .lightbox-bar{
+  background:rgba(28,30,42,.42);
+  -webkit-backdrop-filter:blur(24px) saturate(180%);
+  backdrop-filter:blur(24px) saturate(180%);
+  border:1px solid rgba(255,255,255,.16);
+  box-shadow:0 16px 40px rgba(0,0,0,.4),inset 0 1px 0 rgba(255,255,255,.14);
+}
+html[data-display-mode="glass"] .drop-hint-inner{
+  background:rgba(16,18,28,.55);
+  -webkit-backdrop-filter:blur(30px) saturate(170%);
+  backdrop-filter:blur(30px) saturate(170%);
+}
+
+/* --- 内容层：厚磨砂 / 半透明面（靠 alpha 与描边，不叠第二层大模糊） --- */
+html[data-display-mode="glass"] .login-page{background:transparent;}
+html[data-display-mode="glass"] .login-card{
+  background:rgba(20,22,32,.42);
+  -webkit-backdrop-filter:blur(30px) saturate(180%);
+  backdrop-filter:blur(30px) saturate(180%);
+  border:1px solid rgba(255,255,255,.16);
+  border-radius:20px;
+  box-shadow:0 30px 80px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.18);
+}
+
+html[data-display-mode="glass"] .file-list{display:flex;flex-direction:column;gap:6px;padding-top:12px;}
+html[data-display-mode="glass"] .file-list-header{
+  background:rgba(22,24,34,.50);
+  -webkit-backdrop-filter:blur(22px) saturate(160%);
+  backdrop-filter:blur(22px) saturate(160%);
+  border:1px solid rgba(255,255,255,.10);
+  border-radius:12px;
+  margin-bottom:2px;
+  padding:8px 14px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08);
+}
+html[data-display-mode="glass"] .file-row{
+  background:rgba(255,255,255,.055);
+  border:1px solid rgba(255,255,255,.10);
+  border-radius:12px;
+  padding:10px 14px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.07),0 4px 14px rgba(0,0,0,.10);
+  transition:background .12s var(--ease-out),border-color .12s var(--ease-out),box-shadow .12s var(--ease-out);
+}
+html[data-display-mode="glass"] .file-row:hover{
+  background:rgba(255,255,255,.10);
+  border-color:rgba(255,255,255,.2);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.1),0 6px 20px rgba(0,0,0,.16);
+}
+html[data-display-mode="glass"] .file-row.selected{
+  background:rgba(var(--accent-rgb),.18);
+  border-color:rgba(var(--accent-rgb),.5);
+}
+html[data-display-mode="glass"] .empty-state{
+  background:rgba(255,255,255,.045);
+  border:1px solid rgba(255,255,255,.10);
+  border-radius:16px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.06);
+}
+html[data-display-mode="glass"] .detail-card{
+  background:rgba(20,22,32,.42);
+  -webkit-backdrop-filter:blur(28px) saturate(150%);
+  backdrop-filter:blur(28px) saturate(150%);
+  border:1px solid rgba(255,255,255,.14);
+  border-radius:16px;
+  box-shadow:0 20px 60px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.12);
+}
+html[data-display-mode="glass"] .doc-preview,
+html[data-display-mode="glass"] .text-preview{background:rgba(10,12,18,.42);border-color:rgba(255,255,255,.08);}
+html[data-display-mode="glass"] .text-src,
+html[data-display-mode="glass"] .html-src{background:rgba(8,10,16,.5);}
+html[data-display-mode="glass"] .share-section{border-top-color:rgba(255,255,255,.1);}
+
+/* 设置面板内部（面板本身已是玻璃：内部用 rgba 白 + 发丝线区分层次） */
+html[data-display-mode="glass"] .settings-head{border-bottom-color:rgba(255,255,255,.10);}
+html[data-display-mode="glass"] .settings-nav{background:rgba(255,255,255,.035);border-right-color:rgba(255,255,255,.08);}
+html[data-display-mode="glass"] .settings-nav-btn{color:#a7b0be;}
+html[data-display-mode="glass"] .settings-nav-btn:hover{background:rgba(255,255,255,.07);color:#fff;}
+html[data-display-mode="glass"] .settings-nav-btn.active{background:rgba(255,255,255,.12);color:#fff;}
+html[data-display-mode="glass"] .card{
+  background:rgba(255,255,255,.055);
+  border:1px solid rgba(255,255,255,.12);
+  border-radius:14px;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08),0 6px 18px rgba(0,0,0,.12);
+}
+html[data-display-mode="glass"] .src-item,
+html[data-display-mode="glass"] .wd-path-row{background:rgba(255,255,255,.04);border-color:rgba(255,255,255,.10);border-radius:10px;}
+html[data-display-mode="glass"] .user-table th,
+html[data-display-mode="glass"] .user-table td{border-bottom-color:rgba(255,255,255,.08);}
+html[data-display-mode="glass"] .user-table th{color:#a7b0be;}
+html[data-display-mode="glass"] .card .hint,
+html[data-display-mode="glass"] .hint{color:#a7b0be;}
+
+/* --- 控件：玻璃胶囊 / 玻璃输入 --- */
+html[data-display-mode="glass"] .search-box{
+  background:rgba(255,255,255,.07);
+  border:1px solid rgba(255,255,255,.16);
+  border-radius:10px;
+}
+html[data-display-mode="glass"] .search-box input{background:transparent;}
+html[data-display-mode="glass"] .search-box input::placeholder{color:#9aa3b2;}
+html[data-display-mode="glass"] .nsel-btn{
+  background:rgba(255,255,255,.06);
+  border:1px solid rgba(255,255,255,.16);
+  border-radius:10px;
+  color:#f0f2f6;
+}
+html[data-display-mode="glass"] .nsel-btn:hover{background:rgba(255,255,255,.10);border-color:rgba(255,255,255,.26);}
+html[data-display-mode="glass"] .storage-src-wrap .nsel-btn{background:rgba(255,255,255,.07);}
+html[data-display-mode="glass"] .nsel.open .nsel-btn{border-color:var(--accent);box-shadow:0 0 0 2px rgba(var(--accent-rgb),.2);}
+
+html[data-display-mode="glass"] .btn-outline,
+html[data-display-mode="glass"] .btn-outline:hover:not(:disabled){
+  background:rgba(255,255,255,.06);
+  border-color:rgba(255,255,255,.18);
+  color:#eef1f6;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.08);
+}
+html[data-display-mode="glass"] .btn-outline:hover:not(:disabled){background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.28);}
+html[data-display-mode="glass"] .btn-primary{
+  background:rgba(var(--accent-rgb),.9);
+  color:#1a1612;
+  border-color:rgba(255,255,255,.18);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 4px 14px rgba(var(--accent-rgb),.28);
+}
+html[data-display-mode="glass"] .badge-admin{color:#1a1612;}
+html[data-display-mode="glass"] .btn-primary:hover:not(:disabled){background:rgba(var(--accent-rgb),.78);border-color:rgba(255,255,255,.24);}
+html[data-display-mode="glass"] .btn-danger{
+  background:rgba(200,50,48,.72);
+  border-color:rgba(255,255,255,.14);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.16);
+}
+html[data-display-mode="glass"] .btn-danger:hover:not(:disabled){background:rgba(180,42,40,.8);}
+html[data-display-mode="glass"] .drop-zone{background:rgba(255,255,255,.05);border-color:rgba(255,255,255,.22);border-radius:14px;}
+html[data-display-mode="glass"] .drop-zone.active{background:rgba(var(--accent-rgb),.08);border-color:var(--accent);}
+html[data-display-mode="glass"] .drop-zone.dragover{background:rgba(var(--accent-rgb),.12);border-color:var(--accent-2);}
+
+html[data-display-mode="glass"] .login-card input,
+html[data-display-mode="glass"] .modal input:not([type="checkbox"]):not([type="radio"]),
+html[data-display-mode="glass"] .wd-path-row input,
+html[data-display-mode="glass"] .share-link-box input,
+html[data-display-mode="glass"] .pdf-page-input,
+html[data-display-mode="glass"] .field select{
+  background:rgba(255,255,255,.06);
+  border:1px solid rgba(255,255,255,.15);
+  border-radius:8px;
+  color:#f0f2f6;
+}
+html[data-display-mode="glass"] .modal input::placeholder,
+html[data-display-mode="glass"] .login-card input::placeholder{color:#9aa3b2;}
+html[data-display-mode="glass"] .modal input:focus:not([type="checkbox"]),
+html[data-display-mode="glass"] .login-card input:focus,
+html[data-display-mode="glass"] .wd-path-row input:focus,
+html[data-display-mode="glass"] .share-link-box input:focus{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
+
+/* 空态/加载等细节 */
+html[data-display-mode="glass"] .empty-state .sub{color:#9aa3b2;}
+html[data-display-mode="glass"] .loading{color:#a7b0be;}
+
+/* --- 阅读器 & 灯箱工具条：暗色主题跟着玻璃化；浅色/护眼主题保持可读的纸面 --- */
+html[data-display-mode="glass"] .txt-reader[data-theme="dark"]{
+  background:rgba(10,12,20,.72);
+  -webkit-backdrop-filter:blur(30px) saturate(150%);
+  backdrop-filter:blur(30px) saturate(150%);
+}
+html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-bar{
+  background:rgba(20,22,34,.5);
+  -webkit-backdrop-filter:blur(22px) saturate(170%);
+  backdrop-filter:blur(22px) saturate(170%);
+  border-bottom-color:rgba(255,255,255,.10);
+}
+html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-foot{
+  background:rgba(20,22,34,.5);
+  border-top-color:rgba(255,255,255,.10);
+}
+
+/* --- 无障碍回退：系统要求降低透明度 / 浏览器不支持 backdrop-filter --- */
+@media (prefers-reduced-transparency:reduce){
+  html[data-display-mode="glass"] body{background:#0c0e15;}
+  html[data-display-mode="glass"] *{-webkit-backdrop-filter:none !important;backdrop-filter:none !important;}
+}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  html[data-display-mode="glass"] body{background:#0c0e15;}
+}
+@media (prefers-contrast:more){
+  html[data-display-mode="glass"] body{background:#070a12;}
+  html[data-display-mode="glass"] .card,
+  html[data-display-mode="glass"] .file-row,
+  html[data-display-mode="glass"] .header,
+  html[data-display-mode="glass"] .topstack,
+  html[data-display-mode="glass"] .modal,
+  html[data-display-mode="glass"] .settings-panel{border-color:rgba(255,255,255,.34);}
+  html[data-display-mode="glass"] .hint,
+  html[data-display-mode="glass"] .card .hint,
+  html[data-display-mode="glass"] .file-list-header,
+  html[data-display-mode="glass"] .user-table th{color:#c4ccd9;}
+}
+  `);
+
   return c;
 }
 
@@ -1067,6 +1366,14 @@ export function buildBodyHtml() {
   // —— 外观 / 安全 ——
   b += block(String.raw`
         <section class="settings-pane hidden" id="paneAppearance">
+          <div class="card">
+            <h4>显示模式</h4>
+            <p class="hint">默认模式保持现在的深色界面。毛玻璃模式给整套界面换上可透视的磨砂材质：顶栏、列表、卡片、弹窗、菜单、输入框与按钮都会透出背后的光晕并做背景虚化，文字始终落在半透明底上。</p>
+            <div class="display-mode-seg" id="displayModeSeg" role="radiogroup" aria-label="显示模式">
+              <label class="seg-opt"><input type="radio" name="displayMode" value="default"><span>默认模式</span></label>
+              <label class="seg-opt"><input type="radio" name="displayMode" value="glass"><span>毛玻璃模式</span></label>
+            </div>
+          </div>
           <div class="card">
             <h4>主题色</h4>
             <p class="hint">影响按钮、链接、选中态、进度条等所有强调色。</p>
@@ -3348,7 +3655,7 @@ function renderSecurityStatus(sec) {
 
 // ===== 外观：主题色 + 标题 =====
 // 服务端已经把值烘进 HTML（登录页要能显示），这里只负责改完即时预览与保存
-var APPEARANCE_DEFAULT = { accent: "#f5923e", title: "Fireank Drive", subtitle: "powered by Fireank" };
+var APPEARANCE_DEFAULT = { accent: "#f5923e", title: "Fireank Drive", subtitle: "powered by Fireank", displayMode: "default" };
 
 function lightenHex(hex, pct) {
   var n = parseInt(hex.slice(1), 16);
@@ -3375,6 +3682,10 @@ function markAccentDots(accent) {
 
 function applyAppearance(a) {
   var root = document.documentElement;
+  if (typeof a.displayMode === "string") {
+    // 显示模式挂在 <html data-display-mode>，整套玻璃 CSS 由它开关
+    root.setAttribute("data-display-mode", a.displayMode === "glass" ? "glass" : "default");
+  }
   if (a.accent) {
     var rgb = [1, 3, 5].map(function(i) { return parseInt(a.accent.slice(i, i + 2), 16); }).join(",");
     root.style.setProperty("--accent", a.accent);
@@ -3409,6 +3720,10 @@ function renderAppearancePane() {
   if (t) t.value = a.title || APPEARANCE_DEFAULT.title;
   var sub = document.getElementById("siteSubtitle");
   if (sub) sub.value = a.subtitle == null ? "" : a.subtitle;
+  var modeInputs = document.querySelectorAll("#displayModeSeg input[name='displayMode']");
+  for (var mi = 0; mi < modeInputs.length; mi++) {
+    modeInputs[mi].checked = modeInputs[mi].value === (a.displayMode === "glass" ? "glass" : "default");
+  }
   markAccentDots(a.accent);
   var msg = document.getElementById("appearanceMsg");
   if (msg) msg.textContent = "";
@@ -3463,10 +3778,12 @@ function resetSiteIcon() {
 
 function readAppearanceInputs() {
   var hex = (document.getElementById("accentHex").value || "").trim().toLowerCase();
+  var modeEl = document.querySelector("#displayModeSeg input[name='displayMode']:checked");
   return {
     accent: hex,
     title: (document.getElementById("siteTitle").value || "").trim(),
-    subtitle: (document.getElementById("siteSubtitle").value || "").trim()
+    subtitle: (document.getElementById("siteSubtitle").value || "").trim(),
+    displayMode: modeEl && modeEl.value === "glass" ? "glass" : "default"
   };
 }
 
@@ -3502,6 +3819,8 @@ function resetAppearanceSettings() {
   if (hex) hex.value = APPEARANCE_DEFAULT.accent;
   if (t) t.value = APPEARANCE_DEFAULT.title;
   if (sub) sub.value = APPEARANCE_DEFAULT.subtitle;
+  var modeInputs = document.querySelectorAll("#displayModeSeg input[name='displayMode']");
+  for (var mi = 0; mi < modeInputs.length; mi++) modeInputs[mi].checked = modeInputs[mi].value === "default";
   saveAppearanceSettings();
 }
 
