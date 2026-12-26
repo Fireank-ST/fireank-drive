@@ -1307,8 +1307,9 @@ html[data-notification-style="island"] .toast-container{
   max-width:calc(100vw - 24px);
   pointer-events:none;
 }
-/* 扁平化岛型通知：类型色只留给左侧色块；整颗岛是纯色圆角矩形，不加渐变、描边和高光。
-   结构是两列 grid：收起时小胶囊只占 64×30，展开时第二列从 0fr → 1fr，宽高一起长成大胶囊。 */
+/* 扁平玻璃岛型通知：类型色只留给左侧色块；岛体是深色半透明毛玻璃 + 1px 透明白框，不回到渐变亮面。
+   结构是两列 grid：收起时小胶囊只占约 66×32，展开时第二列从 0fr → 1fr，宽高一起长成大胶囊。
+   glass 参数取 apple-design 的 regular 区间：blur 22px / saturate 150% / 深色填充 .70，保证白字对比度。 */
 html[data-notification-style="island"] .toast.island-toast,
 html[data-notification-style="island"] .toast.island-toast.success,
 html[data-notification-style="island"] .toast.island-toast.error,
@@ -1321,18 +1322,18 @@ html[data-notification-style="island"] .toast.island-toast.bad{
   width:auto;
   max-width:min(430px, calc(100vw - 24px));
   padding:1px 14px;
-  border:0;
+  border:1px solid rgba(255,255,255,.2);
   border-radius:999px;
-  background:#0b0c0e;
+  background:rgba(20,22,28,.70);
   color:#f2f3f5;
   font-size:13px;
   font-weight:500;
   line-height:1.35;
   text-align:left;
-  box-shadow:none;
+  box-shadow:0 12px 32px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.20);
   overflow:hidden;
-  -webkit-backdrop-filter:none;
-  backdrop-filter:none;
+  -webkit-backdrop-filter:blur(22px) saturate(150%);
+  backdrop-filter:blur(22px) saturate(150%);
   transform-origin:top center;
   transition:grid-template-columns 360ms cubic-bezier(.22,.9,.24,1),padding 360ms cubic-bezier(.22,.9,.24,1);
   animation:none;
@@ -1340,15 +1341,6 @@ html[data-notification-style="island"] .toast.island-toast.bad{
 html[data-notification-style="island"] .toast.island-toast.island-open{
   grid-template-columns:28px minmax(0,1fr);
   padding:7px 14px 7px 7px;
-}
-html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast,
-html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast.success,
-html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast.error,
-html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast.info,
-html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast.bad{
-  background:#0b0c0e;
-  border:0;
-  box-shadow:none;
 }
 html[data-notification-style="island"] .toast.island-toast > .toast-icon{
   display:inline-flex;
@@ -1416,11 +1408,22 @@ html[data-notification-style="island"] .toast.island-toast.island-swap > .toast-
 html[data-notification-style="island"] .toast.island-toast.island-swap > .toast-msg{
   animation:islandMsgSwap 220ms cubic-bezier(.2,.8,.2,1) both;
 }
-/* 收回：宽高沿同一圆角轮廓反向收拢成小胶囊、内容先隐去、最后淡出 ——
-   对应小米超级岛在摘要态和展开态之间按动画宽高重算圆角矩形的形变，而不是整颗缩放弹走。 */
+/* 退场（Apple HIG motion：短、准、克制）：内容先快速让位，空下来的玻璃壳再以顶边中点为锚轻轻收束淡出。
+   backdrop-filter 全程是常量、不参与动画（HIG accessibility 明确提醒避免 animating into/out of blurs）；
+   不做宽度回缩、不再上移一大段，也不反弹。reduced-motion 时由全局规则压到即时。 */
 html[data-notification-style="island"] .toast.island-toast.island-out{
-  animation:islandCollapse 340ms cubic-bezier(.4,0,.2,1) both;
+  animation:islandExit 280ms cubic-bezier(.4,0,.2,1) both;
   pointer-events:none;
+}
+html[data-notification-style="island"] .toast.island-toast.island-out > .toast-icon{
+  opacity:0;
+  transform:scale(.92);
+  transition:opacity 90ms linear,transform 130ms cubic-bezier(.4,0,1,1);
+}
+html[data-notification-style="island"] .toast.island-toast.island-out > .toast-msg{
+  opacity:0;
+  transform:translateY(-2px);
+  transition:opacity 90ms linear,transform 130ms cubic-bezier(.4,0,1,1);
 }
 @keyframes islandIconSwap{
   0%{opacity:0;transform:scale(.82);}
@@ -1430,10 +1433,47 @@ html[data-notification-style="island"] .toast.island-toast.island-out{
   0%{opacity:0;transform:translateY(4px);}
   100%{opacity:1;transform:translateY(0);}
 }
-@keyframes islandCollapse{
-  0%{grid-template-columns:28px minmax(0,1fr);padding:7px 14px 7px 7px;opacity:1;transform:translateY(0);}
-  68%{opacity:1;}
-  100%{grid-template-columns:28px minmax(0,0fr);padding:1px 14px;opacity:0;transform:translateY(-4px);}
+@keyframes islandExit{
+  0%,32%{opacity:1;transform:translateY(0) scale(1,1);}
+  100%{opacity:0;transform:translateY(-3px) scale(.94,.72);}
+}
+
+/* 玻璃的无障碍回退：降低透明度 / 不支持 backdrop-filter → 实色深底（仍保留描边与阴影层次）；
+   提高对比度 → 更不透明、框更亮。必须放在岛型规则之后才能压过上面的毛玻璃参数。 */
+@media (prefers-reduced-transparency:reduce){
+  html[data-notification-style="island"] .toast.island-toast,
+  html[data-notification-style="island"] .toast.island-toast.success,
+  html[data-notification-style="island"] .toast.island-toast.error,
+  html[data-notification-style="island"] .toast.island-toast.info,
+  html[data-notification-style="island"] .toast.island-toast.bad{
+    background:#111318;
+    border-color:rgba(255,255,255,.26);
+    -webkit-backdrop-filter:none;
+    backdrop-filter:none;
+  }
+}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  html[data-notification-style="island"] .toast.island-toast,
+  html[data-notification-style="island"] .toast.island-toast.success,
+  html[data-notification-style="island"] .toast.island-toast.error,
+  html[data-notification-style="island"] .toast.island-toast.info,
+  html[data-notification-style="island"] .toast.island-toast.bad{
+    background:#111318;
+    border-color:rgba(255,255,255,.26);
+    -webkit-backdrop-filter:none;
+    backdrop-filter:none;
+  }
+}
+@media (prefers-contrast:more){
+  html[data-notification-style="island"] .toast.island-toast,
+  html[data-notification-style="island"] .toast.island-toast.success,
+  html[data-notification-style="island"] .toast.island-toast.error,
+  html[data-notification-style="island"] .toast.island-toast.info,
+  html[data-notification-style="island"] .toast.island-toast.bad{
+    background:rgba(10,11,14,.92);
+    border-color:rgba(255,255,255,.5);
+    box-shadow:0 0 0 1px rgba(255,255,255,.18),0 12px 32px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.3);
+  }
 }
   `);
 
@@ -1831,7 +1871,7 @@ export function buildBodyHtml() {
           </div>
           <div class="card">
             <h4>通知样式</h4>
-            <p class="hint">默认模式保留右上角的通知卡片。岛型模式把通知收进屏幕顶部中央的扁平深色胶囊岛：会先以小胶囊出现再展开，左边是色块类型图标，右边是通知内容（例如「已上传」），几秒后收拢回去。连续通知会在同一个岛里原地更新，不堆叠，也不挡住正在做的事。</p>
+            <p class="hint">默认模式保留右上角的通知卡片。岛型模式把通知收进屏幕顶部中央的毛玻璃胶囊岛：外圈有一层细描边，会先以小胶囊出现再展开，左边是色块类型图标，右边是通知内容（例如「已上传」），几秒后收束淡出。连续通知会在同一个岛里原地更新，不堆叠，也不挡住正在做的事。</p>
             <div class="display-mode-seg" id="notificationStyleSeg" role="radiogroup" aria-label="通知样式">
               <label class="seg-opt"><input type="radio" name="notificationStyle" value="default"><span>默认模式</span></label>
               <label class="seg-opt"><input type="radio" name="notificationStyle" value="island"><span>岛型模式</span></label>
@@ -7118,7 +7158,7 @@ function clearToastForStyleSwitch() {
 }
 
 // 岛型模式：同一时间只有一颗岛。新通知不追加卡片，而是在原位置换图标与文案
-// （小胶囊 → 宽高展开 + 图标/文案渐显 → 3 秒后反向收拢淡出）；连续操作时重置倒计时，不刷出一排岛。
+// （小胶囊 → 宽高展开 + 图标/文案渐显 → 3 秒后内容先退、玻璃壳收束淡出）；连续操作时重置倒计时，不刷出一排岛。
 function showIslandToast(msg, type) {
   var container = document.getElementById("toastContainer");
   if (!container) return;
@@ -7159,12 +7199,11 @@ function showIslandToast(msg, type) {
   islandToastTimer = setTimeout(function() {
     islandToastTimer = null;
     toast.classList.remove("island-swap");
-    toast.classList.remove("island-open");
     toast.classList.add("island-out");
     islandToastOutTimer = setTimeout(function() {
       islandToastOutTimer = null;
       if (toast.parentNode) toast.remove();
-    }, 380);
+    }, 320);
   }, 3000);
 }
 
