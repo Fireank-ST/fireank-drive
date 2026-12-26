@@ -35,7 +35,7 @@ export async function servePage(env) {
   const logoHtml = site.icon
     ? '<img class="site-icon" src="' + iconUrl + '" alt="">'
     : DEFAULT_LOGO_SVG;
-  const key = [site.accent, site.title, site.subtitle, site.icon, site.displayMode, site.glassThickness].join('\u0000');
+  const key = [site.accent, site.title, site.subtitle, site.icon, site.displayMode, site.glassThickness, site.notificationStyle].join('\u0000');
   if (!cachedPage.html || cachedPage.key !== key) {
     cachedPage = { key: key, html: buildHtml() };
   }
@@ -50,7 +50,8 @@ export async function servePage(env) {
     .split('__SITE_TITLE__').join(escapeHtmlServer(site.title))
     .split('__SITE_SUBTITLE__').join(escapeHtmlServer(site.subtitle))
     .split('__DISPLAY_MODE__').join(site.displayMode === 'glass' ? 'glass' : 'default')
-    .split('__GLASS_T__').join(String(site.glassThickness == null ? 50 : site.glassThickness));
+    .split('__GLASS_T__').join(String(site.glassThickness == null ? 50 : site.glassThickness))
+    .split('__NOTIFICATION_STYLE__').join(site.notificationStyle === 'island' ? 'island' : 'default');
   const siteKey = (env && env.TURNSTILE_SITE_KEY) || '';
   if (siteKey) {
     html = html.split('__TURNSTILE_SITE_KEY__').join(siteKey);
@@ -71,7 +72,7 @@ export function buildHtml() {
   let h = '';
   h += '<!DOCTYPE html>\n';
   h += '<!-- build: ' + BUILD + ' -->\n';
-  h += '<html lang="zh-CN" data-display-mode="__DISPLAY_MODE__">\n';
+  h += '<html lang="zh-CN" data-display-mode="__DISPLAY_MODE__" data-notification-style="__NOTIFICATION_STYLE__">\n';
   h += '<head>\n';
   h += '<meta charset="UTF-8">\n';
   h += '<meta name="viewport" content="width=device-width, initial-scale=1.0">\n';
@@ -1288,6 +1289,151 @@ html[data-display-mode="glass"] .file-actions .action-menu > .btn-outline:hover:
 }
   `);
 
+  // 外观 → 通知样式：默认模式完全保留上面的 Toast；这里只给岛型模式加覆盖层。
+  // 设计参考小米超级岛摘要态：顶部居中、深色胶囊、左侧图标 + 右侧短文案；只放功能层，
+  // 不叠加 backdrop-filter（黑底本身要稳，也避免毛玻璃/降低透明度回退互相打架）。
+  c += block(String.raw`
+.notify-preview-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;}
+.notify-preview-row .hint{margin:0;}
+
+html[data-notification-style="island"] .toast-container{
+  top:max(12px, calc(env(safe-area-inset-top, 0px) + 8px));
+  right:auto;
+  left:50%;
+  width:max-content;
+  transform:translateX(-50%);
+  align-items:center;
+  gap:6px;
+  max-width:calc(100vw - 24px);
+  pointer-events:none;
+}
+/* 类型色只留给左侧图标；整颗岛的底色保持深色，避免绿/红整块闪在屏幕顶端。 */
+html[data-notification-style="island"] .toast.island-toast,
+html[data-notification-style="island"] .toast.island-toast.success,
+html[data-notification-style="island"] .toast.island-toast.error,
+html[data-notification-style="island"] .toast.island-toast.info,
+html[data-notification-style="island"] .toast.island-toast.bad{
+  display:inline-flex;
+  align-items:center;
+  gap:10px;
+  width:auto;
+  max-width:min(430px, calc(100vw - 24px));
+  padding:7px 18px 7px 8px;
+  border:1px solid rgba(255,255,255,.16);
+  border-radius:999px;
+  background:linear-gradient(180deg,#1d1f26 0%,#090a0e 100%);
+  color:#f4f6fa;
+  font-size:13px;
+  font-weight:500;
+  line-height:1.35;
+  text-align:left;
+  box-shadow:0 14px 34px rgba(0,0,0,.48),0 2px 6px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.16);
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+  transform-origin:top center;
+  animation:islandIn 380ms cubic-bezier(.22,1.15,.36,1) both;
+  will-change:transform,opacity,filter;
+}
+html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast,
+html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast.success,
+html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast.error,
+html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast.info,
+html[data-display-mode="glass"][data-notification-style="island"] .toast.island-toast.bad{
+  background:linear-gradient(180deg,rgba(32,34,44,.97) 0%,rgba(8,9,13,.98) 100%);
+  border-color:rgba(255,255,255,.2);
+  box-shadow:0 16px 40px rgba(0,0,0,.52),0 2px 6px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.2);
+}
+html[data-notification-style="island"] .toast.island-toast > .toast-icon{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  flex:none;
+  width:30px;
+  height:30px;
+  border-radius:50%;
+  background:linear-gradient(150deg,var(--accent-2) 0%,var(--accent) 72%);
+  color:#1a1612;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 2px 6px rgba(0,0,0,.35);
+  animation:islandIconIn 420ms var(--ease-spring) both;
+}
+html[data-notification-style="island"] .toast.island-toast > .toast-icon svg{
+  display:block;
+  width:17px;
+  height:17px;
+}
+html[data-notification-style="island"] .toast.island-toast > .toast-icon svg .ti-dot{fill:currentColor;stroke:none;}
+html[data-notification-style="island"] .toast.island-toast.error > .toast-icon,
+html[data-notification-style="island"] .toast.island-toast.bad > .toast-icon{
+  background:linear-gradient(150deg,#ff9a88 0%,#e5484d 78%);
+  color:#2a0b0b;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.38),0 2px 6px rgba(0,0,0,.35);
+}
+html[data-notification-style="island"] .toast.island-toast.info > .toast-icon{
+  background:linear-gradient(150deg,#363a49 0%,#1e212b 100%);
+  color:var(--accent-2);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.13),0 2px 6px rgba(0,0,0,.35);
+}
+html[data-notification-style="island"] .toast.island-toast > .toast-msg{
+  flex:0 1 auto;
+  min-width:0;
+  max-width:min(350px, calc(100vw - 94px));
+  display:-webkit-box;
+  -webkit-box-orient:vertical;
+  -webkit-line-clamp:2;
+  overflow:hidden;
+  overflow-wrap:anywhere;
+  color:#f4f6fa;
+  letter-spacing:.01em;
+  animation:islandMsgIn 300ms var(--ease-out) both;
+}
+/* 同一个岛里的下一次通知：不新增卡片，整体轻压一下、图标与文字原地换新。 */
+html[data-notification-style="island"] .toast.island-toast.island-swap{
+  animation:islandSwap 300ms var(--ease-out) both;
+}
+html[data-notification-style="island"] .toast.island-toast.island-swap > .toast-icon{
+  animation:islandIconSwap 420ms var(--ease-spring) both;
+}
+html[data-notification-style="island"] .toast.island-toast.island-swap > .toast-msg{
+  animation:islandMsgSwap 260ms var(--ease-out) both;
+}
+html[data-notification-style="island"] .toast.island-toast.island-out{
+  animation:islandOut 240ms var(--ease-out) both;
+  pointer-events:none;
+}
+@keyframes islandIn{
+  0%{opacity:0;transform:translateY(-12px) scale(.72,.86);filter:blur(6px);}
+  58%{opacity:1;transform:translateY(1px) scale(1.03,1.02);filter:blur(0);}
+  100%{opacity:1;transform:translateY(0) scale(1);filter:blur(0);}
+}
+@keyframes islandOut{
+  0%{opacity:1;transform:translateY(0) scale(1);filter:blur(0);}
+  100%{opacity:0;transform:translateY(-10px) scale(.8,.82);filter:blur(4px);}
+}
+@keyframes islandSwap{
+  0%{transform:scale(.94);opacity:.72;}
+  58%{transform:scale(1.025);opacity:1;}
+  100%{transform:scale(1);opacity:1;}
+}
+@keyframes islandIconIn{
+  0%{opacity:0;transform:scale(.4) rotate(-12deg);}
+  62%{opacity:1;transform:scale(1.08) rotate(2deg);}
+  100%{opacity:1;transform:scale(1) rotate(0);}
+}
+@keyframes islandIconSwap{
+  0%{opacity:.25;transform:scale(.65) rotate(-10deg);}
+  60%{opacity:1;transform:scale(1.12) rotate(3deg);}
+  100%{opacity:1;transform:scale(1) rotate(0);}
+}
+@keyframes islandMsgIn{
+  0%{opacity:0;transform:translateX(-4px);}
+  100%{opacity:1;transform:translateX(0);}
+}
+@keyframes islandMsgSwap{
+  0%{opacity:0;transform:translateY(4px);}
+  100%{opacity:1;transform:translateY(0);}
+}
+  `);
+
   return c;
 }
 
@@ -1295,7 +1441,7 @@ export function buildBodyHtml() {
   let b = '';
 
   // Toast container
-  b += '<div class="toast-container" id="toastContainer"></div>\n';
+  b += '<div class="toast-container" id="toastContainer" role="status" aria-live="polite" aria-atomic="false"></div>\n';
 
   // 拖拽落点提示（全窗口，平时不可见）
   b += block(String.raw`
@@ -1681,6 +1827,18 @@ export function buildBodyHtml() {
             </div>
           </div>
           <div class="card">
+            <h4>通知样式</h4>
+            <p class="hint">默认模式保留右上角的通知卡片。岛型模式把通知收进屏幕顶部中央的深色胶囊岛：左边是类型图标，右边是通知内容（例如「已上传」）。连续通知会在同一个岛里原地更新，不堆叠，也不挡住正在做的事。</p>
+            <div class="display-mode-seg" id="notificationStyleSeg" role="radiogroup" aria-label="通知样式">
+              <label class="seg-opt"><input type="radio" name="notificationStyle" value="default"><span>默认模式</span></label>
+              <label class="seg-opt"><input type="radio" name="notificationStyle" value="island"><span>岛型模式</span></label>
+            </div>
+            <div class="notify-preview-row">
+              <button type="button" class="btn btn-outline btn-sm" id="notifyPreviewBtn">预览通知</button>
+              <span class="hint">切换后立即生效并自动保存；点「预览通知」看看当前样式下的「已上传」。</span>
+            </div>
+          </div>
+          <div class="card">
             <h4>主题色</h4>
             <p class="hint">影响按钮、链接、选中态、进度条等所有强调色。</p>
             <div class="accent-swatches" id="accentSwatches">
@@ -1842,6 +2000,8 @@ var appSetupDone = false;
 var zipSelectedFiles = {};
 var zipBusy = false;
 var folderUploadState = null;
+var islandToastTimer = null;
+var islandToastOutTimer = null;
   `);
 
   // 统一的菜单图标（内联 SVG + 等宽容器，保证各项文字对齐）
@@ -3469,6 +3629,18 @@ function setupEventListeners() {
     if (msg) { msg.textContent = ""; msg.className = "form-msg"; }
     queueGlassPrefsSave();
   });
+  document.getElementById("notificationStyleSeg").addEventListener("change", function(e) {
+    var t = e.target;
+    if (!t || t.name !== "notificationStyle") return;
+    applyAppearance({ notificationStyle: t.value });
+    var msg = document.getElementById("appearanceMsg");
+    if (msg) { msg.textContent = ""; msg.className = "form-msg"; }
+    queueGlassPrefsSave();
+    showToast(t.value === "island" ? "已切换为岛型模式" : "已切换为默认模式", "success");
+  });
+  document.getElementById("notifyPreviewBtn").addEventListener("click", function() {
+    showToast("已上传", "success");
+  });
   document.getElementById("glassThickness").addEventListener("input", function() {
     applyAppearance({ glassThickness: Number(this.value) });
     var msg = document.getElementById("appearanceMsg");
@@ -4026,7 +4198,7 @@ function renderSecurityStatus(sec) {
 
 // ===== 外观：主题色 + 标题 =====
 // 服务端已经把值烘进 HTML（登录页要能显示），这里只负责改完即时预览与保存
-var APPEARANCE_DEFAULT = { accent: "#f5923e", title: "Fireank Drive", subtitle: "powered by Fireank", displayMode: "default", glassThickness: 50 };
+var APPEARANCE_DEFAULT = { accent: "#f5923e", title: "Fireank Drive", subtitle: "powered by Fireank", displayMode: "default", glassThickness: 50, notificationStyle: "default" };
 
 function lightenHex(hex, pct) {
   var n = parseInt(hex.slice(1), 16);
@@ -4076,6 +4248,12 @@ function syncGlassThicknessRow(mode) {
 
 function applyAppearance(a) {
   var root = document.documentElement;
+  if (typeof a.notificationStyle === "string") {
+    // 通知样式挂在 <html data-notification-style>；切换时清掉按旧样式显示中的通知，避免两种布局混在一起
+    var ns = a.notificationStyle === "island" ? "island" : "default";
+    if ((root.getAttribute("data-notification-style") || "default") !== ns) clearToastForStyleSwitch();
+    root.setAttribute("data-notification-style", ns);
+  }
   if (typeof a.displayMode === "string") {
     // 显示模式挂在 <html data-display-mode>，整套玻璃 CSS 由它开关
     var dm = a.displayMode === "glass" ? "glass" : "default";
@@ -4125,6 +4303,10 @@ function renderAppearancePane() {
   var modeInputs = document.querySelectorAll("#displayModeSeg input[name='displayMode']");
   for (var mi = 0; mi < modeInputs.length; mi++) {
     modeInputs[mi].checked = modeInputs[mi].value === (a.displayMode === "glass" ? "glass" : "default");
+  }
+  var nsInputs = document.querySelectorAll("#notificationStyleSeg input[name='notificationStyle']");
+  for (var ni = 0; ni < nsInputs.length; ni++) {
+    nsInputs[ni].checked = nsInputs[ni].value === (a.notificationStyle === "island" ? "island" : "default");
   }
   syncGlassThicknessRow(a.displayMode === "glass" ? "glass" : "default");
   syncGlassThicknessUI(typeof a.glassThickness === "number" ? a.glassThickness : APPEARANCE_DEFAULT.glassThickness);
@@ -4183,6 +4365,7 @@ function resetSiteIcon() {
 function readAppearanceInputs() {
   var hex = (document.getElementById("accentHex").value || "").trim().toLowerCase();
   var modeEl = document.querySelector("#displayModeSeg input[name='displayMode']:checked");
+  var nsEl = document.querySelector("#notificationStyleSeg input[name='notificationStyle']:checked");
   var range = document.getElementById("glassThickness");
   var gt = range ? parseInt(range.value, 10) : APPEARANCE_DEFAULT.glassThickness;
   if (!isFinite(gt)) gt = APPEARANCE_DEFAULT.glassThickness;
@@ -4191,7 +4374,8 @@ function readAppearanceInputs() {
     title: (document.getElementById("siteTitle").value || "").trim(),
     subtitle: (document.getElementById("siteSubtitle").value || "").trim(),
     displayMode: modeEl && modeEl.value === "glass" ? "glass" : "default",
-    glassThickness: Math.max(0, Math.min(100, gt))
+    glassThickness: Math.max(0, Math.min(100, gt)),
+    notificationStyle: nsEl && nsEl.value === "island" ? "island" : "default"
   };
 }
 
@@ -4226,17 +4410,19 @@ var glassPrefsQueued = false;
 
 function currentGlassPrefs() {
   var modeEl = document.querySelector("#displayModeSeg input[name='displayMode']:checked");
+  var nsEl = document.querySelector("#notificationStyleSeg input[name='notificationStyle']:checked");
   var range = document.getElementById("glassThickness");
   var t = range ? parseInt(range.value, 10) : APPEARANCE_DEFAULT.glassThickness;
   if (!isFinite(t)) t = APPEARANCE_DEFAULT.glassThickness;
   return {
     displayMode: modeEl && modeEl.value === "glass" ? "glass" : "default",
-    glassThickness: Math.max(0, Math.min(100, t))
+    glassThickness: Math.max(0, Math.min(100, t)),
+    notificationStyle: nsEl && nsEl.value === "island" ? "island" : "default"
   };
 }
 
-// 显示模式 / 玻璃厚度：点选、松开滑块即生效并自动保存（不用再点「保存」）。
-// 只 POST 这两个字段（/api/admin/appearance/prefs），不会动主题色和标题。
+// 显示模式 / 玻璃厚度 / 通知样式：点选、松开滑块即生效并自动保存（不用再点「保存」）。
+// 只 POST 这几个偏好字段（/api/admin/appearance/prefs），不会动主题色和标题。
 // 串行发送：上一次还没回来时，等它回来再用最新的选择补一次，避免旧请求把新值盖掉。
 function queueGlassPrefsSave() {
   glassPrefsQueued = true;
@@ -4256,8 +4442,8 @@ function queueGlassPrefsSave() {
       if (!settingsCache) settingsCache = {};
       settingsCache.appearance = data.appearance;
       var now = currentGlassPrefs();
-      if (now.displayMode === desired.displayMode && now.glassThickness === desired.glassThickness) {
-        applyAppearance({ displayMode: data.appearance.displayMode, glassThickness: data.appearance.glassThickness });
+      if (now.displayMode === desired.displayMode && now.glassThickness === desired.glassThickness && now.notificationStyle === desired.notificationStyle) {
+        applyAppearance({ displayMode: data.appearance.displayMode, glassThickness: data.appearance.glassThickness, notificationStyle: data.appearance.notificationStyle });
       }
       if (msg) { msg.textContent = "已自动保存"; msg.className = "form-msg ok"; }
     })
@@ -4267,7 +4453,7 @@ function queueGlassPrefsSave() {
     .then(function() {
       glassPrefsSaving = false;
       var now = currentGlassPrefs();
-      if (glassPrefsQueued || now.displayMode !== desired.displayMode || now.glassThickness !== desired.glassThickness) {
+      if (glassPrefsQueued || now.displayMode !== desired.displayMode || now.glassThickness !== desired.glassThickness || now.notificationStyle !== desired.notificationStyle) {
         queueGlassPrefsSave();
       }
     });
@@ -4282,7 +4468,9 @@ function resetAppearanceSettings() {
   if (sub) sub.value = APPEARANCE_DEFAULT.subtitle;
   var modeInputs = document.querySelectorAll("#displayModeSeg input[name='displayMode']");
   for (var mi = 0; mi < modeInputs.length; mi++) modeInputs[mi].checked = modeInputs[mi].value === "default";
-  applyAppearance({ displayMode: "default", glassThickness: APPEARANCE_DEFAULT.glassThickness });
+  var nsInputs = document.querySelectorAll("#notificationStyleSeg input[name='notificationStyle']");
+  for (var ni = 0; ni < nsInputs.length; ni++) nsInputs[ni].checked = nsInputs[ni].value === "default";
+  applyAppearance({ displayMode: "default", glassThickness: APPEARANCE_DEFAULT.glassThickness, notificationStyle: "default" });
   saveAppearanceSettings();
 }
 
@@ -5769,7 +5957,7 @@ function uploadSmallFiles(fileList, prefix) {
       if (xhr.status === 401) { handleLogout(); return; }
       var data = JSON.parse(xhr.responseText);
       if (data.success) {
-        showToast("成功上传 " + data.uploaded.length + " 个文件", "success");
+        showToast("已上传 " + data.uploaded.length + " 个文件", "success");
         loadFiles(currentPrefix);
         loadStorage();
       } else {
@@ -6891,8 +7079,91 @@ function showNewFolderModal() {
 
   // ===== Toast =====
   js += block(String.raw`
+var TOAST_ICON_PATHS = {
+  check: '<path d="M20 6L9 17l-5-5"/>',
+  error: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.7"/><circle class="ti-dot" cx="12" cy="16.5" r="1.15"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 10.8v5.8"/><circle class="ti-dot" cx="12" cy="7.5" r="1.15"/>',
+  upload: '<path d="M12 16V4"/><path d="M7 9l5-5 5 5"/><path d="M4 20h16"/>',
+  download: '<path d="M12 4v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/>',
+  trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v5M14 11v5"/>',
+  link: '<path d="M10 13a5 5 0 007.5.5l2-2a5 5 0 00-7-7l-1.5 1.5"/><path d="M14 11a5 5 0 00-7.5-.5l-2 2a5 5 0 007 7L13 18"/>',
+  folder: '<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/>'
+};
+
+function toastIconKind(type, msg) {
+  if (type === "error" || type === "bad") return "error";
+  if (type !== "success") return "info";
+  var text = String(msg == null ? "" : msg);
+  if (/上传|提交/.test(text)) return "upload";
+  if (/下载|打包/.test(text)) return "download";
+  if (/删除/.test(text)) return "trash";
+  if (/复制|链接/.test(text)) return "link";
+  if (/文件夹|目录/.test(text)) return "folder";
+  return "check";
+}
+
+function toastIconSvg(kind) {
+  return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (TOAST_ICON_PATHS[kind] || TOAST_ICON_PATHS.info) + '</svg>';
+}
+
+// 切换通知样式时，把按旧样式还在显示的通知收掉，别让右上角的卡片和顶部的岛同时出现。
+function clearToastForStyleSwitch() {
+  if (islandToastTimer) { clearTimeout(islandToastTimer); islandToastTimer = null; }
+  if (islandToastOutTimer) { clearTimeout(islandToastOutTimer); islandToastOutTimer = null; }
+  var container = document.getElementById("toastContainer");
+  if (container) container.innerHTML = "";
+}
+
+// 岛型模式：同一时间只有一颗岛。新通知不追加卡片，而是在原位置换图标与文案
+// （短脉冲 → 图标轻弹 → 3 秒后收起）；连续操作时重置倒计时，不刷出一排岛。
+function showIslandToast(msg, type) {
+  var container = document.getElementById("toastContainer");
+  if (!container) return;
+  if (islandToastTimer) { clearTimeout(islandToastTimer); islandToastTimer = null; }
+  if (islandToastOutTimer) { clearTimeout(islandToastOutTimer); islandToastOutTimer = null; }
+  var toast = container.querySelector(".toast.island-toast");
+  if (!toast) {
+    container.innerHTML = "";
+    toast = document.createElement("div");
+    toast.className = "toast " + type + " island-toast";
+    toast.innerHTML = '<span class="toast-icon" aria-hidden="true"></span><span class="toast-msg"></span>';
+    container.appendChild(toast);
+  } else {
+    toast.classList.remove("island-swap");
+    toast.classList.remove("island-out");
+    void toast.offsetWidth;
+    toast.className = "toast " + type + " island-toast island-swap";
+  }
+  var icon = toast.querySelector(".toast-icon");
+  var msgEl = toast.querySelector(".toast-msg");
+  var text = String(msg == null ? "" : msg);
+  if (icon) {
+    icon.innerHTML = toastIconSvg(toastIconKind(type, text));
+    icon.style.animation = "none";
+    void icon.offsetWidth;
+    icon.style.animation = "";
+  }
+  if (msgEl) {
+    msgEl.textContent = text;
+    msgEl.title = text;
+  }
+  islandToastTimer = setTimeout(function() {
+    islandToastTimer = null;
+    toast.classList.remove("island-swap");
+    toast.classList.add("island-out");
+    islandToastOutTimer = setTimeout(function() {
+      islandToastOutTimer = null;
+      if (toast.parentNode) toast.remove();
+    }, 240);
+  }, 3000);
+}
+
 function showToast(msg, type) {
   type = type || "info";
+  if (document.documentElement.getAttribute("data-notification-style") === "island") {
+    showIslandToast(msg, type);
+    return;
+  }
   var container = document.getElementById("toastContainer");
   var toast = document.createElement("div");
   toast.className = "toast " + type;

@@ -104,8 +104,9 @@
   - S3 的 Secret 用 AES-GCM 加密后存进 D1，页面只回显打码后的 Access Key
   - 带「测试连接」，保存前就能验证 Endpoint / 桶名 / 密钥是否可用
   - 删除源**不会删除**该源上已有的文件（桶里的字节和 D1 记录都留着），只是界面不再列出；重新添加会得到新 id，无法自动认回旧记录
-- **外观**：**显示模式（默认模式 / 毛玻璃模式）**、**玻璃厚度**、主题色（6 个预设 + 任意 #RRGGBB）、站点标题、登录页副标题、**站点图标**（顶栏 + 浏览器标签 favicon，格式不限、上限 1 MB，可一键恢复默认）；主题色同时作用于登录页。显示模式 / 玻璃厚度**点一下即时生效并自动保存**；主题色、标题、站点图标仍点「保存」后生效。
+- **外观**：**显示模式（默认模式 / 毛玻璃模式）**、**玻璃厚度**、**通知样式（默认模式 / 岛型模式）**、主题色（6 个预设 + 任意 #RRGGBB）、站点标题、登录页副标题、**站点图标**（顶栏 + 浏览器标签 favicon，格式不限、上限 1 MB，可一键恢复默认）；主题色同时作用于登录页。显示模式 / 玻璃厚度 / 通知样式**点一下即时生效并自动保存**；主题色、标题、站点图标仍点「保存」后生效。
   - **显示模式**是外观里的分段控件：默认模式 = 原来的深色界面；毛玻璃模式给整套界面换上可透视的磨砂材质——顶栏、设置面板、弹窗、菜单、toast、文件列表行、卡片、输入框、按钮、登录卡、详情卡、PDF 工具条、灯箱、暗色 TXT 阅读器都会透出随主题色变化的深色光晕并做背景虚化。**文件表头下沿还有一层 30px 的纯虚化渐隐带**（scroll edge effect）：只有 blur、没有底色，纵向渐隐且左右两端各自淡出，不会露出自己的边角；文件行滚到表头下时先被模糊再渐隐。样式全部挂在 `html[data-display-mode="glass"]` 下，默认模式零改动；`html` 是 `#080b15` 实色底，多层背景光晕放在 `body::before` 的 fixed 伪元素里（只合成一次，滚动时不重绘，页面滚到底也不会露底）。手机端把虚化半径降到约 0.65×、隐藏表头下沿模糊带并关闭文件行入场动画，减少滚动时的 GPU 合成压力。登录成功后的「…登录成功」过渡层在毛玻璃模式下不再用实色卡片，而是直接复用同一张玻璃登录卡（隐藏表单区；揭示动画在 glass 下也不铺实色底）。系统 `prefers-reduced-transparency` 会去掉虚化并把主要表面换成实色底，`prefers-contrast` 压平背景提亮文字，`@supports not (backdrop-filter)` 也回退实色表面。设置存 D1 `appearance.displayMode`（`default` | `glass`，缺省 `default`），`POST /api/admin/appearance` 不带这个字段时保留当前值。
+  - **通知样式**：外观里的分段控件，默认模式 = 原来的右上角通知卡片；岛型模式 = 屏幕最上方居中的深色胶囊岛，左侧是类型图标（上传 / 下载 / 删除 / 链接 / 文件夹 / 完成 / 提示 / 错误），右侧是通知内容。连续通知只保留一颗岛，原地换图标和文字、不堆叠，3 秒自动收起；超长文案最多两行，悬停可看全文；使用安全区边距，兼容手机窄屏与毛玻璃显示模式，并尊重系统的减少动效 / 降低透明度设置。点「预览通知」可用当前样式显示一条「已上传」示例。
   - **玻璃厚度**：只在毛玻璃模式显示的滑块，0–100%（默认 50，左「更通透」右「更厚实」），同时调三件事：底色不透明度倍率 `--glass-d`（0.35–1.65×，50 时为 1）、虚化半径倍率 `--glass-blur-k`（0.55–1.45×，乘到所有玻璃层的 blur 上）、以及 50 以上时压暗环境光晕的 `--glass-glow-k`（1→0.6）。50 保持默认观感，0 最通透，100 最厚实；描边、文字不缩放。拖动时即时预览，松手自动保存；点选显示模式同样立即生效并保存（`POST /api/admin/appearance/prefs`，只写 `displayMode` / `glassThickness`，不动主题色 / 标题；未保存的主题色预览也不会被覆盖）。次要文字提到 `#cbd4e0` 一档守住对比度；存 `appearance.glassThickness`。
 - 安全：会话签名来源、密码哈希状态、Turnstile 状态，以及一键生成管理员密码哈希
 - 通行密钥：注册 / 删除本机凭据（原来在顶栏单独开弹窗，现在并进设置里）
@@ -438,8 +439,8 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 | GET | `/api/admin/settings` | 设置面板数据（`storage.sources[]` 含每源文件数/占用/是否上传目标 + 外观 + 安全状态，**不含任何密钥**） |
 | POST | `/api/admin/settings/storage` | 存储源管理，action 式（见下）；**不带 `action` 时按老语义处理** |
 | POST | `/api/admin/settings/storage/test` | 用请求里的配置（或已保存的那个源，可带 `id`）试连一次 S3 |
-| POST | `/api/admin/appearance` | 保存外观，body `{accent, title, subtitle, displayMode?, glassThickness?}`（accent 必须 #RRGGBB，title 1–40 字，subtitle 0–80 字，displayMode 为 `default` 或 `glass`，glassThickness 为 0–100 的整数；缺省都保留当前值）；**不会清掉已上传的站点图标** |
-| POST | `/api/admin/appearance/prefs` | 即时保存显示偏好：body `{displayMode?, glassThickness?}`（至少一个；只改这两项，其它外观原样保留）——外观里点选显示模式 / 松开玻璃厚度滑块时自动调用，不用点「保存」 |
+| POST | `/api/admin/appearance` | 保存外观，body `{accent, title, subtitle, displayMode?, glassThickness?, notificationStyle?}`（accent 必须 #RRGGBB，title 1–40 字，subtitle 0–80 字，displayMode 为 `default` 或 `glass`，glassThickness 为 0–100 的整数，notificationStyle 为 `default` 或 `island`；缺省都保留当前值）；**不会清掉已上传的站点图标** |
+| POST | `/api/admin/appearance/prefs` | 即时保存显示偏好：body `{displayMode?, glassThickness?, notificationStyle?}`（至少一个；只改这些偏好，其它外观原样保留）——外观里点选显示模式 / 通知样式、松开玻璃厚度滑块时自动调用，不用点「保存」 |
 | POST | `/api/admin/appearance/icon` | 上传站点图标（body 为图片原始字节，`Content-Type: image/*`，≤1 MB；非图片 415、超限 413） |
 | DELETE | `/api/admin/appearance/icon` | 恢复默认图标（删掉 R2 里的 `_settings/site-icon`） |
 | GET | `/favicon` | 公开：有自定义图标则返回其字节（带 ETag / 304），否则返回跟随主题色的默认 SVG | |

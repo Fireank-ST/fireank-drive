@@ -32,19 +32,25 @@ export async function handleSaveAppearance(request, env) {
     if (!Number.isInteger(gt) || gt < 0 || gt > 100) return jsonResponse({ error: '玻璃厚度必须是 0–100 的整数' }, 400);
     glassThickness = gt;
   }
-  const next = { accent: accent, title: title, subtitle: subtitle, icon: cur.icon || '', displayMode: displayMode, glassThickness: glassThickness };
+  // 通知样式：default = 原来的右上角 Toast；island = 顶部居中的岛型通知。老调用没带字段时保持当前值。
+  let notificationStyle = cur.notificationStyle === 'island' ? 'island' : 'default';
+  if (body.notificationStyle !== undefined && body.notificationStyle !== null && body.notificationStyle !== '') {
+    if (body.notificationStyle !== 'default' && body.notificationStyle !== 'island') return jsonResponse({ error: '通知样式无效' }, 400);
+    notificationStyle = body.notificationStyle;
+  }
+  const next = { accent: accent, title: title, subtitle: subtitle, icon: cur.icon || '', displayMode: displayMode, glassThickness: glassThickness, notificationStyle: notificationStyle };
   await saveAppearance(env, next);
   return jsonResponse({ success: true, appearance: next }, 200, { 'Cache-Control': 'no-store' });
 }
 
-// 显示模式 / 玻璃厚度的即时保存（设置里点一下、拖一下就生效，不用再点「保存」）。
-// 只改这两个字段，其它外观（主题色 / 标题 / 图标）原样保留，所以不会覆盖正在编辑但还没保存的内容。
+// 显示模式 / 玻璃厚度 / 通知样式的即时保存（设置里点一下、拖一下就生效，不用再点「保存」）。
+// 只改这几个字段，其它外观（主题色 / 标题 / 图标）原样保留，所以不会覆盖正在编辑但还没保存的内容。
 export async function handleSaveAppearancePrefs(request, env) {
   let body = {};
   try { body = (await request.json()) || {}; } catch (e) {
     return jsonResponse({ error: '请求格式错误' }, 400);
   }
-  if (body.displayMode === undefined && body.glassThickness === undefined) {
+  if (body.displayMode === undefined && body.glassThickness === undefined && body.notificationStyle === undefined) {
     return jsonResponse({ error: '没有需要保存的显示设置' }, 400);
   }
   const cur = await loadAppearance(env);
@@ -60,7 +66,12 @@ export async function handleSaveAppearancePrefs(request, env) {
     if (!Number.isInteger(gt) || gt < 0 || gt > 100) return jsonResponse({ error: '玻璃厚度必须是 0–100 的整数' }, 400);
     glassThickness = gt;
   }
-  const next = { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: cur.icon || '', displayMode: displayMode, glassThickness: glassThickness };
+  let notificationStyle = cur.notificationStyle === 'island' ? 'island' : 'default';
+  if (body.notificationStyle !== undefined) {
+    if (body.notificationStyle !== 'default' && body.notificationStyle !== 'island') return jsonResponse({ error: '通知样式无效' }, 400);
+    notificationStyle = body.notificationStyle;
+  }
+  const next = { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: cur.icon || '', displayMode: displayMode, glassThickness: glassThickness, notificationStyle: notificationStyle };
   await saveAppearance(env, next);
   return jsonResponse({ success: true, appearance: next }, 200, { 'Cache-Control': 'no-store' });
 }
@@ -87,7 +98,7 @@ export async function handleUploadSiteIcon(request, env) {
   });
   const cur = await loadAppearance(env);
   const version = String(Date.now());
-  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: version, displayMode: cur.displayMode || 'default', glassThickness: cur.glassThickness });
+  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: version, displayMode: cur.displayMode || 'default', glassThickness: cur.glassThickness, notificationStyle: cur.notificationStyle === 'island' ? 'island' : 'default' });
   return jsonResponse({ success: true, icon: version, iconUrl: '/favicon?v=' + encodeURIComponent(version) }, 200, { 'Cache-Control': 'no-store' });
 }
 
@@ -96,7 +107,7 @@ export async function handleDeleteSiteIcon(env) {
     if (env.MY_BUCKET) await env.MY_BUCKET.delete(SITE_ICON_KEY);
   } catch (e) { /* 桶里本来就没有也无所谓 */ }
   const cur = await loadAppearance(env);
-  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: '', displayMode: cur.displayMode || 'default', glassThickness: cur.glassThickness });
+  await saveAppearance(env, { accent: cur.accent, title: cur.title, subtitle: cur.subtitle, icon: '', displayMode: cur.displayMode || 'default', glassThickness: cur.glassThickness, notificationStyle: cur.notificationStyle === 'island' ? 'island' : 'default' });
   return jsonResponse({ success: true, iconUrl: '/favicon' }, 200, { 'Cache-Control': 'no-store' });
 }
 
@@ -133,7 +144,7 @@ export async function serveFavicon(request, env) {
 // ===== 外观（主题色 / 标题）：存 D1 settings 的 appearance 行 =====
 // 这些值要出现在未登录的登录页上，所以直接烘进服务端渲染的 HTML；
 // 缓存按外观内容做 key，改了外观自然失效，不用手工清缓存。
-export const DEFAULT_APPEARANCE = { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', icon: '', displayMode: 'default', glassThickness: 50 };
+export const DEFAULT_APPEARANCE = { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', icon: '', displayMode: 'default', glassThickness: 50, notificationStyle: 'default' };
 
 // 没上传自定义图标时用的默认 logo（顶栏 / 登录页 / favicon 共用同一个形状）
 export const DEFAULT_LOGO_SVG = '<svg viewBox="0 0 24 24"><path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2z"/></svg>';
@@ -203,6 +214,8 @@ export async function loadAppearance(env) {
       icon: typeof raw.icon === 'string' ? raw.icon.slice(0, 40) : '',
       // 显示模式：default = 原有深色主题；glass = 全局毛玻璃模式
       displayMode: raw.displayMode === 'glass' ? 'glass' : 'default',
+      // 通知样式：default = 原来的右上角 Toast；island = 顶部居中的岛型通知
+      notificationStyle: raw.notificationStyle === 'island' ? 'island' : 'default',
       // 玻璃厚度（0–100）：越大越厚实；旧数据没有就默认 50
       glassThickness: (function() {
         const gt = normalizeGlassThickness(raw.glassThickness);

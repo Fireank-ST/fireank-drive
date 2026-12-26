@@ -999,6 +999,7 @@ ok(r.data.appearance && r.data.appearance.title === '我的云盘', '★ 设置�
 r = await api('GET', '/api/admin/settings', { cookie: adminCookie });
 ok(r.data.appearance.displayMode === 'default', '★ 外观显示模式默认 default（原有 UI）', r.data.appearance.displayMode);
 ok(r.data.appearance.glassThickness === 50, '★ 玻璃厚度默认 50', r.data.appearance.glassThickness);
+ok(r.data.appearance.notificationStyle === 'default', '★ 外观通知样式默认 default（原来的右上角 Toast）', r.data.appearance.notificationStyle);
 r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', displayMode: 'glass' } });
 ok(r.status === 200 && r.data.appearance.displayMode === 'glass', '★ 显示模式可切换为 glass（毛玻璃）', r.status + ' ' + JSON.stringify(r.data.appearance));
 const htmlGlassMode = await (await worker.fetch(new Request(BASE + '/'), env)).text();
@@ -1010,6 +1011,27 @@ r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { ac
 ok(r.status === 400, '非法显示模式被拒(400)', r.status);
 r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', displayMode: 'default' } });
 ok(r.status === 200 && r.data.appearance.displayMode === 'default', '显示模式可切回 default', r.status);
+
+// 通知样式：默认 default → island → 根属性/面板控件 → 即时偏好接口 → 老调用保留 → 非法 400
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', notificationStyle: 'island' } });
+ok(r.status === 200 && r.data.appearance.notificationStyle === 'island' && r.data.appearance.displayMode === 'default', '★ 通知样式可切换为 island（岛型模式）并保留显示模式', r.status + ' ' + JSON.stringify(r.data.appearance));
+const htmlIslandMode = await (await worker.fetch(new Request(BASE + '/'), env)).text();
+ok(htmlIslandMode.indexOf('data-notification-style="island"') >= 0, '★ 岛型通知：首页 <html data-notification-style="island">', '');
+ok(htmlIslandMode.indexOf('id="notificationStyleSeg"') >= 0 && htmlIslandMode.indexOf('岛型模式') >= 0 && htmlIslandMode.indexOf('id="notifyPreviewBtn"') >= 0, '外观面板有「通知样式」分段控件与预览按钮', '');
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#3b82f6', title: 'Fireank Drive', subtitle: 'powered by Fireank' } });
+ok(r.status === 200 && r.data.appearance.notificationStyle === 'island' && r.data.appearance.accent === '#3b82f6', '★ 不带 notificationStyle 的老调用保留岛型通知', JSON.stringify(r.data.appearance));
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', notificationStyle: 'potato' } });
+ok(r.status === 400, '非法通知样式被拒(400)', r.status);
+r = await api('POST', '/api/admin/appearance/prefs', { cookie: adminCookie, json: { notificationStyle: 'default' } });
+ok(r.status === 200 && r.data.appearance.notificationStyle === 'default' && r.data.appearance.accent === '#3b82f6' && r.data.appearance.title === 'Fireank Drive' && r.data.appearance.glassThickness === 50, '★ 通知样式可即时保存且不动主题色/标题/厚度', r.status + ' ' + JSON.stringify(r.data.appearance));
+r = await api('POST', '/api/admin/appearance/prefs', { cookie: adminCookie, json: { notificationStyle: 'potato' } });
+ok(r.status === 400, '即时偏好接口非法通知样式被拒(400)', r.status);
+r = await api('POST', '/api/admin/appearance/prefs', { cookie: adminCookie, json: { notificationStyle: 'island' } });
+ok(r.status === 200 && r.data.appearance.notificationStyle === 'island' && r.data.appearance.displayMode === 'default', '★ 即时偏好接口可切换岛型通知并保留显示模式', JSON.stringify(r.data.appearance));
+r = await api('POST', '/api/admin/appearance/prefs', { cookie: adminCookie, json: { displayMode: 'glass' } });
+ok(r.status === 200 && r.data.appearance.displayMode === 'glass' && r.data.appearance.notificationStyle === 'island', '★ 即时切换显示模式不会冲掉通知样式', JSON.stringify(r.data.appearance));
+r = await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank', displayMode: 'default', notificationStyle: 'default' } });
+ok(r.status === 200 && r.data.appearance.notificationStyle === 'default' && r.data.appearance.displayMode === 'default', '通知样式可全量保存切回 default', r.status);
 
 // 玻璃厚度 + 即时偏好接口（点一下/拖一下立即保存，不用再点「保存」）
 r = await api('POST', '/api/admin/appearance/prefs', { json: { glassThickness: 72 } });
@@ -1728,9 +1750,12 @@ ok((await iconReq('POST', PNG_1PX, { 'Content-Type': 'text/plain' })).status ===
 ok((await iconReq('POST', PNG_1PX, { 'Content-Type': 'image/png', Cookie: bobCookie })).status === 403, '★ 非管理员上传图标 → 403', 'bob');
 ok((await iconReq('POST', Buffer.alloc(1024 * 1024 + 10), { 'Content-Type': 'image/png' })).status === 413, '★ 超过 1 MB → 413', 'big');
 
+await api('POST', '/api/admin/appearance/prefs', { cookie: adminCookie, json: { notificationStyle: 'island' } });
 const upIcon = await iconReq('POST', PNG_1PX, { 'Content-Type': 'image/png' });
 ok(upIcon.status === 200 && upIcon.data.success && upIcon.data.icon, '★ 上传自定义图标成功', JSON.stringify(upIcon.data));
 ok(env.MY_BUCKET.store.has('_settings/site-icon'), '图标字节落在 R2', '_settings/site-icon');
+let stIconAfterUpload = await api('GET', '/api/admin/settings', { cookie: adminCookie });
+ok(stIconAfterUpload.data.appearance.notificationStyle === 'island', '★ 上传站点图标不会丢失通知样式', stIconAfterUpload.data.appearance.notificationStyle);
 
 fav = await worker.fetch(new Request(BASE + '/favicon'), env);
 const favBytes = Buffer.from(await fav.arrayBuffer());
@@ -1750,10 +1775,14 @@ ok(pageHtml.includes('id="siteIconPreview"'), '外观面板有图标预览区', 
 await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#3b82f6', title: 'Fireank Drive', subtitle: 'powered by Fireank' } });
 let stIcon = await api('GET', '/api/admin/settings', { cookie: adminCookie });
 ok(stIcon.data.appearance.icon === upIcon.data.icon, '★ 改主题色不会清掉站点图标', stIcon.data.appearance.icon);
+ok(stIcon.data.appearance.notificationStyle === 'island', '★ 改主题色不会清掉通知样式', stIcon.data.appearance.notificationStyle);
 await api('POST', '/api/admin/appearance', { cookie: adminCookie, json: { accent: '#f5923e', title: 'Fireank Drive', subtitle: 'powered by Fireank' } });
 
 const delIcon = await iconReq('DELETE');
 ok(delIcon.status === 200 && delIcon.data.success, '★ 恢复默认图标', JSON.stringify(delIcon.data));
+let stIconAfterDelete = await api('GET', '/api/admin/settings', { cookie: adminCookie });
+ok(stIconAfterDelete.data.appearance.notificationStyle === 'island', '★ 删除站点图标不会丢失通知样式', stIconAfterDelete.data.appearance.notificationStyle);
+await api('POST', '/api/admin/appearance/prefs', { cookie: adminCookie, json: { notificationStyle: 'default' } });
 fav = await worker.fetch(new Request(BASE + '/favicon'), env);
 ok(String(fav.headers.get('content-type')).includes('image/svg+xml'), '恢复后 /favicon 回到默认 SVG', fav.headers.get('content-type'));
 pageHtml = await (await worker.fetch(new Request(BASE + '/'), env)).text();
