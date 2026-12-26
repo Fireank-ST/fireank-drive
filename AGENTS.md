@@ -139,6 +139,7 @@ npm.cmd run deploy
 - **加会显示用户文本的 UI**：按 6.1 选转义函数。
 - **开关（switch）**：全部 `input[type="checkbox"]` 全局自绘成 iOS 式开关（`appearance:none`，轨道 38×22 圆角 11，关 `#4a4a4d` / 开 `var(--accent)`，18×18 白圆滑块 `::after` 选中 `translateX(16px)`，按住滑块拉长 20px；`::before` 把命中区扩到 46×30；`:disabled` 降透明）。`check-row` / `src-check` / `sharePasscodeChk` 的标签文字在左、开关在右（`margin-left:auto` / `order:2`）。**别在各处再写 `accent-color` 或 `width:auto` / 固定宽高覆盖它**（旧的 `.check-row input` / `.src-check input` / `sharePasscodeChk` 内联尺寸已清掉；原生半选 `:indeterminate` 没有开关态，业务里也不用）。
 - **TXT 阅读器**（2026-12）：`src/pages.js` 里的 `openTxtReader` / `ensureTxtReaderDom` / `renderTxtReaderText` / `splitTxtChapters` / `txtReaderOnScroll`；详情页的「阅读模式」按钮 `#openTxtReaderBtn`（仅 `isText && fileSize <= TEXT_PREVIEW_MAX` 才渲染，且只读同一份 `previewUrl`）。偏好存 localStorage `txtReaderPrefs`（`fontSize` 14–28 / `theme` dark|sepia|light），阅读位置存 `txtReaderPos:<fileKey>`（`pct`）。文本解码走 `decodeTxtBytes()`（与 `renderTextPreview` 共用）。
+- **图片灯箱的拖动 / 全局拖拽上传**：灯箱放大后拖动是 pointer 事件平移（`lightboxState.x/y`、`lightboxClampPan`、`transform: translate(...) scale(...) rotate(...)`；`#lightboxImg.draggable=false` + `dragstart` 阻止默认；`.zoomed`→grab、`.dragging`→grabbing+关过渡）。**别给灯箱/详情预览的 `<img>` 恢复原生拖拽**；全局 drop 上传的 `canDrop()` 除 hash 外还必须看 `detailView` / `mainContent` 的真实可见性——点文件名进详情走 `.js-open` 的 click（`preventDefault`，hash 不变），只查 hash 会把灯箱里拖图片当作「拖入文件」直接 `uploadFiles()`（BUILD .30 修的 bug）。
 
 ### 6.4 前端生成的写法（2026-12 重构后）
 

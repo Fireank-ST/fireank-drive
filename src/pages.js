@@ -499,7 +499,9 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .lightbox-nav:hover{opacity:1;}
 .lightbox-prev{left:8px;}
 .lightbox-next{right:8px;}
-#lightboxImg{max-width:86vw;max-height:78vh;transition:transform .15s ease;cursor:zoom-in;border-radius:4px;user-select:none;}
+#lightboxImg{max-width:86vw;max-height:78vh;transition:transform .15s ease;cursor:zoom-in;border-radius:4px;user-select:none;touch-action:none;-webkit-user-drag:none;}
+#lightboxImg.zoomed{cursor:grab;}
+#lightboxImg.dragging{cursor:grabbing;transition:none;}
 .detail-info{display:grid;grid-template-columns:auto 1fr;gap:8px 20px;font-size:14px;margin-bottom:20px;}
 .detail-info .label{color:#8c8c8c;}
 .detail-info .value{color:#e6e6e6;word-break:break-all;}
@@ -2433,7 +2435,7 @@ function closeTxtReader() {
 }
 
 // ===== 图片灯箱（点击放大 / 滚轮缩放 / 左右切换 / 旋转 / Esc 关闭）=====
-var lightboxState = { items: [], index: 0, scale: 1, rot: 0 };
+var lightboxState = { items: [], index: 0, scale: 1, rot: 0, x: 0, y: 0 };
 
 function lightboxImageItems() {
   var out = [];
@@ -2476,12 +2478,57 @@ function ensureLightboxDom() {
   d.addEventListener("click", function(e) { if (e.target === d) closeLightbox(); });
   img.addEventListener("wheel", function(e) { e.preventDefault(); lightboxZoom(e.deltaY < 0 ? 1.15 : 1 / 1.15); }, { passive: false });
   img.addEventListener("dblclick", function() { lightboxZoom(lightboxState.scale < 2 ? 2 : 0.5); });
+  // 放大后可以拖动查看：pointer 事件平移（不是 HTML5 拖拽 → 不会触发全局的 drop 上传）
+  img.draggable = false;   // 关掉 <img> 的原生拖拽（否则 Chrome 会带出 image 文件走 document drop → uploadFiles）
+  img.addEventListener("dragstart", function(e) { e.preventDefault(); });
+  var lbDrag = null;
+  img.addEventListener("pointerdown", function(e) {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (lightboxState.scale <= 1.001) return;   // 没放大时不平移（仍可双击放大）
+    lbDrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: lightboxState.x, oy: lightboxState.y };
+    try { img.setPointerCapture(e.pointerId); } catch (err) {}
+    img.classList.add("dragging");
+  });
+  img.addEventListener("pointermove", function(e) {
+    if (!lbDrag || e.pointerId !== lbDrag.id) return;
+    lightboxState.x = lbDrag.ox + (e.clientX - lbDrag.sx);
+    lightboxState.y = lbDrag.oy + (e.clientY - lbDrag.sy);
+    lightboxApply();
+  });
+  function endLightboxDrag(e) {
+    if (!lbDrag) return;
+    try { img.releasePointerCapture(lbDrag.id); } catch (err) {}
+    lbDrag = null;
+    img.classList.remove("dragging");
+  }
+  img.addEventListener("pointerup", endLightboxDrag);
+  img.addEventListener("pointercancel", endLightboxDrag);
+  img.addEventListener("lostpointercapture", function() { lbDrag = null; img.classList.remove("dragging"); });
+}
+
+// 把平移限制在「放大后的图还能看到」的范围内（防止把图拖丢）
+function lightboxClampPan() {
+  var img = document.getElementById("lightboxImg");
+  if (!img) return;
+  if (lightboxState.scale <= 1.001) { lightboxState.x = 0; lightboxState.y = 0; return; }
+  var w = img.clientWidth || 0, h = img.clientHeight || 0;
+  if (!w || !h) return;
+  var rad = (lightboxState.rot || 0) * Math.PI / 180;
+  var c = Math.abs(Math.cos(rad)), sn = Math.abs(Math.sin(rad));
+  var bw = (w * c + h * sn) * lightboxState.scale;   // 旋转+缩放后的外接盒
+  var bh = (w * sn + h * c) * lightboxState.scale;
+  var mx = Math.max(0, (bw - window.innerWidth) / 2);
+  var my = Math.max(0, (bh - window.innerHeight) / 2);
+  if (lightboxState.x > mx) lightboxState.x = mx; else if (lightboxState.x < -mx) lightboxState.x = -mx;
+  if (lightboxState.y > my) lightboxState.y = my; else if (lightboxState.y < -my) lightboxState.y = -my;
 }
 
 function lightboxApply() {
   var img = document.getElementById("lightboxImg");
   if (!img) return;
-  img.style.transform = "scale(" + lightboxState.scale + ") rotate(" + lightboxState.rot + "deg)";
+  lightboxClampPan();
+  img.classList.toggle("zoomed", lightboxState.scale > 1.001);
+  img.style.transform = "translate(" + lightboxState.x + "px, " + lightboxState.y + "px) scale(" + lightboxState.scale + ") rotate(" + lightboxState.rot + "deg)";
   document.getElementById("lightboxZoomLabel").textContent = Math.round(lightboxState.scale * 100) + "%";
   var it = lightboxState.items[lightboxState.index] || {};
   document.getElementById("lightboxName").textContent = it.name || "";
@@ -2497,6 +2544,8 @@ function lightboxShow(i) {
   lightboxState.index = i;
   lightboxState.scale = 1;
   lightboxState.rot = 0;
+  lightboxState.x = 0;
+  lightboxState.y = 0;
   var img = document.getElementById("lightboxImg");
   img.src = it.url;
   img.alt = it.name || "";
@@ -2532,8 +2581,10 @@ function closeLightbox() {
   if (!d) return;
   d.classList.add("hidden");
   document.body.style.overflow = "";
+  lightboxState.x = 0;
+  lightboxState.y = 0;
   var img = document.getElementById("lightboxImg");
-  if (img) { img.src = ""; img.style.transform = ""; }
+  if (img) { img.src = ""; img.style.transform = ""; img.classList.remove("dragging", "zoomed"); }
 }
 
 document.addEventListener("keydown", function(e) {
@@ -2583,7 +2634,7 @@ function renderDetailView(info, key, isShared) {
 
   // Preview
   if (isImage) {
-    html += '<div class="detail-preview"><img id="detailImage" src="' + previewUrl + '" alt="preview" style="cursor:zoom-in;" title="点击放大" onerror="this.parentElement.innerHTML=\'<p style=color:#8c8c8c>无法预览</p>\'"></div>';
+    html += '<div class="detail-preview"><img id="detailImage" draggable="false" src="' + previewUrl + '" alt="preview" style="cursor:zoom-in;" title="点击放大" onerror="this.parentElement.innerHTML=\'<p style=color:#8c8c8c>无法预览</p>\'"></div>';
   } else if (isVideo) {
     html += '<div class="detail-preview"><video controls src="' + previewUrl + '" style="max-width:100%;max-height:400px;"></video></div>';
   } else if (isAudio) {
@@ -4208,6 +4259,13 @@ function setupDragDrop() {
   function canDrop() {
     var app = document.getElementById("appPage");
     if (!app || app.classList.contains("hidden")) return false;
+    // 详情页是 showDetailView() 直接切出来的（点文件名 .js-open → e.preventDefault()，hash 不变），
+    // 所以不能只看 hash：detailView 可见 / mainContent 隐藏 时一律不接收拖拽上传。
+    // 否则在详情里拖图片（如灯箱放大后的拖动）会被全局 drop 当成「拖入文件」上传。
+    var dv = document.getElementById("detailView");
+    if (dv && !dv.classList.contains("hidden")) return false;
+    var mc = document.getElementById("mainContent");
+    if (mc && mc.classList.contains("hidden")) return false;
     var h = window.location.hash || "";
     return !(h.indexOf("#file/") === 0 || h.indexOf("#share/") === 0 || h.indexOf("#request/") === 0);
   }

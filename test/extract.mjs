@@ -372,6 +372,14 @@ for (const marker of ['-webkit-appearance:none;appearance:none;', 'width:38px;he
 console.log((!html.includes('input[type="checkbox"]:checked::after{content:""') && !html.includes(':indeterminate::after') ? 'OK   ' : 'FAIL ') + '旧的方框复选框勾号样式已移除（换成开关）');
 console.log((!clientJs.includes('width:14px;height:14px;accent-color') && !clientJs.includes('.src-check input{width:15px;height:15px') ? 'OK   ' : 'FAIL ') + '旧的原生 checkbox 尺寸覆盖已移除');
 
+// 图片灯箱：放大后可拖动平移；拖图片不再被全局 drop 当成上传
+for (const marker of ['function lightboxClampPan', 'img.draggable = false', 'img.setPointerCapture(e.pointerId)', 'img.addEventListener("pointermove"', 'img.classList.toggle("zoomed", lightboxState.scale > 1.001)', 'translate(" + lightboxState.x + "px, " + lightboxState.y + "px) scale("']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'lightbox-pan: ' + marker);
+}
+console.log((html.includes('#lightboxImg.zoomed{cursor:grab;}') && html.includes('#lightboxImg.dragging{cursor:grabbing;transition:none;}') ? 'OK   ' : 'MISS ') + 'lightbox-pan CSS: cursor grab / grabbing');
+console.log((clientJs.includes('if (dv && !dv.classList.contains("hidden")) return false;') && clientJs.includes('if (mc && mc.classList.contains("hidden")) return false;') ? 'OK   ' : 'MISS ') + 'canDrop 看 detailView/mainContent 的真实可见性（不只 hash）');
+console.log((clientJs.includes('id="detailImage" draggable="false"') ? 'OK   ' : 'MISS ') + '详情页预览图不可原生拖拽');
+
 // ---------- 汇总 ----------
 console.log = rawLog;
 if (missCount || failCount) {
