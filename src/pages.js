@@ -226,7 +226,9 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
   // File list
   c += block(String.raw`
 .file-list{padding:0 24px 24px;}
-.file-list-header{display:grid;grid-template-columns:1fr 120px 90px 150px 110px;gap:12px;padding:8px 12px;font-size:11px;font-weight:600;color:#8c8c8c;border-bottom:1px solid #2a2a2a;position:sticky;top:calc(48px + var(--topstack-h,120px));background:#131313;z-index:80;}
+.file-list-head{position:sticky;top:calc(48px + var(--topstack-h,120px));z-index:80;}
+.file-list-header{display:grid;grid-template-columns:1fr 120px 90px 150px 110px;gap:12px;padding:8px 12px;font-size:11px;font-weight:600;color:#8c8c8c;border-bottom:1px solid #2a2a2a;background:#131313;}
+.file-list-edge{display:none;}
 .file-list-header>div:last-child{text-align:right;}
 .file-list-header .file-size{font-size:inherit;}
 .file-list-header .file-type{font-size:inherit;}
@@ -882,6 +884,22 @@ html[data-display-mode="glass"] .file-list-header{
   margin-bottom:2px;
   padding:8px 14px;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.08);
+}
+/* 表头 ↔ 文件行的接触面：向下渐隐的模糊带（scroll edge effect）。
+   .file-list-edge 必须与 .file-list-header 同级（都在 .file-list-head 里）：做成表头的 ::after
+   会落在表头 backdrop-filter 形成的 Backdrop Root 内，糊不到后面的行。 */
+html[data-display-mode="glass"] .file-list-edge{
+  display:block;
+  position:absolute;
+  left:0;right:0;top:100%;
+  height:28px;
+  pointer-events:none;
+  -webkit-backdrop-filter:blur(16px) saturate(150%);
+  backdrop-filter:blur(16px) saturate(150%);
+  -webkit-mask-image:linear-gradient(to bottom,#000 0,rgba(0,0,0,.88) 35%,rgba(0,0,0,.45) 68%,transparent 100%);
+  mask-image:linear-gradient(to bottom,#000 0,rgba(0,0,0,.88) 35%,rgba(0,0,0,.45) 68%,transparent 100%);
+  background:linear-gradient(to bottom,rgba(22,24,34,calc(.26 * var(--glass-d))) 0,rgba(22,24,34,calc(.12 * var(--glass-d))) 55%,rgba(22,24,34,0) 100%);
+  border-radius:0 0 14px 14px;
 }
 html[data-display-mode="glass"] .file-row{
   background:rgba(255,255,255,calc(.035 * var(--glass-d)));
@@ -5883,12 +5901,15 @@ function renderFileList(items, headHtml) {
   // Header
   js += block(String.raw`
   html += '<div class="file-list">';
+  html += '<div class="file-list-head">';
   html += '<div class="file-list-header">';
   html += '<div>文件名</div>';
   html += '<div class="file-type">文件类型</div>';
   html += '<div class="file-size">大小</div>';
   html += '<div class="file-date">修改时间</div>';
   html += '<div>操作</div>';
+  html += '</div>';
+  html += '<div class="file-list-edge" aria-hidden="true"></div>';
   html += '</div>';
   `);
 

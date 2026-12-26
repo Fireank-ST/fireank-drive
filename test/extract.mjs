@@ -405,6 +405,11 @@ for (const marker of ['function queueGlassPrefsSave', '/api/admin/appearance/pre
 }
 console.log((wsrc.includes('function handleSaveAppearancePrefs') && wsrc.includes('function normalizeGlassThickness') && wsrc.includes("path === '/api/admin/appearance/prefs'") ? 'OK   ' : 'MISS ') + '即时偏好接口 + 玻璃厚度校验');
 
+// 文件表头与文件行的接触面模糊（glass 模式的 scroll edge effect）
+console.log((html.includes('.file-list-head{position:sticky;') && html.includes('.file-list-edge{display:none;}') ? 'OK   ' : 'MISS ') + '文件表头吸顶外层容器 + 默认模式隐藏边缘模糊带');
+console.log((html.includes('html[data-display-mode="glass"] .file-list-edge{') && html.includes('mask-image:linear-gradient(to bottom,#000 0,rgba(0,0,0,.88) 35%') && html.includes('backdrop-filter:blur(16px) saturate(150%);') ? 'OK   ' : 'MISS ') + '★ 毛玻璃模式表头下沿的渐隐模糊带');
+console.log((clientJs.includes('file-list-head') && clientJs.includes('file-list-edge') && clientJs.includes('aria-hidden="true"') ? 'OK   ' : 'MISS ') + '表头与模糊带为同级节点（避免落在表头 backdrop root 内）');
+
 // ---------- 汇总 ----------
 console.log = rawLog;
 if (missCount || failCount) {
