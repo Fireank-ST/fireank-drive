@@ -180,9 +180,10 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .pct-sign{display:inline-block;margin-left:1px;vertical-align:middle;font-variant-numeric:tabular-nums;}
 .rolltext .rt-cur,.rolltext .rt-next{display:block;white-space:nowrap;transition:transform 260ms var(--ease-out),filter 150ms linear;}
 .rolltext .rt-next{position:absolute;left:0;top:100%;}
-/* 进度条标签换字：短距离软滚动 + 交叉淡化 + 轻微景深模糊。
-   滚动时放开 overflow 并把下一行叠到同一位置，模糊不会被矩形盒裁出硬边。 */
-#storageLabel .rt-cur,#storageLabel .rt-next{transition:transform 260ms var(--ease-out),opacity 200ms linear,filter 220ms linear;}
+/* 进度条标签换字：交叉淡化 + 微缩放景深（旧字缩小淡出如远去、新字放大归位如近来）。
+   不用 blur 滤镜：blur 的 filter region 会在文字边缘产生不自然的衰减，像「敷衍的模糊」；
+   scale + opacity 的组合干净利落，不产生任何矩形硬边，也符合 HIG motion 的 brief and precise。 */
+#storageLabel .rt-cur,#storageLabel .rt-next{transition:transform 280ms var(--ease-out),opacity 220ms linear;}
 .rolltext.rolling{overflow:visible;}
 .rolltext.rolling .rt-next{top:0;}
 /* 百分比的逐位滚动：个位先滚，十位、百位依次延迟 */
@@ -5581,26 +5582,23 @@ function rollText(el, text) {
   el.style.width = Math.max(w1, w2) + "px";
   var soft = el.id === "storageLabel";
   if (soft) {
-    // 标签用「软滚动」：旧字轻轻上浮并淡出，新字从下方浮上来并变清楚。
-    // 不用整行裁切，两层在同一位置交叉淡化，边缘是自然消失的模糊而不是一条矩形硬边。
+    // 标签用交叉淡化 + 微缩放景深：旧字微微缩小并淡出（像远去），新字从微大归位并淡入（像近来）。
+    // 不用 blur 滤镜——它的 filter region 在文字边缘衰减不自然，看起来像「敷衍的模糊」。
+    // scale + opacity 干净利落，不产生矩形硬边，符合 HIG motion 的 brief and precise。
     cur.style.transition = "none";
     next.style.transition = "none";
     cur.style.opacity = "1";
-    cur.style.filter = "blur(0px)";
-    cur.style.transform = "";
+    cur.style.transform = "scale(1)";
     next.style.opacity = "0";
-    next.style.filter = "blur(2px)";
-    next.style.transform = "translateY(26%)";
+    next.style.transform = "scale(1.12)";
     void el.offsetWidth;
     el.classList.add("rolling");
     cur.style.transition = "";
     next.style.transition = "";
     cur.style.opacity = "0";
-    cur.style.filter = "blur(2px)";
-    cur.style.transform = "translateY(-26%)";
+    cur.style.transform = "scale(.88)";
     next.style.opacity = "1";
-    next.style.filter = "blur(0px)";
-    next.style.transform = "translateY(0)";
+    next.style.transform = "scale(1)";
   } else {
     next.style.transform = "translateY(-100%)";
     cur.style.transform = "translateY(-100%)";
@@ -5622,7 +5620,7 @@ function rollText(el, text) {
     cur.style.transition = "";
     next.style.transition = "";
     el.classList.remove("rolling");
-  }, 270);
+  }, 290);
 }
 
 // 立刻落定一个 rolltext 的文案（不播动画），同时清掉可能残留的整字滚动/逐位滚动状态
