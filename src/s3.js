@@ -227,6 +227,8 @@ export function s3Backend(cfg) {
     const headers = {};
     const md = (options && options.httpMetadata) || {};
     if (md.contentType) headers['content-type'] = md.contentType;
+    // 流式对象体（例如跨源投递）需要显式长度；普通上传没传 contentLength 时保持原行为。
+    if (options && options.contentLength != null) headers['content-length'] = String(options.contentLength);
     let body = value;
     if (typeof value === 'string') body = encoder.encode(value);
     const res = await s3Send(cfg, { method: 'PUT', key: key, headers: headers, body: body });

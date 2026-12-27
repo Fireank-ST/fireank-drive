@@ -553,6 +553,19 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .move-folder .icon svg{width:18px;height:18px;}
 .move-empty{padding:28px 12px;text-align:center;font-size:12px;color:#6e7681;}
 .move-error{font-size:12px;color:#f85149;min-height:18px;margin-top:8px;}
+/* 跨源投递弹窗：左边来源、右边选目标，说明由服务器直接搬运 */
+.deliver-modal{max-width:520px;width:92vw;}
+.deliver-file{margin:6px 0 14px;font-size:13px;color:#c9c9c9;word-break:break-all;}
+.deliver-route{display:flex;align-items:center;gap:12px;padding:14px;border:1px solid #2a2a2a;border-radius:8px;background:#141414;margin-bottom:12px;}
+.deliver-end{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;}
+.deliver-cap{font-size:12px;color:#8c8c8c;}
+.deliver-from{font-size:14px;color:#e6e6e6;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.deliver-arrow{color:#8c8c8c;font-size:16px;flex:none;}
+.deliver-end .nsel{width:100%;}
+.deliver-end select{width:100%;}
+.deliver-keep{margin-bottom:8px;}
+.deliver-hint{margin-top:6px;}
+@media (max-width:480px){.deliver-route{flex-direction:column;align-items:stretch;}.deliver-arrow{transform:rotate(90deg);align-self:center;}}
   `);
 
   // ===== 动效系统 =====
@@ -1034,6 +1047,11 @@ html[data-display-mode="glass"] .card{
 }
 html[data-display-mode="glass"] .src-item,
 html[data-display-mode="glass"] .wd-path-row{background:rgba(255,255,255,calc(.025 * var(--glass-d)));border-color:rgba(255,255,255,.10);border-radius:10px;}
+html[data-display-mode="glass"] .deliver-route{background:rgba(255,255,255,calc(.03 * var(--glass-d)));border-color:rgba(255,255,255,.10);}
+html[data-display-mode="glass"] .deliver-file,
+html[data-display-mode="glass"] .deliver-from{color:#e6edf7;}
+html[data-display-mode="glass"] .deliver-cap,
+html[data-display-mode="glass"] .deliver-arrow{color:#cdd6e2;}
 html[data-display-mode="glass"] .user-table th,
 html[data-display-mode="glass"] .user-table td{border-bottom-color:rgba(255,255,255,.08);}
 html[data-display-mode="glass"] .user-table th{color:#cdd6e2;}
@@ -1536,7 +1554,6 @@ export function buildBodyHtml() {
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2l-2 2"/><circle cx="7.5" cy="15.5" r="5.5"/><path d="M11.5 11.5L19 4l3 3-3 3-2-2-2 2-2-2"/></svg>
       通行密钥登录
     </button>
-    <div class="login-error" id="loginError"></div>
   `);
   // 登录成功态：盖住表单区，显示对勾 + 方式 + 倒计时，2 秒后进首页
   b += block(String.raw`
@@ -1686,10 +1703,36 @@ export function buildBodyHtml() {
     <h3>移动到</h3>
     <div class="move-path" id="movePath"></div>
     <div class="move-list" id="moveFolderList"></div>
-    <div class="move-error" id="moveError"></div>
     <div class="modal-actions">
       <button class="btn btn-outline" id="moveCancelBtn">取消</button>
       <button class="btn btn-primary" id="moveConfirmBtn">移动到此处</button>
+    </div>
+  </div>
+</div>
+  `);
+
+  // 跨源投递 modal（管理员）：服务端把文件直接复制/移动到另一个存储源，不经过本机
+  b += block(String.raw`
+<div class="modal-overlay" id="deliverModal" style="display:none;">
+  <div class="modal deliver-modal">
+    <h3>跨源投递</h3>
+    <p class="deliver-file" id="deliverFileName"></p>
+    <div class="deliver-route">
+      <div class="deliver-end">
+        <span class="deliver-cap">来源存储源</span>
+        <span class="deliver-from" id="deliverFromName"></span>
+      </div>
+      <span class="deliver-arrow" aria-hidden="true">→</span>
+      <div class="deliver-end">
+        <label class="deliver-cap" for="deliverTo">投递到</label>
+        <div id="deliverTargetSlot"></div>
+      </div>
+    </div>
+    <label class="check-row deliver-keep"><input type="checkbox" id="deliverKeep" checked> 保留来源文件（取消勾选 = 移动）</label>
+    <p class="hint deliver-hint">由服务器直接把文件送到目标存储源，不经过当前设备；目标源已有同名文件时不会覆盖。</p>
+    <div class="modal-actions">
+      <button class="btn btn-outline" id="deliverCancelBtn">取消</button>
+      <button class="btn btn-primary" id="deliverConfirmBtn">开始投递</button>
     </div>
   </div>
 </div>
@@ -1783,7 +1826,6 @@ export function buildBodyHtml() {
             <div class="field"><label>密码</label><input type="password" id="newUserPassword" placeholder="至少 4 位"></div>
             <div class="btn-row">
               <button class="btn btn-primary btn-sm" id="addUserBtn">添加用户</button>
-              <span id="adminError" class="form-error"></span>
             </div>
           </div>
         </section>
@@ -1805,13 +1847,13 @@ export function buildBodyHtml() {
         <section class="settings-pane hidden" id="paneStorage">
           <div class="card">
             <h4>存储源</h4>
-            <p class="hint">用户、分享、文件索引这些「控制面」永远在 D1；这里管的是<b>文件字节</b>放在哪些源上。勾选「写入」的源会在每次上传时各写一份；已有文件按各自记录的源读取，改这里不会让旧文件失联。</p>
+            <p class="hint">用户、分享、文件索引这些「控制面」永远在 D1；这里管的是<b>文件字节</b>放在哪些源上。上传只会写入<b>主页当前显示的那个源</b>；已有文件按各自记录的源读取，改这里不会让旧文件失联。</p>
             <div id="storageSourceList" class="src-list"></div>
-            <p class="hint" style="margin-top:10px;">勾选框改的是<b>上传目标</b>（立刻保存）。右上角进度条旁边的选择器改的是<b>当前显示哪个源</b>。</p>
+            <p class="hint" style="margin-top:10px;">要换上传位置：用主页右上角进度条旁边的选择器切换当前显示源。想把已有文件搬到另一个源，可在文件上使用「跨源投递」——服务器直接搬运，不经过你的电脑。</p>
           </div>
           <div class="card" id="s3Card">
             <h4 id="s3FormTitle">添加 S3 存储源</h4>
-            <p class="hint">支持 AWS S3、R2 的 S3 端点、MinIO、Backblaze B2 等。密钥用 AES-GCM 加密后存进 D1，页面只回显打码后的 Access Key。<b>保存配置不会自动切换上传目标</b>，要生效请在上面勾选它。</p>
+            <p class="hint">支持 AWS S3、R2 的 S3 端点、MinIO、Backblaze B2 等。密钥用 AES-GCM 加密后存进 D1，页面只回显打码后的 Access Key。<b>保存配置不会自动切换当前显示源</b>，要使用它，请在主页右上角的选择器里切过去。</p>
             <div class="field"><label>名字（用于区分多个源）</label><input type="text" id="s3Name" maxlength="40" placeholder="例如：备份桶" autocomplete="off"></div>
             <div class="field"><label>Endpoint</label><input type="text" id="s3Endpoint" placeholder="https://xxx.r2.cloudflarestorage.com" autocomplete="off"></div>
             <div class="field-row">
@@ -1825,7 +1867,6 @@ export function buildBodyHtml() {
               <button class="btn btn-primary btn-sm" id="storageSaveBtn">保存存储源</button>
               <button class="btn btn-outline btn-sm" id="storageTestBtn">测试连接</button>
               <button class="btn btn-outline btn-sm hidden" id="storageCancelBtn">取消编辑</button>
-              <span id="storageMsg" class="form-msg"></span>
             </div>
           </div>
         </section>
@@ -1856,7 +1897,6 @@ export function buildBodyHtml() {
             <div class="field"><label>密码</label><input type="password" id="webdavPassword" maxlength="128" autocomplete="new-password" placeholder="留空 = 沿用已保存的密码"></div>
             <div class="btn-row">
               <button class="btn btn-primary btn-sm" id="webdavSaveBtn">保存 WebDAV 设置</button>
-              <span id="webdavMsg" class="form-msg"></span>
             </div>
           </div>
         </section>
@@ -1924,16 +1964,14 @@ export function buildBodyHtml() {
               <button class="btn btn-outline btn-sm" id="siteIconPickBtn">选择图片</button>
               <button class="btn btn-primary btn-sm" id="siteIconSaveBtn" style="display:none;">上传并应用</button>
               <button class="btn btn-outline btn-sm" id="siteIconResetBtn">恢复默认图标</button>
-              <span id="siteIconMsg" class="form-msg"></span>
             </div>
           </div>
           <div class="card">
             <div class="btn-row">
               <button class="btn btn-primary btn-sm" id="appearanceSaveBtn">保存</button>
               <button class="btn btn-outline btn-sm" id="appearanceResetBtn">恢复默认</button>
-              <span id="appearanceMsg" class="form-msg"></span>
             </div>
-            <p class="hint" style="margin-top:10px;">显示模式与玻璃厚度点一下即时生效并自动保存；主题色、标题、站点图标仍点「保存」后生效。其它已打开的标签页刷新后同步。</p>
+            <p class="hint" style="margin-top:10px;">显示模式、玻璃厚度与通知样式点一下即时生效并自动保存；主题色、标题、站点图标仍点「保存」后生效。其它已打开的标签页刷新后同步。</p>
           </div>
         </section>
 
@@ -1953,7 +1991,6 @@ export function buildBodyHtml() {
             <div class="btn-row">
               <button class="btn btn-primary btn-sm" id="hashGenBtn">生成并启用</button>
               <button class="btn btn-outline btn-sm hidden" id="hashRevertBtn">回退为明文校验</button>
-              <span id="hashGenError" class="form-error"></span>
             </div>
             <div id="hashGenApplied" class="hidden" style="margin-top:10px;font-size:12px;color:#3fb950;line-height:1.8;">
               ✓ 已启用哈希校验（存在 D1，环境变量 <code>ADMIN_PASSWORD_HASH</code> 仍优先于这里）
@@ -1985,7 +2022,6 @@ export function buildBodyHtml() {
             <div class="field"><label>名称（可选）</label><input type="text" id="passkeyLabel" maxlength="40" placeholder="如：我的小米手机"></div>
             <div class="btn-row">
               <button class="btn btn-primary btn-sm" id="passkeyRegisterBtn">注册此设备</button>
-              <span id="passkeyError" class="form-error"></span>
             </div>
           </div>
         </section>
@@ -2013,7 +2049,6 @@ export function buildBodyHtml() {
         <option value="0">永久有效</option>
       </select>
       <button class="btn btn-primary btn-sm" id="reqCreateBtn">生成请求链接</button>
-      <span id="reqError" style="color:#f85149;font-size:13px;margin-left:8px;"></span>
     </div>
     <div id="reqResult" style="margin-top:4px;"></div>
     <div id="reqList" style="max-height:300px;overflow-y:auto;"></div>
@@ -2068,6 +2103,7 @@ var MI_ICONS = {
   book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>',
   rename: '<path d="M17 3a2.828 2.828 0 114 4L7.5 20.5 2 22l1.5-5.5L17 3z"/>',
   move: '<polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 014-4h12"/>',
+  deliver: '<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 014-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 01-4 4H3"/>',
   del: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 01-2 2H7a2 2 0 01-2-2V6m3 0V4a2 2 0 012-2h4a2 2 0 012 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/>'
 };
 function menuIcon(name) {
@@ -2342,19 +2378,17 @@ function resetTurnstile() {
 function handleLogin() {
   var username = document.getElementById("loginUsername").value.trim();
   var password = document.getElementById("loginPassword").value;
-  var errEl = document.getElementById("loginError");
   var btn = document.getElementById("loginBtn");
-  if (!username || !password) { errEl.textContent = "请输入用户名和密码"; return; }
+  if (!username || !password) { showToast("请输入用户名和密码", "info"); return; }
   var wrap = document.getElementById("turnstileWrap");
   var tsToken = "";
   if (wrap) {
-    if (wrap.getAttribute("data-rendered") !== "1") { revealTurnstile(); errEl.textContent = "请完成人机验证"; return; }
+    if (wrap.getAttribute("data-rendered") !== "1") { revealTurnstile(); showToast("请完成人机验证", "info"); return; }
     tsToken = getTurnstileToken();
-    if (!tsToken) { errEl.textContent = "请完成人机验证"; return; }
+    if (!tsToken) { showToast("请完成人机验证", "info"); return; }
   }
   btn.disabled = true;
   btn.textContent = "登录中...";
-  errEl.textContent = "";
   fetch("/api/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2370,7 +2404,7 @@ function handleLogin() {
         document.getElementById("loginPassword").value = "";
         showLoginSuccess("密码");
       } else {
-        errEl.textContent = data.error || "登录失败";
+        showToast(data.error || "登录失败", "error");
         resetTurnstile();
   `);
   // 被限速时禁用按钮，避免用户反复点击
@@ -2379,7 +2413,7 @@ function handleLogin() {
       }
     })
     .catch(function(err) {
-      errEl.textContent = "网络错误: " + err.message;
+      showToast("网络错误: " + err.message, "error");
       resetTurnstile();
     })
     .finally(function() {
@@ -2424,9 +2458,7 @@ function passkeySupported() {
 }
 
 function passkeyLogin() {
-  var errEl = document.getElementById("loginError");
-  if (!passkeySupported()) { errEl.textContent = "当前浏览器不支持通行密钥"; return; }
-  errEl.textContent = "";
+  if (!passkeySupported()) { showToast("当前浏览器不支持通行密钥", "error"); return; }
   `);
   // 免用户名：不传 username，由系统弹出本机已注册的通行密钥供选择
   js += block(String.raw`
@@ -2436,7 +2468,7 @@ function passkeyLogin() {
     body: JSON.stringify({}),
     credentials: "same-origin"
   }).then(function(r) { return r.json(); }).then(function(data) {
-    if (!data.success) { errEl.textContent = data.error || "无法发起通行密钥登录"; return; }
+    if (!data.success) { showToast(data.error || "无法发起通行密钥登录", "error"); return; }
     var pk = data.publicKey;
     pk.challenge = b64urlToBuf(pk.challenge);
     if (pk.allowCredentials && pk.allowCredentials.length) {
@@ -2447,7 +2479,7 @@ function passkeyLogin() {
       delete pk.allowCredentials;
     }
     return navigator.credentials.get({ publicKey: pk }).then(function(cred) {
-      if (!cred) { errEl.textContent = "未选择通行密钥"; return; }
+      if (!cred) { showToast("未选择通行密钥", "info"); return; }
       var resp = cred.response;
       return fetch("/api/passkey/login/finish", {
         method: "POST",
@@ -2467,13 +2499,13 @@ function passkeyLogin() {
           currentRole = res.role;
           showLoginSuccess("通行密钥");
         } else {
-          errEl.textContent = res.error || "通行密钥登录失败";
+          showToast(res.error || "通行密钥登录失败", "error");
         }
       });
     });
   }).catch(function(err) {
     var m = err && err.name === "NotAllowedError" ? "已取消或无可用凭据（请先登录并注册本设备的通行密钥）" : (err && err.message ? err.message : err);
-    errEl.textContent = "通行密钥登录失败: " + m;
+    showToast("通行密钥登录失败: " + m, "error");
   });
 }
 
@@ -2505,19 +2537,17 @@ function renderPasskeyList(list) {
 }
 
 function registerPasskey() {
-  var errEl = document.getElementById("passkeyError");
   var label = document.getElementById("passkeyLabel").value.trim();
-  errEl.textContent = "";
-  if (!passkeySupported()) { errEl.textContent = "当前浏览器不支持通行密钥"; return; }
+  if (!passkeySupported()) { showToast("当前浏览器不支持通行密钥", "error"); return; }
   apiFetch("/api/passkey/register/begin", { method: "POST" })
     .then(function(r) { return r.json(); })
     .then(function(data) {
-      if (!data.success) { errEl.textContent = data.error || "无法开始注册"; return; }
+      if (!data.success) { showToast(data.error || "无法开始注册", "error"); return; }
       var pk = data.publicKey;
       pk.challenge = b64urlToBuf(pk.challenge);
       pk.user.id = b64urlToBuf(pk.user.id);
       return navigator.credentials.create({ publicKey: pk }).then(function(cred) {
-        if (!cred) { errEl.textContent = "注册被取消"; return; }
+        if (!cred) { showToast("注册被取消", "info"); return; }
         return fetch("/api/passkey/register/finish", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2535,13 +2565,13 @@ function registerPasskey() {
             document.getElementById("passkeyLabel").value = "";
             loadPasskeyList();
           } else {
-            errEl.textContent = res.error || "注册失败";
+            showToast(res.error || "注册失败", "error");
           }
         });
       });
     })
     .catch(function(err) {
-      errEl.textContent = "注册失败: " + (err && err.message ? err.message : err);
+      showToast("注册失败: " + (err && err.message ? err.message : err), "error");
     });
 }
 
@@ -2642,21 +2672,20 @@ function renderPasscodeForm(shareId, data) {
   html += '<p style="font-size:13px;color:#8c8c8c;margin-bottom:16px;">请输入分享者提供的提取码</p>';
   html += '<input type="text" id="sharePasscodeInput" maxlength="64" autocomplete="off" placeholder="提取码" style="width:100%;padding:10px 12px;background:#131313;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:15px;text-align:center;letter-spacing:2px;margin-bottom:12px;outline:none;">';
   html += '<button class="btn btn-primary" id="shareUnlockBtn" style="width:100%;justify-content:center;">打开分享</button>';
-  html += '<div id="sharePasscodeErr" style="color:#f85149;font-size:13px;margin-top:10px;min-height:18px;">' + (err ? escapeHtml(err) : "") + '</div>';
   html += '</div>';
   document.getElementById("detailContent").innerHTML = html;
   var input = document.getElementById("sharePasscodeInput");
   var btn = document.getElementById("shareUnlockBtn");
-  var errEl = document.getElementById("sharePasscodeErr");
+  if (err) showToast(err, "info");
   function submit() {
     var code = input.value.trim();
-    if (!code) { errEl.textContent = "请输入提取码"; return; }
+    if (!code) { showToast("请输入提取码", "info"); return; }
     btn.disabled = true; btn.textContent = "验证中...";
     fetch("/api/share/" + shareId + "/unlock", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ passcode: code }) })
       .then(function(r) { return r.json(); })
       .then(function(res) {
         if (res.success) { loadShareInfo(shareId); return; }
-        errEl.textContent = res.error || "提取码错误";
+        showToast(res.error || "提取码错误", "error");
   `);
   // 被限速时禁用按钮（res.lockedUntil 存在即为锁定）
   js += block(String.raw`
@@ -2664,7 +2693,7 @@ function renderPasscodeForm(shareId, data) {
         btn.disabled = false; btn.textContent = "打开分享";
         input.select();
       })
-      .catch(function() { errEl.textContent = "网络错误，请重试"; btn.disabled = false; btn.textContent = "打开分享"; });
+      .catch(function() { showToast("网络错误，请重试", "error"); btn.disabled = false; btn.textContent = "打开分享"; });
   }
   btn.addEventListener("click", submit);
   input.addEventListener("keydown", function(e) { if (e.key === "Enter") submit(); });
@@ -3526,6 +3555,9 @@ function renderDetailView(info, key, isShared) {
   if (isText && fileSize <= TEXT_PREVIEW_MAX) {
     html += '<button class="btn btn-outline" id="openTxtReaderBtn" type="button" style="margin-bottom:16px;margin-left:8px;" title="全屏阅读（字号 / 主题 / 章节目录 / 进度记忆）">' + menuIcon("book") + '阅读模式</button>';
   }
+  if (currentRole === "admin" && !isShared && info.src) {
+    html += '<button class="btn btn-outline" id="detailDeliverBtn" type="button" style="margin-bottom:16px;margin-left:8px;" title="由服务器把这个文件投递到另一个存储源，不经过本机">' + menuIcon("deliver") + '跨源投递</button>';
+  }
 
   // Share section (only for logged-in users viewing their own files)
   if (!isShared && currentUser && fileKey) {
@@ -3562,6 +3594,8 @@ function renderDetailView(info, key, isShared) {
   if (detailImg) detailImg.addEventListener("click", function() { openLightbox(previewUrl, fileName, !isShared && !!currentUser); });
   var txtReaderBtn = document.getElementById("openTxtReaderBtn");
   if (txtReaderBtn) txtReaderBtn.addEventListener("click", function() { openTxtReader(previewUrl, fileName, fileKey); });
+  var detailDeliverBtn = document.getElementById("detailDeliverBtn");
+  if (detailDeliverBtn) detailDeliverBtn.addEventListener("click", function() { openDeliverDialog(fileKey, info.src); });
   `);
   // HTML 预览：默认源码模式；切换单选按钮时重渲染
   js += block(String.raw`
@@ -3688,16 +3722,12 @@ function setupEventListeners() {
     var t = e.target;
     if (!t || t.name !== "displayMode") return;
     applyAppearance({ displayMode: t.value });
-    var msg = document.getElementById("appearanceMsg");
-    if (msg) { msg.textContent = ""; msg.className = "form-msg"; }
     queueGlassPrefsSave();
   });
   document.getElementById("notificationStyleSeg").addEventListener("change", function(e) {
     var t = e.target;
     if (!t || t.name !== "notificationStyle") return;
     applyAppearance({ notificationStyle: t.value });
-    var msg = document.getElementById("appearanceMsg");
-    if (msg) { msg.textContent = ""; msg.className = "form-msg"; }
     queueGlassPrefsSave();
     showToast(t.value === "island" ? "已切换为岛型模式" : "已切换为默认模式", "success");
   });
@@ -3706,8 +3736,6 @@ function setupEventListeners() {
   });
   document.getElementById("glassThickness").addEventListener("input", function() {
     applyAppearance({ glassThickness: Number(this.value) });
-    var msg = document.getElementById("appearanceMsg");
-    if (msg) { msg.textContent = ""; msg.className = "form-msg"; }
   });
   document.getElementById("glassThickness").addEventListener("change", function() {
     applyAppearance({ glassThickness: Number(this.value) });
@@ -3722,7 +3750,6 @@ function setupEventListeners() {
     var img = document.getElementById("siteIconPreview");
     if (img) img.src = URL.createObjectURL(f);
     document.getElementById("siteIconSaveBtn").style.display = "";
-    document.getElementById("siteIconMsg").textContent = "";
   });
   document.getElementById("siteIconSaveBtn").addEventListener("click", uploadSiteIcon);
   document.getElementById("siteIconResetBtn").addEventListener("click", resetSiteIcon);
@@ -3843,6 +3870,13 @@ function setupEventListeners() {
   document.getElementById("renameConfirmBtn").addEventListener("click", confirmRename);
   document.getElementById("moveCancelBtn").addEventListener("click", hideMoveDialog);
   document.getElementById("moveConfirmBtn").addEventListener("click", confirmMove);
+  document.getElementById("deliverCancelBtn").addEventListener("click", hideDeliverDialog);
+  document.getElementById("deliverConfirmBtn").addEventListener("click", confirmDeliverFile);
+  document.addEventListener("keydown", function(e) {
+    if (e.key !== "Escape") return;
+    var ov = document.getElementById("deliverModal");
+    if (ov && ov.style.display !== "none") hideDeliverDialog();
+  });
   document.getElementById("movePath").addEventListener("click", function(e) {
     var a = e.target.closest("a[data-jump]");
     if (!a) return;
@@ -3972,7 +4006,7 @@ function loadSettings() {
     .catch(function() {});
 }
 function renderStoragePane(st) {
-  storageSettings = st || { sources: [], uploadTo: [], viewSrc: "r2" };
+  storageSettings = st || { sources: [], viewSrc: "r2" };
   renderStorageSourceList();
   if (!editingSourceId) resetS3Form();
 }
@@ -4014,7 +4048,6 @@ function renderStorageSourceList() {
   if (!box) return;
   var st = storageSettings || {};
   var srcs = st.sources || [];
-  var targets = st.uploadTo || [];
   if (!srcs.length) {
     box.innerHTML = '<div class="src-empty">正在读取…</div>';
     return;
@@ -4022,7 +4055,6 @@ function renderStorageSourceList() {
   var html = "";
   for (var i = 0; i < srcs.length; i++) {
     var s = srcs[i];
-    var isTarget = targets.indexOf(s.id) >= 0;
     var usable = s.usable !== false;
     var prov = storageProviderInfo(s);
     var bits = [];
@@ -4032,11 +4064,6 @@ function renderStorageSourceList() {
       if (s.bucket) bits.push(s.bucket);
     }
     html += '<div class="src-item">' +
-      '<label class="src-check" title="勾选后新上传会写入这个源">' +
-        '<input type="checkbox" class="src-target-cb" data-src="' + escapeAttr(s.id) + '"' +
-          (isTarget ? " checked" : "") + (usable ? "" : " disabled") + '>' +
-        '写入' +
-      '</label>' +
       '<div class="src-main">' +
         '<div class="src-name">' + escapeHtml(s.name || s.id) +
           '<span class="src-badge">' + (s.type === "r2" ? "内置 R2" : "S3") + '</span>' +
@@ -4066,10 +4093,8 @@ function storageSourceById(id) {
 }
 
 function settingsMsg(text, cls) {
-  var el = document.getElementById("storageMsg");
-  if (!el) return;
-  el.textContent = text;
-  el.className = "form-msg " + (cls || "");
+  if (!text) return;
+  showToast(String(text), cls === "bad" ? "error" : (cls === "ok" ? "success" : "info"));
 }
 
 function resetS3Form() {
@@ -4143,9 +4168,7 @@ function saveStorageSettings() {
     .then(function(res) {
       if (res.status !== 200) throw new Error(res.data.error || "保存失败");
       var nm = (res.data.source && res.data.source.name) || "存储源";
-      // 「保存配置」和「切写入源」是两件事，提示必须分清楚
-      settingsMsg("已保存配置：" + nm + "。它是上传目标：" +
-        ((res.data.uploadTo || []).indexOf(res.data.source.id) >= 0 ? "是" : "否（要生效请勾上左侧「写入」）"), "ok");
+      settingsMsg("已保存存储源：" + nm + "。要上传到这里，请在主页右上角切换到它。", "ok");
       resetS3Form();
       loadSettings();
       loadStorage({ fresh: true, restart: true });
@@ -4171,35 +4194,6 @@ function deleteStorageSource(id) {
       loadStorage({ fresh: true, restart: true });
     })
     .catch(function(e) { settingsMsg(e.message || "删除失败", "bad"); });
-}
-
-// 勾选/取消「写入」：立刻保存上传目标
-function toggleStorageTarget(id, on) {
-  var targets = ((storageSettings && storageSettings.uploadTo) || []).slice();
-  var i = targets.indexOf(id);
-  if (on && i < 0) targets.push(id);
-  if (!on && i >= 0) targets.splice(i, 1);
-  if (!targets.length) {
-    settingsMsg("至少要留一个上传目标", "bad");
-    renderStorageSourceList();   // 把复选框状态还原
-    return;
-  }
-  settingsMsg("切换写入源…");
-  postStorageSetting({ action: "set-targets", uploadTo: targets })
-    .then(function(res) {
-      if (res.status !== 200) throw new Error(res.data.error || "保存失败");
-      var names = (res.data.uploadTo || []).map(function(x) {
-        var s = storageSourceById(x);
-        return s ? (s.name || x) : x;
-      });
-      settingsMsg("已切换写入源：" + names.join("、") + "（新上传会同时写入这些源）", "ok");
-      loadSettings();
-      loadStorage({ fresh: true, restart: true });
-    })
-    .catch(function(e) {
-      settingsMsg(e.message || "保存失败", "bad");
-      renderStorageSourceList();
-    });
 }
 
 function testStorageConnection() {
@@ -4237,11 +4231,6 @@ function testStorageConnection() {
     if (!edit) return;
     if (t.classList.contains("src-edit")) { editStorageSource(edit); return; }
     if (t.classList.contains("src-del")) { deleteStorageSource(edit); return; }
-  });
-  list.addEventListener("change", function(ev) {
-    var t = ev.target;
-    if (!t || !t.classList || !t.classList.contains("src-target-cb")) return;
-    toggleStorageTarget(t.getAttribute("data-src"), t.checked);
   });
   var saveBtn = document.getElementById("storageSaveBtn");
   if (saveBtn) saveBtn.addEventListener("click", saveStorageSettings);
@@ -4380,25 +4369,20 @@ function renderAppearancePane() {
   syncGlassThicknessRow(a.displayMode === "glass" ? "glass" : "default");
   syncGlassThicknessUI(typeof a.glassThickness === "number" ? a.glassThickness : APPEARANCE_DEFAULT.glassThickness);
   markAccentDots(a.accent);
-  var msg = document.getElementById("appearanceMsg");
-  if (msg) msg.textContent = "";
   // 站点图标：有自定义就带版本号，没有就取默认（带时间戳，避免被浏览器缓存住旧图）
   var iconVer = a.icon || "";
   var pv = document.getElementById("siteIconPreview");
   if (pv) pv.src = "/favicon?t=" + Date.now() + (iconVer ? "&v=" + encodeURIComponent(iconVer) : "");
   var iconSave = document.getElementById("siteIconSaveBtn");
   if (iconSave) iconSave.style.display = "none";
-  var iconMsg = document.getElementById("siteIconMsg");
-  if (iconMsg) { iconMsg.textContent = ""; iconMsg.className = "form-msg"; }
 }
 
 function uploadSiteIcon() {
   var input = document.getElementById("siteIconFile");
   var file = input && input.files && input.files[0];
-  var msg = document.getElementById("siteIconMsg");
   var btn = document.getElementById("siteIconSaveBtn");
   if (!file) return;
-  if (msg) { msg.textContent = "上传中…"; msg.className = "form-msg"; }
+  showToast("正在上传站点图标…", "info");
   if (btn) btn.disabled = true;
   fetch("/api/admin/appearance/icon", {
     method: "POST", credentials: "same-origin",
@@ -4409,25 +4393,25 @@ function uploadSiteIcon() {
     .then(function(res) {
       if (res.status !== 200) throw new Error(res.data.error || "上传失败");
       // 图标是服务端拼进 HTML 的，刷新一次最省事
-      location.reload();
+      showToast("站点图标已更新", "success");
+      setTimeout(function() { location.reload(); }, 550);
     })
     .catch(function(e) {
-      if (msg) { msg.textContent = e.message || "上传失败"; msg.className = "form-msg bad"; }
+      showToast(e.message || "上传失败", "error");
       if (btn) btn.disabled = false;
     });
 }
 
 function resetSiteIcon() {
   if (!confirm("恢复默认图标？")) return;
-  var msg = document.getElementById("siteIconMsg");
   fetch("/api/admin/appearance/icon", { method: "DELETE", credentials: "same-origin" })
     .then(function(r) { return r.json(); })
     .then(function(d) {
-      if (d.success) location.reload();
-      else if (msg) { msg.textContent = d.error || "操作失败"; msg.className = "form-msg bad"; }
+      if (d.success) { showToast("已恢复默认图标", "success"); setTimeout(function() { location.reload(); }, 550); }
+      else showToast(d.error || "操作失败", "error");
     })
     .catch(function(e) {
-      if (msg) { msg.textContent = "网络错误：" + e.message; msg.className = "form-msg bad"; }
+      showToast("网络错误：" + e.message, "error");
     });
 }
 
@@ -4449,12 +4433,10 @@ function readAppearanceInputs() {
 }
 
 function saveAppearanceSettings() {
-  var msg = document.getElementById("appearanceMsg");
   var btn = document.getElementById("appearanceSaveBtn");
   var body = readAppearanceInputs();
-  if (!/^#[0-9a-f]{6}$/.test(body.accent)) { msg.textContent = "颜色要写成 #RRGGBB"; return; }
-  if (!body.title) { msg.textContent = "标题不能为空"; return; }
-  msg.textContent = ""; msg.className = "form-msg";
+  if (!/^#[0-9a-f]{6}$/.test(body.accent)) { showToast("颜色要写成 #RRGGBB", "error"); return; }
+  if (!body.title) { showToast("标题不能为空", "error"); return; }
   btn.disabled = true; btn.textContent = "保存中...";
   fetch("/api/admin/appearance", {
     method: "POST", credentials: "same-origin", cache: "no-store",
@@ -4467,10 +4449,9 @@ function saveAppearanceSettings() {
       if (!settingsCache) settingsCache = {};
       settingsCache.appearance = data.appearance;
       applyAppearance(data.appearance);
-      msg.textContent = "已保存"; msg.className = "form-msg ok";
       showToast("外观已保存", "success");
     })
-    .catch(function(err) { msg.textContent = err.message || "保存失败"; msg.className = "form-msg bad"; })
+    .catch(function(err) { showToast(err.message || "保存失败", "error"); })
     .then(function() { btn.disabled = false; btn.textContent = "保存"; });
 }
 
@@ -4499,7 +4480,6 @@ function queueGlassPrefsSave() {
   glassPrefsQueued = false;
   glassPrefsSaving = true;
   var desired = currentGlassPrefs();
-  var msg = document.getElementById("appearanceMsg");
   fetch("/api/admin/appearance/prefs", {
     method: "POST", credentials: "same-origin", cache: "no-store",
     headers: { "Content-Type": "application/json" },
@@ -4514,10 +4494,9 @@ function queueGlassPrefsSave() {
       if (now.displayMode === desired.displayMode && now.glassThickness === desired.glassThickness && now.notificationStyle === desired.notificationStyle) {
         applyAppearance({ displayMode: data.appearance.displayMode, glassThickness: data.appearance.glassThickness, notificationStyle: data.appearance.notificationStyle });
       }
-      if (msg) { msg.textContent = "已自动保存"; msg.className = "form-msg ok"; }
     })
     .catch(function(err) {
-      if (msg) { msg.textContent = err.message || "保存失败"; msg.className = "form-msg bad"; }
+      showToast(err.message || "保存失败", "error");
     })
     .then(function() {
       glassPrefsSaving = false;
@@ -4608,8 +4587,6 @@ function renderWebdavPane() {
   if (un) un.value = wd.username || "";
   var pw = document.getElementById("webdavPassword");
   if (pw) { pw.value = ""; pw.placeholder = wd.hasPassword ? "留空 = 沿用已保存的密码" : "未设置自定义密码"; }
-  var msg = document.getElementById("webdavMsg");
-  if (msg) { msg.textContent = ""; msg.className = "form-msg"; }
 }
 
 function webdavRowBadges() {
@@ -4640,11 +4617,8 @@ function collectWebdavPayload() {
 }
 
 function saveWebdavSettings() {
-  var msg = document.getElementById("webdavMsg");
   var btn = document.getElementById("webdavSaveBtn");
   var body = collectWebdavPayload();
-  msg.textContent = "";
-  msg.className = "form-msg";
   btn.disabled = true;
   fetch("/api/admin/settings/webdav", {
     method: "POST", credentials: "same-origin", cache: "no-store",
@@ -4657,13 +4631,10 @@ function saveWebdavSettings() {
       if (!settingsCache) settingsCache = {};
       settingsCache.webdav = res.data.webdav;
       renderWebdavPane();
-      msg.textContent = "已保存";
-      msg.className = "form-msg ok";
       showToast("WebDAV 设置已保存", "success");
     })
     .catch(function(e) {
-      msg.textContent = e.message || "保存失败";
-      msg.className = "form-msg bad";
+      showToast(e.message || "保存失败", "error");
     })
     .then(function() { btn.disabled = false; });
 }
@@ -4695,9 +4666,7 @@ function applyAdminHashState(source) {
   renderSecurityStatus(adminSecurity);
 }
 function onGenerateAdminHash() {
-  var errEl = document.getElementById("hashGenError");
   var btn = document.getElementById("hashGenBtn");
-  errEl.textContent = "";
   btn.disabled = true; btn.textContent = "生成中...";
   fetch("/api/admin/hash-password", {
     method: "POST", credentials: "same-origin", cache: "no-store",
@@ -4714,12 +4683,10 @@ function onGenerateAdminHash() {
         showToast("已启用哈希校验（立即生效）", "success");
       }
     })
-    .catch(function(err) { errEl.textContent = err.message || "生成失败"; })
+    .catch(function(err) { showToast(err.message || "生成失败", "error"); })
     .then(function() { btn.disabled = false; btn.textContent = "生成并启用"; });
 }
 function revertAdminHash() {
-  var errEl = document.getElementById("hashGenError");
-  errEl.textContent = "";
   fetch("/api/admin/hash-password", {
     method: "POST", credentials: "same-origin", cache: "no-store",
     headers: { "Content-Type": "application/json" },
@@ -4732,7 +4699,7 @@ function revertAdminHash() {
       document.getElementById("hashGenResult").classList.add("hidden");
       showToast("已回退为明文校验", "success");
     })
-    .catch(function(err) { errEl.textContent = err.message || "回退失败"; });
+    .catch(function(err) { showToast(err.message || "回退失败", "error"); });
 }
 function copyGeneratedHash() {
   var el = document.getElementById("hashGenValue");
@@ -4790,12 +4757,10 @@ function createRequestLink() {
   var title = document.getElementById("reqTitle").value.trim();
   var folder = document.getElementById("reqFolder").value.trim();
   var expiry = document.getElementById("reqExpiry").value;
-  var errEl = document.getElementById("reqError");
-  errEl.textContent = "";
   apiFetch("/api/request", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title: title, targetPrefix: folder, expireHours: parseInt(expiry) || 0, customId: (document.getElementById("reqCustomId") || {}).value || "" })
+    body: JSON.stringify({ title: title, targetPrefix: folder, expireHours: parseInt(expiry) || 0, customId: (document.getElementById("reqCustomId") || {}).value || "", src: storageSrc })
   })
     .then(function(r) { return r.json(); })
     .then(function(data) {
@@ -4810,10 +4775,10 @@ function createRequestLink() {
         showToast("请求链接已生成", "success");
         loadRequestList();
       } else {
-        errEl.textContent = data.error || "创建失败";
+        showToast(data.error || "创建失败", "error");
       }
     })
-    .catch(function(err) { errEl.textContent = "网络错误: " + err.message; });
+    .catch(function(err) { showToast("网络错误: " + err.message, "error"); });
 }
 
 function copyRequestLink(inputId) {
@@ -4834,7 +4799,7 @@ function loadUserList() {
       renderUserTable(data.users || []);
     })
     .catch(function(err) {
-      document.getElementById("adminError").textContent = "加载失败: " + err.message;
+      showToast("加载失败: " + err.message, "error");
     });
 }
   `);
@@ -4866,10 +4831,8 @@ function renderUserTable(users) {
 function handleAddUser() {
   var username = document.getElementById("newUsername").value.trim();
   var password = document.getElementById("newUserPassword").value;
-  var errEl = document.getElementById("adminError");
-  errEl.textContent = "";
-  if (!username || !password) { errEl.textContent = "请填写用户名和密码"; return; }
-  if (password.length < 4) { errEl.textContent = "密码至少4位"; return; }
+  if (!username || !password) { showToast("请填写用户名和密码", "info"); return; }
+  if (password.length < 4) { showToast("密码至少4位", "info"); return; }
   fetch("/api/admin/users", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -4884,11 +4847,11 @@ function handleAddUser() {
         document.getElementById("newUserPassword").value = "";
         loadUserList();
       } else {
-        errEl.textContent = data.error || "添加失败";
+        showToast(data.error || "添加失败", "error");
       }
     })
     .catch(function(err) {
-      errEl.textContent = "网络错误: " + err.message;
+      showToast("网络错误: " + err.message, "error");
     });
 }
   `);
@@ -5186,6 +5149,7 @@ function setupDelegatedActions() {
     if (act === "open") { loadFiles(key); }
     else if (act === "rename") { showRenameModal(key, isFolder, "rename"); }
     else if (act === "move") { openMoveDialog(key, isFolder); }
+    else if (act === "deliver") { openDeliverDialog(key, row2.getAttribute("data-src") || storageSrc); }
     else if (act === "delete") { deleteFile(key, isFolder); }
     else if (act === "preview") showDetailView(key, false);
   });
@@ -5224,6 +5188,7 @@ function setupDelegatedActions() {
     if (act === "open") loadFiles(t.key);
     else if (act === "rename") showRenameModal(t.key, t.isFolder, "rename");
     else if (act === "move") openMoveDialog(t.key, t.isFolder);
+    else if (act === "deliver") { var dit = findItem(t.key); openDeliverDialog(t.key, (dit && dit.src) || storageSrc); }
     else if (act === "delete") deleteFile(t.key, t.isFolder);
     else if (act === "preview") showDetailView(t.key, false);
   });
@@ -5456,6 +5421,8 @@ function loadStorage(opts) {
   apiFetch(url)
     .then(function(r) { return r.json(); })
     .then(function(data) {
+      // 本地记的源可能已被删：以服务端确认的当前源为准，后面的上传才不会带着失效的 src
+      if (data.current && data.current !== storageSrc) setStorageSource(data.current);
       if (data.sources) renderStorageSources(data.sources, data.current || storageSrc);
       // 上传期间进度条归上传用，这里不抢
       if (barMode !== "storage") return;
@@ -6007,6 +5974,7 @@ function uploadSmallFiles(fileList, prefix) {
     formData.append("file", fileList[i]);
   }
   if (prefix) formData.append("prefix", prefix);
+  formData.append("src", storageSrc);   // 上传到主页当前显示的那个存储源
 
   beginUploadBar();
   setUploadBarTitle("正在上传 " + fileList.length + " 个文件");
@@ -6070,7 +6038,7 @@ function uploadLargeFiles(list, idx, prefix) {
 var MPU_PREFIX = "mpu:";
 
 function mpuKeyOf(file, prefix) {
-  return MPU_PREFIX + (prefix || "") + "|" + file.name + "|" + file.size + "|" + (file.lastModified || 0);
+  return MPU_PREFIX + (prefix || "") + "|" + file.name + "|" + file.size + "|" + (file.lastModified || 0) + "|" + storageSrc;
 }
 function mpuRead(k) { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } }
 function mpuWrite(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
@@ -6110,7 +6078,7 @@ function uploadFileMultipart(file, prefix) {
     return apiFetch("/api/upload/multipart/init", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ fileName: file.name, prefix: prefix || "", contentType: file.type || "application/octet-stream" })
+      body: JSON.stringify({ fileName: file.name, prefix: prefix || "", contentType: file.type || "application/octet-stream", src: storageSrc })
     }).then(function (r) { return r.json(); }).then(function (data) {
       if (!data.success) throw new Error(data.error || "初始化失败");
       state = { key: data.key, uploadId: data.uploadId, done: {} };
@@ -6249,7 +6217,7 @@ function createFolder() {
   apiFetch("/api/mkdir", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: name, prefix: currentPrefix })
+    body: JSON.stringify({ name: name, prefix: currentPrefix, src: storageSrc })
   })
     .then(function(r) { return r.json(); })
     .then(function(data) {
@@ -6338,7 +6306,6 @@ var movePickerPath = "";
 function openMoveDialog(key, isFolder) {
   moveTarget = { key: key, isFolder: isFolder };
   movePickerPath = currentPrefix || "";
-  document.getElementById("moveError").textContent = "";
   openModalOverlay(document.getElementById("moveModal"));
   loadMoveFolders();
 }
@@ -6370,8 +6337,7 @@ function renderMovePath() {
 function loadMoveFolders() {
   renderMovePath();
   var list = document.getElementById("moveFolderList");
-  var err = document.getElementById("moveError");
-  err.textContent = movePathBlocked(movePickerPath) ? "不能移动到自身或其内部" : "";
+  if (movePathBlocked(movePickerPath)) showToast("不能移动到自身或其内部", "info");
   list.innerHTML = '<div class="move-empty">加载中…</div>';
   var prefix = movePickerPath;
   apiFetch("/api/files?prefix=" + encodeURIComponent(prefix) + "&limit=500")
@@ -6401,13 +6367,94 @@ function loadMoveFolders() {
 
 function confirmMove() {
   if (!moveTarget) return;
-  var err = document.getElementById("moveError");
-  if (movePathBlocked(movePickerPath)) { err.textContent = "不能移动到自身或其内部"; return; }
+  if (movePathBlocked(movePickerPath)) { showToast("不能移动到自身或其内部", "info"); return; }
   var t = moveTarget;
   var newKey = movePickerPath + baseNameOf(t.key, t.isFolder) + (t.isFolder ? "/" : "");
-  if (newKey === t.key) { err.textContent = "已经在这个目录里了"; return; }
+  if (newKey === t.key) { showToast("已经在这个目录里了", "info"); return; }
   hideMoveDialog();
   callMove(t.key, newKey, t.isFolder, 0);
+}
+
+// ===== 跨源投递（管理员）：服务端直接复制 / 移动，不经过本机 =====
+var deliverState = null;
+
+function hideDeliverDialog() {
+  deliverState = null;
+  closeModalOverlay(document.getElementById("deliverModal"));
+}
+
+function openDeliverDialog(key, fromSrc) {
+  if (currentRole !== "admin") return;
+  if (!key) return;
+  if (key.slice(-1) === "/") { showToast("跨源投递目前只支持单个文件", "info"); return; }
+  fetch("/api/admin/settings", { credentials: "same-origin", cache: "no-store" })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      if (!data || !data.storage) throw new Error("读取存储源失败");
+      settingsCache = data;
+      storageSettings = data.storage;
+      var sources = data.storage.sources || [];
+      var fromId = fromSrc || storageSrc;
+      var fromS = null, opts = [];
+      for (var i = 0; i < sources.length; i++) {
+        if (sources[i].id === fromId) fromS = sources[i];
+        else if (sources[i].usable !== false) opts.push(sources[i]);
+      }
+      if (!fromS) { showToast("找不到来源存储源，请刷新列表后重试", "error"); return; }
+      if (!opts.length) { showToast("没有其他可用的存储源，请先在设置里添加", "info"); return; }
+      deliverState = { key: key, from: fromId };
+      document.getElementById("deliverFileName").textContent = key;
+      document.getElementById("deliverFromName").textContent = fromS.name || fromId;
+      var slot = document.getElementById("deliverTargetSlot");
+      var html = '<select id="deliverTo" aria-label="目标存储源">';
+      for (var j = 0; j < opts.length; j++) {
+        html += '<option value="' + escapeAttr(opts[j].id) + '">' + escapeHtml(opts[j].name || opts[j].id) + '</option>';
+      }
+      html += '</select>';
+      slot.innerHTML = html;
+      enhanceSelects(slot);
+      document.getElementById("deliverKeep").checked = true;
+      var btn = document.getElementById("deliverConfirmBtn");
+      btn.disabled = false;
+      btn.textContent = "开始投递";
+      openModalOverlay(document.getElementById("deliverModal"));
+    })
+    .catch(function(e) { showToast((e && e.message) || "读取存储源失败", "error"); });
+}
+
+function confirmDeliverFile() {
+  if (!deliverState) return;
+  var sel = document.getElementById("deliverTo");
+  var to = sel ? sel.value : "";
+  if (!to) { showToast("请选择目标存储源", "error"); return; }
+  var keep = document.getElementById("deliverKeep").checked;
+  var btn = document.getElementById("deliverConfirmBtn");
+  var state = deliverState;
+  btn.disabled = true;
+  btn.textContent = "投递中…";
+  var targetName = to;
+  var sources = (settingsCache && settingsCache.storage && settingsCache.storage.sources) || [];
+  for (var i = 0; i < sources.length; i++) if (sources[i].id === to) targetName = sources[i].name || to;
+  apiFetch("/api/file/deliver", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ key: state.key, from: state.from, to: to, move: !keep })
+  })
+    .then(function(r) { return r.json().then(function(d) { return { status: r.status, data: d }; }); })
+    .then(function(res) {
+      if (res.status !== 200 || !res.data.success) throw new Error((res.data && res.data.error) || "投递失败");
+      hideDeliverDialog();
+      showToast((keep ? "已投递到 " : "已移动到 ") + targetName, "success");
+      loadFiles(currentPrefix);
+      loadStorage({ fresh: true, restart: true });
+      var adminModal = document.getElementById("adminModal");
+      if (adminModal && adminModal.style.display !== "none") loadSettings();
+    })
+    .catch(function(e) {
+      btn.disabled = false;
+      btn.textContent = "开始投递";
+      showToast((e && e.message) || "投递失败", "error");
+    });
 }
   `);
 
@@ -6860,7 +6907,7 @@ function confirmFolderUpload() {
       apiFetch("/api/mkdir", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: dp, prefix: dest })
+        body: JSON.stringify({ name: dp, prefix: dest, src: storageSrc })
       }).then(function(r) {
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.json();
@@ -6963,6 +7010,9 @@ function renderFileRow(item, isFolder, idx) {
   if (canModify(item)) {
     actions += '<button class="btn btn-outline btn-sm m-only" data-action="rename">' + menuIcon("rename") + '重命名</button>';
     actions += '<button class="btn btn-outline btn-sm m-only" data-action="move">' + menuIcon("move") + '移动</button>';
+  }
+  if (currentRole === "admin" && !isFolder) {
+    actions += '<button class="btn btn-outline btn-sm m-only" data-action="deliver">' + menuIcon("deliver") + '跨源投递</button>';
   }
   `);
   // 删除：管理员可删全部；普通用户可删自己的文件
@@ -7069,6 +7119,9 @@ function showContextMenu(e, key, isFolder) {
     html += '<div class="divider"></div>';
     html += '<div class="menu-item" data-ctx="rename">' + menuIcon("rename") + '重命名</div>';
     html += '<div class="menu-item" data-ctx="move">' + menuIcon("move") + '移动到...</div>';
+  }
+  if (currentRole === "admin" && !isFolder) {
+    html += '<div class="menu-item" data-ctx="deliver">' + menuIcon("deliver") + '跨源投递...</div>';
   }
   `);
   // 删除：管理员或文件所有者

@@ -3,7 +3,7 @@
 
 import { isInternalKey, jsonResponse, sanitizeFileName } from './util.js';
 import { R2_SOURCE_ID, pickSource, storageProviderInfo } from './storage-config.js';
-import { loadFileMeta, getFileMeta, upsertFileMeta, deleteFileMeta, renameFileMeta, loadStorageMeta, addStorageBytes, saveStorageMeta, canAccessEntry, canAccessFile, loadStorageSettings, fixupSharesForMove } from './db.js';
+import { loadFileMeta, getFileMeta, upsertFileMeta, deleteFileMeta, renameFileMeta, loadStorageMeta, addStorageBytes, saveStorageMeta, canAccessEntry, canAccessFile, loadStorageSettings, fixupSharesForMove, reassignSharesSource } from './db.js';
 import { dataBucketFor, bucketForKey, uploadTargets, listData, saveMpuSidecar, loadMpuSidecar, saveMpuPart, loadMpuParts, deleteMpuParts, deleteMpuSidecar, serveR2Object, resolveRequestedSource } from './storage.js';
 
 // ============ 公开文件 API（无需登录） ============
@@ -192,17 +192,20 @@ export async function handleSearchFiles(request, env, session) {
   return jsonResponse({ query: raw, src: src, results: results, scanned: scanned, truncated: truncated });
 }
 
-// 上传文件（写入 uploadTo 里的**每一个**源，各源各一条元数据记录）
+// 上传文件：只写当前显示的那个源（formData.src；缺省用服务端 viewSrc），不再多目标复制
 export async function handleUpload(request, env, session) {
   const formData = await request.formData();
   const files = formData.getAll('file');
   const prefix = formData.get('prefix') || '';
+  const wantedSrc = formData.get('src') || '';
 
   if (!files || files.length === 0) {
     return jsonResponse({ error: 'No file provided' }, 400);
   }
 
-  const targets = await uploadTargets(env);
+  let targets;
+  try { targets = await uploadTargets(env, wantedSrc); }
+  catch (e) { return jsonResponse({ error: e.message || '存储源不可用' }, 400); }
   const store = await loadStorageMeta(env);
   const uploaded = [];
   for (let i = 0; i < files.length; i++) {
@@ -213,8 +216,7 @@ export async function handleUpload(request, env, session) {
     const key = prefix ? prefix.replace(/\/$/, '') + '/' + fileName : fileName;
     if (isInternalKey(key)) continue;
 
-    // 多目标要写同一份字节：流只能消费一次，所以先整体读进内存再逐源 put。
-    // 普通上传本来就受 100MB 请求体限制，单文件缓冲可接受（逐个文件处理，峰值不超过一个文件）。
+    // 普通上传本来就受请求体大小限制，单文件缓冲可接受（逐个文件处理，峰值不超过一个文件）。
     const bytes = await f.arrayBuffer();
     const wroteSrcs = [];
     for (let t = 0; t < targets.length; t++) {
@@ -243,7 +245,7 @@ export async function handleUpload(request, env, session) {
   return jsonResponse({ success: true, uploaded: uploaded });
 }
 
-// ============ 大文件分片上传（R2 multipart API） ============
+// ============ 大文件分片上传（R2 / S3 multipart API） ============
 // Workers 免费计划单次 POST 请求体上限 ~100MB，分片绕开此限制。
 // R2 原生支持 multipart upload：init → part(×N) → complete。
 // 每片 50MB，R2 最多 10000 片（理论 ~500GB 单文件）。
@@ -254,6 +256,7 @@ export async function handleMultipartInit(request, env, session) {
   const prefix = (body.prefix || '').replace(/\/$/, '');
   const fileName = (body.fileName || '').trim();
   const contentType = body.contentType || 'application/octet-stream';
+  const wantedSrc = body.src || '';
 
   if (!fileName) return jsonResponse({ error: '缺少文件名称' }, 400);
   if (/[\\:*?"<>|]/.test(fileName)) return jsonResponse({ error: '文件名包含非法字符' }, 400);
@@ -261,8 +264,10 @@ export async function handleMultipartInit(request, env, session) {
   const key = prefix ? prefix + '/' + fileName : fileName;
   if (isInternalKey(key)) return jsonResponse({ error: '不能上传到系统路径' }, 403);
 
-  // 每个上传目标各建一个 multipart 会话，各自的 uploadId + 旁路记录（记 src）
-  const targets = await uploadTargets(env);
+  // 只给当前显示的那个源建一个 multipart 会话（uploadId + 旁路记录记住 src）
+  let targets;
+  try { targets = await uploadTargets(env, wantedSrc); }
+  catch (e) { return jsonResponse({ error: e.message || '存储源不可用' }, 400); }
   const created = [];
   try {
     for (let t = 0; t < targets.length; t++) {
@@ -572,6 +577,7 @@ export async function handleMkdir(request, env) {
   const body = await request.json().catch(function() { return {}; });
   const rawName = body.name || '';
   const prefix = body.prefix || '';
+  const wantedSrc = body.src || '';
 
   if (!rawName) return jsonResponse({ error: 'Folder name required' }, 400);
 
@@ -582,9 +588,10 @@ export async function handleMkdir(request, env) {
   if (isInternalKey(key)) {
     return jsonResponse({ error: '不能在此路径创建文件夹' }, 403);
   }
-  // 目录占位对象写到每个上传目标：这样每个源的视图里都能看到这个空目录
-  // （列表里的目录来自 delimitedPrefixes，空目录只能靠占位对象）
-  const mkTargets = await uploadTargets(env);
+  // 目录占位对象只写到当前显示（即将上传）的那个源；空目录靠占位对象显现
+  let mkTargets;
+  try { mkTargets = await uploadTargets(env, wantedSrc); }
+  catch (e) { return jsonResponse({ error: e.message || '存储源不可用' }, 400); }
   for (let i = 0; i < mkTargets.length; i++) {
     await mkTargets[i].bucket.put(key, new Uint8Array(0), {
       httpMetadata: { contentType: 'application/x-directory' }
@@ -731,5 +738,92 @@ export async function handleMove(request, env, session) {
 
   return jsonResponse({
     success: true, done: true, oldKey: oldKey, newKey: newKey, srcs: movedSrcs
+  });
+}
+
+// 跨源投递（仅管理员）：把一个存储源上的文件在服务端直接复制到另一个源，不经过用户设备。
+// body: { key, from, to, move? }  move=false/缺省 → 保留来源副本；move=true → 复制成功后删除来源副本。
+// 只支持单个文件（folder 需要递归、分批和断点续传，不在本接口范围内）。
+export async function handleDeliverFile(request, env, session) {
+  if (!session || session.role !== 'admin') {
+    return jsonResponse({ error: '仅管理员可跨源投递文件', code: 'FORBIDDEN' }, 403);
+  }
+  const body = await request.json().catch(function() { return {}; });
+  const key = String(body.key || '').trim();
+  const from = String(body.from || '').trim();
+  const to = String(body.to || '').trim();
+  const move = body.move === true;
+
+  if (!key) return jsonResponse({ error: '缺少文件路径' }, 400);
+  if (key.endsWith('/')) return jsonResponse({ error: '跨源投递目前只支持单个文件，不支持文件夹' }, 400);
+  if (isInternalKey(key)) return jsonResponse({ error: '不能操作系统文件' }, 403);
+  if (!from || !to) return jsonResponse({ error: '请选择来源存储源和目标存储源' }, 400);
+  if (from === to) return jsonResponse({ error: '来源与目标不能是同一个存储源' }, 400);
+
+  const settings = await loadStorageSettings(env);
+  const fromSource = pickSource(settings, from);
+  const toSource = pickSource(settings, to);
+  if (!fromSource) return jsonResponse({ error: '来源存储源不存在' }, 404);
+  if (!toSource) return jsonResponse({ error: '目标存储源不存在' }, 404);
+
+  let fromBucket, toBucket;
+  try {
+    fromBucket = await dataBucketFor(env, from);
+    toBucket = await dataBucketFor(env, to);
+  } catch (e) {
+    return jsonResponse({ error: '存储源不可用：' + ((e && e.message) || '配置不完整') }, 400);
+  }
+
+  // 目标源已有同名文件时不覆盖（把选择权留给管理员）
+  let existing = null;
+  try { existing = await toBucket.head(key); } catch (e) { existing = null; }
+  if (existing) return jsonResponse({ error: '目标存储源已存在同名文件，未覆盖', code: 'TARGET_EXISTS' }, 409);
+
+  let object = null;
+  try { object = await fromBucket.get(key); } catch (e) { object = null; }
+  if (!object) return jsonResponse({ error: '来源存储源上没有这个文件' }, 404);
+
+  const sourceMeta = await getFileMeta(env, key, from);
+  const size = Number(object.size != null ? object.size : ((sourceMeta && sourceMeta.size) || 0)) || 0;
+  try {
+    const putOptions = { httpMetadata: object.httpMetadata || {} };
+    // S3 PutObject 不接受无长度的普通 chunked 流；目标为 S3 时把来源大小（含 0 字节）作为 Content-Length 签进去。
+    if (toBucket.kind === 's3') putOptions.contentLength = size;
+    await toBucket.put(key, object.body, putOptions);
+  } catch (e) {
+    return jsonResponse({ error: '写入目标存储源失败：' + ((e && e.message) || '未知错误') }, 502);
+  }
+
+  const now = new Date().toISOString();
+  await upsertFileMeta(env, key, {
+    owner: (sourceMeta && sourceMeta.owner) || '',
+    published: !!(sourceMeta && sourceMeta.published),
+    uploaded: (sourceMeta && sourceMeta.uploaded) || now,
+    src: to
+  }, size);
+
+  const store = await loadStorageMeta(env);
+  addStorageBytes(store, to, size);
+
+  if (move) {
+    try { await fromBucket.delete(key); } catch (e) {
+      await saveStorageMeta(env, store);
+      return jsonResponse({ error: '已复制到目标源，但删除来源副本失败：' + ((e && e.message) || '未知错误') + '；可稍后到来源源手动删除', partial: true }, 502);
+    }
+    await deleteFileMeta(env, key, from);
+    addStorageBytes(store, from, -size);
+    await reassignSharesSource(env, key, from, to);
+  }
+  await saveStorageMeta(env, store);
+
+  return jsonResponse({
+    success: true,
+    key: key,
+    from: from,
+    to: to,
+    move: move,
+    size: size,
+    storageProvider: storageProviderInfo(toSource).key,
+    storageLabel: storageProviderInfo(toSource).name
   });
 }

@@ -2,7 +2,7 @@
 // 模块约定见 AGENTS.md；入口是 src/index.js。
 
 import { REQUEST_MAX_BYTES, isInternalKey, jsonResponse, normalizeCustomId, sanitizeSegment, formatBytes } from './util.js';
-import { R2_SOURCE_ID } from './storage-config.js';
+import { R2_SOURCE_ID, pickSource } from './storage-config.js';
 import { db, upsertFileMeta, loadStorageMeta, addStorageBytes, saveStorageMeta, loadRequest, saveRequest, deleteRequest, loadStorageSettings } from './db.js';
 import { uploadTargets } from './storage.js';
 
@@ -44,6 +44,11 @@ export async function handleCreateRequest(request, env, session) {
   const id = customReq.id || generateRequestId();
   const now = new Date();
   const reqSettings = await loadStorageSettings(env);
+  const askedSrc = String(body.src || '').trim();
+  if (askedSrc && !pickSource(reqSettings, askedSrc)) {
+    return jsonResponse({ error: '存储源不存在' }, 400);
+  }
+  const reqSrc = askedSrc || reqSettings.viewSrc || R2_SOURCE_ID;
   const reqData = {
     id: id,
     title: title,
@@ -54,8 +59,8 @@ export async function handleCreateRequest(request, env, session) {
     expireHours: expireHours,
     fileCount: 0,
     bytesUsed: 0,
-    // 记下创建时的主写入源（仅作记录；实际上传按当前 uploadTo）
-    src: reqSettings.uploadTo[0] || R2_SOURCE_ID
+    // 记下创建时主页显示的存储源；之后别人提交到这个请求，都写到这个源
+    src: reqSrc
   };
 
   await saveRequest(env, id, reqData);
@@ -158,8 +163,10 @@ export async function handleRequestUpload(request, env, path) {
   }
 
   const store = await loadStorageMeta(env);
-  // 和普通上传一致：写 uploadTo 里的每一个源
-  const targets = await uploadTargets(env);
+  // 上传写请求创建时选定的那个源（客户端无需、也无法在公开页切换存储源）
+  let targets;
+  try { targets = await uploadTargets(env, req.src); }
+  catch (e) { return jsonResponse({ error: e.message || '目标存储源不可用' }, 400); }
   const uploaded = [];
   let addedBytes = 0;
 

@@ -139,6 +139,9 @@ npm.cmd run deploy
   - **毛玻璃模式 CSS**：`buildCss()` 末尾单独的 `html[data-display-mode="glass"] ...` 整块（在 `prefers-reduced-motion` 块之后、`return c` 之前）。设计遵循 `apple-design` skill：浮层（header/topstack/modal/settings-panel/menu/nsel/toast/pdf-bar/lightbox-bar/login-card/detail-card）底色 alpha 约 0.24–0.36 + blur 24–34px + saturate；内容层（file-row/file-list-header/card/inputs/buttons 等）用白色高光霜面（alpha 约 0.025–0.045），不叠第二层大模糊；背景是随 `--accent-rgb` 变的深色光晕（.46 橙 / .42 蓝 / .32 青 + 中央 .16 的柔和补光）。**厚度可调**：`html[data-display-mode="glass"]` 上三个倍率：`--glass-d:calc(.35 + var(--glass-t,50) * .013)`（0.35–1.65×，50 时 =1）、`--glass-blur-k:calc(.55 + var(--glass-t,50) * .009)`（0.55–1.45×，乘到所有 glass 层的 backdrop-filter `blur(...)` 里，写法 `blur(calc(Npx * var(--glass-blur-k)))`）、`--glass-glow-k:calc(1 - max(0, var(--glass-t,50) - 50) * .008)`（50→100 时 1→.6，压暗环境光晕）。各层底色写成 `rgba(..., calc(基础 alpha * var(--glass-d)))`（边框 / 白字不乘）；新增玻璃底色或 blur 时也要接上对应倍率，否则滑块调不动它。只调 `--glass-d`、不缩放背景光晕和 blur 的话，滑块在列表页几乎看不出变化（用户反馈过）；三者一起变才明显。**毛玻璃背景光晕挂在 `body::before` 的 fixed 伪元素（`html` 是 #080b15 实色底、body 透明）**：`html[data-display-mode="glass"] body{position:relative;z-index:0;}` 建局部层叠上下文，`body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;background:<5层渐变 + #080b15>}` 只合成一次。旧做法把 5 层 radial-gradient + `background-attachment:fixed` 写在 html 上，手机滚动时底部跟不上（逐帧重绘大渐变）；别改回。页面滚到底仍铺满。三个回退块（`prefers-reduced-transparency` / `@supports not (backdrop-filter)` / `prefers-contrast`）必须同时加 `html[data-display-mode="glass"] body::before{display:none;}`。手机端 `@media (max-width:768px)`（glass 块末尾）把 `--glass-blur-k` 降为 `calc(.40 + var(--glass-t,50) * .005)`、隐藏 `.file-list-edge`、`.file-row{animation:none}`，减少滚动 GPU 负担。**文件表头下沿的接触面模糊**：`.file-list-head`（sticky 容器，接管原表头的 top/z-index）里 `.file-list-header` 与 `.file-list-edge` 是**同级**节点；edge `position:absolute;top:calc(100% - 2px)`、高 30px，**只有 `backdrop-filter:blur(calc(16px * var(--glass-blur-k))) saturate(150%)`，没有 background、没有 border-radius**（任何底色或圆角都会在表头下露出自己的边角，用户说「劣质」，别加回来）。遮罩用两层：`linear-gradient(to bottom,#000 0,rgba(0,0,0,.88) 32%,rgba(0,0,0,.45) 66%,transparent 100%), linear-gradient(to right,transparent 0,#000 20px,#000 calc(100% - 20px),transparent 100%)`，配 `mask-composite:intersect` + `-webkit-mask-composite:source-in`，做到纵向渐隐、左右两端也淡出。**别做成表头的 `::after`**——表头的 `backdrop-filter` 会形成 Backdrop Root，子元素的 backdrop-filter 只在其根内采样、糊不到下面文件行（Chrome 实测）；默认模式 `.file-list-edge{display:none}`（wrapper 保持原布局）。调薄玻璃时要把次要文字一起提亮（`#cbd4e0` / `#cdd6e2` 一档）并在浏览器里复核对比度。主按钮 / `.badge-admin` 在 glass 下文字用深色 `#1a1612`（橙底白字对比度不足）。末尾 `prefers-reduced-transparency:reduce` 不只是关 blur，还要把主要表面背景换成实色（`#141824` / `#0f131e`）；`prefers-contrast:more` 压平背景 + 更亮边 + 更亮文字；`@supports not (backdrop-filter)` 同样回退实色表面；这些回退压平的是 `html[data-display-mode="glass"]` 的 background，不是 body。**不要在 glass 块里给每个行/卡加独立 backdrop-filter**（玻璃套玻璃会糊）；不要改默认模式的基础样式。
   - 站点图标：图片字节存 R2 的 `_settings/site-icon`，`appearance.icon` 只存版本号（拼 `?v=` 做缓存失效）；`/favicon` 是公开路由，没上传就吐跟随主题色的默认 SVG。SVG 响应带 `CSP: sandbox`，避免直接打开时执行脚本。HTML 里的 `__SITE_ICON_URL__` / `__SITE_LOGO__` 由 `servePage` 注入，页面缓存 key 也要带上 icon。
 - **加一个下拉**：直接写原生 `<select>`，`enhanceSelects()` 会把它包成 `.nsel` 组件（原生那个被藏起来当值来源）。读值仍用 `select.value`，用户选择后组件会派发 `change` 事件；动态插入的 DOM 记得再调一次 `enhanceSelects(root)`。
+- **事件通知统一（2026-12-27）**：所有瞬时事件反馈（登录 / 通行密钥 / 设置保存 / 存储源测试连接 / 外观与站点图标 / WebDAV / 用户管理 / 分享提取码 / 文件请求 / 移动校验等）都走全局 `showToast(msg, type)`——默认模式右上角 toast，岛型模式同一个 `showToast` 分支进岛。**不要在各面板里再放 `form-msg` / `*-error` 之类的常驻文字元素**；设置面板统一用 `settingsMsg(text, cls)`（内部把 `ok/bad/空` 映射成 success/error/info 后调 `showToast`）。旧的 `#storageMsg` / `#appearanceMsg` / `#webdavMsg` / `#siteIconMsg` / `#loginError` / `#adminError` / `#hashGenError` / `#passkeyError` / `#reqError` / `#moveError` / `#sharePasscodeErr` 已移除，`extract.mjs` 有反向断言盯着。只有文档预览区域的正文提示（`renderPreviewFallback`）还保留 `.textContent`，不是事件提示。
+- **跨源投递（2026-12-27）**：管理员在文件右键菜单 / 移动端 ⋯ 菜单 / 详情页「跨源投递」按钮（`#detailDeliverBtn`）打开 `#deliverModal`；`openDeliverDialog(key, fromSrc)` 拉 `/api/admin/settings` 找到来源源与其它可用源，目标 `<select id="deliverTo">` 动态插入后要 `enhanceSelects(slot)`；`#deliverKeep` 默认勾选（保留来源 = 复制，取消勾选 = 移动）。`confirmDeliverFile()` POST `/api/file/deliver {key, from, to, move: !keep}`，成功后 toast、`loadFiles(currentPrefix)`、`loadStorage({fresh:true,restart:true})`，若设置面板开着再 `loadSettings()`。跨源投递目前只支持单个文件，文件夹入口会直接 toast。
+- **上传跟随主页当前显示的源（2026-12-27）**：存储面板没有「写入」复选框（`renderStorageSourceList` 不再渲染 `.src-check` / `.src-target-cb`，`toggleStorageTarget` 与 `set-targets` 客户端逻辑已删）。主页进度条旁的选择器 `switchStorageSource` 改 `storageSrc` 并重载列表；`storageSrc` 同时作为所有上传 / 建目录 / 文件请求的 `src` 传给服务端：`uploadSmallFiles`（FormData `src`）、`uploadFileMultipart.startFresh`（JSON `src`）、`createFolder` / `confirmFolderUpload` 的 `/api/mkdir`（JSON `src`）、`createRequestLink` 的 `/api/request`（JSON `src`）。`loadStorage` 以服务端返回的 `current` 为准回写 `storageSrc`（本地记的源被删后不会继续带失效的 `src` 上传）。分片断点键 `mpuKeyOf` 末尾带 `|storageSrc`，旧记录自然失效。
 - **加会显示用户文本的 UI**：按 6.1 选转义函数。
 - **详情页「存储源」标识（2026-12）**：`storageProviderInfo(source)` 在 `src/storage-config.js`，只返回 `{ key, name }` 提供商类别（cloudflare / aws / backblaze / minio / s3；无 source 回退 `{ key: '', name: '云存储' }`），绝不返回自定义源名 / 源 id / bucket / endpoint / region。`handleFileInfo`（`/api/info`）、`handlePublicFileInfo`（`/api/public/info`）、`handleShareInfo`（`/api/share/<id>/info`）三个响应都只附 `storageProvider` + `storageLabel`；`handleFileInfo` 用请求的 `src`，`handleShareInfo` 用 `share.src`，`handlePublicFileInfo` 的源按 `getFileMeta(env, key, settings.viewSrc)` 优先、没有再用 `getFileMeta(env, key)`（与 `bucketForKey` 的读路径一致）。**不要把完整 storage source 对象、`share.src` 或设置里的源名 / bucket / endpoint 放进公开 / 分享响应**——这些接口都可能被未登录访客调用。前端 `renderDetailView` 用 `.detail-facts` 包住 `.detail-info` 与右侧的 `.detail-storage`（标题「存储源」+ `detailStorageLogo(info.storageProvider)` + `escapeHtml(info.storageLabel)`）；`detailStorageLogo` 只消费服务端返回的 provider key；glass 模式有 `.detail-storage` 覆盖；`title` 提示「只显示存储服务类型，不公开存储位置与凭据」。e2e 断言 S3 兼容存储分类、公开 / 分享响应不含 `src` / bucket / endpoint / AccessKey / 源名。
 - **开关（switch）**：全部 `input[type="checkbox"]` 全局自绘成 iOS 式开关（`appearance:none`，轨道 38×22 圆角 11，关 `#4a4a4d` / 开 `var(--accent)`，18×18 白圆滑块 `::after` 选中 `translateX(16px)`，按住滑块拉长 20px；`::before` 把命中区扩到 46×30；`:disabled` 降透明）。`check-row` / `src-check` / `sharePasscodeChk` 的标签文字在左、开关在右（`margin-left:auto` / `order:2`）。**别在各处再写 `accent-color` 或 `width:auto` / 固定宽高覆盖它**（旧的 `.check-row input` / `.src-check input` / `sharePasscodeChk` 内联尺寸已清掉；原生半选 `:indeterminate` 没有开关态，业务里也不用）。
@@ -240,7 +243,7 @@ node test/run.mjs     # = npm test
 3. **元数据在 D1，读写都走 `db(env)`**（`src/db.js`）：写单条用 `upsertFileMeta` / `deleteFileMeta` / `renameFileMeta`，**别再调用 `saveFileMeta`（整表重写）**。涉及计数的逻辑仍然要小心：`handleRequestUpload`（`src/requests.js`）里的额度累加只信任 `await` 之前读到的值（有血泪注释）。
 4. **失败限速的计数键**同时按主体和 IP 记（`_attempts/`），新增「可被穷举」的入口要照抄 `checkLocked` / `recordFail` 这套。
 5. **`/api/storage` 有两个数据源**：配齐 `CF_ACCOUNT_ID` + `CF_API_TOKEN` + `R2_BUCKET_NAME` 时走 GraphQL Analytics（`r2StorageAdaptiveGroups`，按小时聚合、有延迟、结果在 isolate 内缓存 5 分钟），否则回退 `_storage_meta.json` 的本地累计计数（只增不减）。改这个接口时两个分支都要照顾到，返回里始终带 `source`。
-6. **读文件必须按记录里的 `src` 选后端**，不能用 `uploadTo`——`uploadTo` 只决定**新上传**写哪些源，存量文件各在各的桶里。见第 11 节。
+6. **读文件必须按记录里的 `src` 选后端**，不能用当前显示 / 上传源——`viewSrc`（以及请求里显式带的 `src`）只决定**新上传**写哪个源，存量文件各在各的桶里。见第 11 节。
 
 ## 11. 存储源（多源：内置 R2 + N 个兼容 S3）
 
@@ -257,10 +260,9 @@ node test/run.mjs     # = npm test
   ```js
   { sources: [{ id, type:'r2'|'s3', name, endpoint?, region?, bucket?, accessKeyId?,
                 secret?{iv,data}, pathStyle?, updatedAt? }],
-    uploadTo: [id...],   // 上传写哪些源（可多选）
-    viewSrc: id }        // 界面默认显示哪个源（只影响网页列表；WebDAV 的源在 settings.webdav 里单独选）
+    viewSrc: id }        // 当前显示源，同时也是新上传源（文件列表 / 搜索 / 详情 / 下载 / 上传都跟着它；WebDAV 的源在 settings.webdav 里单独选）
   ```
-  R2 永远在 `sources[0]`、不可删改。老形状 `{source, s3:{...}}` **读到即迁移并写回**（幂等，见 `migrateLegacyStorageSettings`）。
+  R2 永远在 `sources[0]`、不可删改。老形状 `{source, s3:{...}}` **读到即迁移并写回**（幂等，见 `migrateLegacyStorageSettings`；老 `source:'s3'` 迁成 `viewSrc` = 该 S3 源）。旧数据里若还有 `uploadTo`（多目标写入时代），`normalizeStorageSettings` **直接忽略并丢弃**，不再用于上传；没有「写入」开关了。
 - `secret` 是 AES-GCM 密文，密钥 = `sha256('r2-drive/settings-enc/v1:' + (TOKEN_SECRET||ADMIN_PASSWORD))`。**换 TOKEN_SECRET 会解不开**，需要去面板重填 Secret（`resolveS3Config` 会给出明确报错）。
 
 **代码位置**：配置纯函数与 secret 加解密在 `src/storage-config.js`；S3 协议实现在 `src/s3.js`；多源调度 / 用量 / R2 对象响应在 `src/storage.js`；`loadStorageSettings` / `saveStorageSettings` 的 D1 持久化与 `src/db.js` 放在一起（避免与 `db()` 循环依赖）。
@@ -278,18 +280,20 @@ node test/run.mjs     # = npm test
 | `s3Backend(cfg)` | 把 S3 包装成 R2 绑定那套接口：`head/get/put/delete/list` + 分片 4 方法 |
 | `dataBucketFor(env, src)` | 按源 id 取后端（`'r2'` → 绑定本身；其它 → 现场构造 S3 适配器） |
 | `bucketForKey(env, key, src)` | 该 key 走哪个后端：带 src 就用它；不带就按 viewSrc 的记录、再退任意一条、最后 r2 |
-| `uploadTargets(env)` | **上传要写的全部后端**（按 `uploadTo`）；上传/建目录都走它 |
+| `uploadTargets(env, requestedSrc)` | 解析**单个**上传后端：`requestedSrc || viewSrc || r2`；源不存在 / 配置不完整直接抛错（handler 转 400）。普通上传、分片 init、新建目录、文件请求上传都走它，返回 `[{src, bucket}]`（长度恒为 1） |
 | `listData(env, opts)` | **单源**列表（`opts.src`，默认 r2）；光标就是该后端的原生 cursor，不再合并 |
 
 新增文件时必须写 `src`；新增加「按 key 读写对象」的接口时，用 `bucketForKey` 而不是直接 `env.MY_BUCKET`。
-上传路径要用 `uploadTargets`（复数），别退回单目标。
+上传路径统一走 `uploadTargets(env, src)`（只返回一个目标），别自己直接写 `env.MY_BUCKET`，也别假设它会返回多个源。
 
 **多源语义（别改，改之前先想清楚可预期性）**：
 
-- 普通上传 / 文件请求上传：写 `uploadTo` 里的**每一个**源，每个源各一条元数据；任一源失败 → 整个上传报错（不做「部分成功」）。
-- 分片上传：`init` 为每个目标各建一个 multipart，返回 `targets:[{src,uploadId}]`；`part/complete/abort` 都按 `mpu` 旁路表里的 `src` 找后端。客户端要对每个 target **各调一次 complete**。
+- 普通上传 / 新建文件夹：只写**一个**源——客户端上传统一带主页当前显示的 `src`，缺省用服务端 `viewSrc`；每个文件一条元数据。`POST /api/upload` 的 `src` 不存在 / 不可用时 400（不会悄悄退回 R2）。
+- 文件请求：创建请求时把当前显示源（或 body 显式 `src`）记进 `requests.src`；之后公开页提交都写这个源（`handleRequestUpload` 调 `uploadTargets(env, req.src)`）。
+- 分片上传：`init` 只为当前源（或显式 `src`）建一个 multipart，返回 `targets:[{src,uploadId}]`（长度 1）；`part/complete/abort` 按 `mpu` 旁路表里的 `src` 找后端。前端 `mpuKeyOf(file, prefix)` 末尾带 `|storageSrc`，避免切源后错误续传另一个源的会话。
 - 删除：带 `?src=` 只删那个源上的副本；**不带 `?src=` 删掉这个 key 在所有源上的副本**。普通用户只删得掉自己拥有的那些副本（别人的副本跳过，返回 `skipped`）。
 - 移动/重命名：每个副本**在自己的源内**搬（不跨源搬家）。`body.src` 可只搬一个源。
+- **跨源投递**（`handleDeliverFile`，`POST /api/file/deliver`，仅管理员）：`{key, from, to, move?}`。服务端从 `from` 源读对象流直接 `put` 到 `to` 源，字节不经过用户设备；`move` 缺省 / false = 复制（来源保留），true = 复制成功后删来源对象、删来源元数据、扣来源用量，并 `reassignSharesSource` 把 `shares.src` 改指向目标源（旧分享链接继续可用）。目标已有同名文件直接 409 `TARGET_EXISTS`（不覆盖）；只支持单文件，目录 key → 400；内部 key → 403；来源/目标源不存在 → 404；来源对象不存在 → 404。复制会按大小给目标源累加用量（`addStorageBytes`）。`s3Backend.put` 支持 `options.contentLength`（流式复制进 S3 必须带 `content-length`，且参与 SigV4 签名）。
 - 分享固定在创建时那个源（`shares.src`），否则同一 key 多个副本会让链接指向漂移。
 - 用量：`computeS3Usage(env, srcId, force)` 每个源一份缓存（`s3UsageCaches`），别退回全局单例。
 - `storage` 表（`r2_bytes`/`s3_bytes`）是历史形状，**所有非 R2 源都汇总进 `s3Bytes`**；每源真实用量现算，不靠这张表。
@@ -302,8 +306,9 @@ S3 侧的硬限制（都已处理，改的时候别改回去）：
 - `pathStyle` 默认开（R2/MinIO/B2 必需）；AWS 可关，关掉时把桶名塞进 host。
 
 测试：`test.mjs` 里的 `makeFakeS3()` 内存假 S3（按 path-style 解析 URL、支持分片、桶名即隔离维度）覆盖了
-配置保存、密钥加密落盘、多源同时上传、按源列表/搜索/删除、同名文件两源各一份、切 `uploadTo` 后只写新目标、
-分片每目标一个会话、删源报告孤儿记录、老调用形状兼容，以及 `files` 单主键→复合主键的**结构迁移**。
+配置保存、密钥加密落盘、上传只写当前显示源（含显式 `src` 覆盖）、`set-targets` 已取消、按源列表/搜索/删除、同名文件两源各一份、
+跨源投递（复制 / 移动 / 冲突 409 / 分享改源 / S3↔R2 双向）、文件请求与 mkdir 指定源、分片单目标会话、删源报告孤儿记录、
+老调用形状兼容，以及 `files` 单主键→复合主键的**结构迁移**。
 改存储源相关代码时先跑它。
 
 ## 12. 元数据层（D1）
@@ -340,8 +345,8 @@ S3 侧的硬限制（都已处理，改的时候别改回去）：
    `davHref(key, base)`、`davPropfind(..., base)`、`davPropResponse(..., base)`、`davLockDiscovery(lock, base)`、
    `davProppatch(..., base)`、`davMoveCopy(..., base)`、`davLock(..., base)` 都要带，**别再写死 `/dav`**。
    `Destination` 头也用 `davKeyOf(url.pathname, base)` 解析。
-3. **src 由链接决定**（不再是 viewSrc）：`davRoute.src` 传给每个 `davXxx` 的 src 参数；`viewSrc` / 进度条选择器只影响网页列表。
-   多源时各链接是独立路径空间，写入只落该链接对应的源（不写 `uploadTo` 的其它目标）。
+3. **src 由链接决定**（不再是 viewSrc）：`davRoute.src` 传给每个 `davXxx` 的 src 参数；`viewSrc` / 进度条选择器只影响网页端（列表与上传），不影响 WebDAV。
+   多源时各链接是独立路径空间，写入只落该链接对应的源（网页端上传则写当前显示源）。
 4. **204 不能带 body**：`new Response('', { status: 204 })` 会直接抛 `Invalid response status code`，`davEmpty()` 里对 204/205/304 用 `null`。
 5. **写操作必须复用网页端那套底层函数**（`upsertFileMeta` / `deleteFileMeta` / `renameFileMeta` / `fixupSharesForMove`），否则 WebDAV 传的文件网页里看不见、分享链接也会断。锁只用 D1 的 `dav_locks` 表记录，够满足 Windows/Office 的 LOCK 往返，不做精细互斥。
 6. **鉴权**：`davAuthenticate(request, env, cfg)` 在设置了自定义凭据后只看 cfg（`verifyPassword(password, cfg.passwordHash, cfg.passwordSalt)`，role=admin），否则走原来的 admin 密码 / users 表；失败仍走 `checkLocked` / `recordFail`（锁键 `dav-user-<name>` / `dav-ip-<ip>`）。session cookie 兜底仍在。
@@ -353,7 +358,7 @@ S3 侧的硬限制（都已处理，改的时候别改回去）：
 ## 14. 分片上传 / 断点续传
 
 - 分片记录在 D1 的 `mpu_parts`（**不用 R2 的 listParts**：R2 绑定的 `resumeMultipartUpload` 没有这个方法，S3 的 ListParts 还要额外解析 XML；自己记账两个后端行为一致）。
-- 客户端把 `{key, uploadId}` 存进 localStorage，键是 `mpu:<prefix>|<name>|<size>|<lastModified>`——所以**必须重新选择同一个文件**才能续传（浏览器拿不到上次的 File 对象）。
+- 客户端把 `{key, uploadId}` 存进 localStorage，键是 `mpu:<prefix>|<name>|<size>|<lastModified>|<storageSrc>`（末尾带存储源）——所以**必须重新选择同一个文件且待在同一个源**才能续传（浏览器拿不到上次的 File 对象）。
 - 续传前先 `GET /api/upload/multipart/status`，把已传分片倒进 `state.done`，只补缺口；单片失败重试 3 次再整单失败。
 - 中断时**不 abort**（保留会话给下次续传），只有用户主动取消或服务端报会话失效才 abort；孤儿分片靠 R2 生命周期规则清。
 - `complete` 里要先 `head` 一次拿真实大小再写 `files.size`——每片的 Content-Length 只是那一片的大小，写死 0 会让分片上传的元数据大小永远是 0（这个 bug 已修，测试盯着）。

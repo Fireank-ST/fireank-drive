@@ -246,17 +246,19 @@ for (const marker of ['settings-panel', 'switchSettingsPane', 'paneUsers', 'pane
   'id="storageTestBtn"', 'id="storageCancelBtn"', 'id="s3FormTitle"',
   'function saveStorageSettings', 'function testStorageConnection', 'function loadSettings', 'function renderSecurityStatus',
   'function renderStorageSourceList', 'function editStorageSource', 'function deleteStorageSource',
-  'function toggleStorageTarget', 'function resetS3Form', 'function switchStorageSource', 'function withSrc',
+  'function resetS3Form', 'function switchStorageSource', 'function withSrc',
   '/api/admin/settings']) {
   console.log((clientJs.includes(marker) || html.includes(marker) ? 'OK   ' : 'MISS ') + 'settings panel has ' + marker);
 }
 console.log((!clientJs.includes('switchAdminTab') ? 'OK   ' : 'FAIL ') + '旧 switchAdminTab 已移除');
-// 多存储源前端的关键语义：三种 action 都要能被调用到，且「保存配置」与「切写入源」文案分开
-for (const marker of ['action: "save-source"', 'action: "delete-source"',
-  'action: "set-targets"', 'action: "set-view"',
-  '已保存配置', '已切换写入源', 'src-target-cb']) {
+// 多存储源前端的关键语义：保存 / 删除 / 切换显示源；「写入」开关已取消，上传跟随当前显示的源
+for (const marker of ['action: "save-source"', 'action: "delete-source"', 'action: "set-view"',
+  'formData.append("src", storageSrc)', 'src: storageSrc']) {
   console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
 }
+console.log((!clientJs.includes('set-targets') && !clientJs.includes('src-target-cb') && !clientJs.includes('toggleStorageTarget')
+  ? 'OK   ' : 'FAIL ') + '★ 「写入」复选框与 set-targets 旧逻辑已从客户端移除');
+console.log((html.includes('上传只会写入<b>主页当前显示的那个源</b>') ? 'OK   ' : 'FAIL ') + '★ 存储面板文案说明上传跟随当前显示的源');
 // 切源要联动文件列表：switchStorageSource 里必须重新 loadFiles(currentPrefix)
 console.log((/function switchStorageSource[\s\S]{0,400}loadFiles\(currentPrefix\)/.test(clientJs)
   ? 'OK   ' : 'FAIL ') + '★ 切换存储源会重新加载文件列表');
@@ -264,6 +266,26 @@ console.log((/function switchStorageSource[\s\S]{0,400}loadFiles\(currentPrefix\
 console.log((clientJs.includes('params.set("src", storageSrc)') ? 'OK   ' : 'FAIL ') + '★ /api/files 带 src');
 console.log((clientJs.includes('function withSrc') && /withSrc\("\/api\/file\//.test(clientJs)
   ? 'OK   ' : 'FAIL ') + '★ 下载链接带 src');
+// 跨源投递（管理员）：服务端直接搬运，不经过用户设备（文件列表右键 / ⋯ 菜单 / 详情页入口）
+for (const marker of ['id="deliverModal"', 'id="deliverTargetSlot"', 'id="deliverKeep"', 'id="deliverCancelBtn"',
+  'id="deliverConfirmBtn"', 'data-action="deliver"', 'data-ctx="deliver"', 'detailDeliverBtn', '.deliver-route{display:flex;',
+  'function openDeliverDialog', 'function confirmDeliverFile', '/api/file/deliver', 'move: !keep']) {
+  console.log((clientJs.includes(marker) || html.includes(marker) ? 'OK   ' : 'MISS ') + 'deliver has ' + marker);
+}
+for (const marker of ['export async function handleDeliverFile', '/api/file/deliver', 'reassignSharesSource']) {
+  console.log((wsrc.includes(marker) ? 'OK   ' : 'MISS ') + 'worker has ' + marker);
+}
+// 所有事件通知统一走 showToast（岛型模式下进入岛），面板内不再保留 transient 内联提示元素
+for (const id of ['storageMsg', 'appearanceMsg', 'webdavMsg', 'siteIconMsg', 'loginError', 'adminError',
+  'hashGenError', 'passkeyError', 'reqError', 'moveError', 'sharePasscodeErr']) {
+  console.log((!html.includes('id="' + id + '"') && !clientJs.includes('getElementById("' + id + '")')
+    ? 'OK   ' : 'FAIL ') + '★ 已移除内联事件提示 #' + id + '（统一走通知）');
+}
+console.log((/function settingsMsg\(text, cls\)\s*\{\s*if \(!text\) return;\s*showToast\(String\(text\), cls === "bad" \? "error" : \(cls === "ok" \? "success" : "info"\)\);/.test(clientJs)
+  ? 'OK   ' : 'FAIL ') + '★ settingsMsg 统一包装 showToast');
+console.log((clientJs.includes('showToast(data.error || "登录失败", "error")') &&
+  clientJs.includes('showToast("WebDAV 设置已保存", "success")')
+  ? 'OK   ' : 'FAIL ') + '★ 登录错误 / WebDAV 保存也走全局通知');
 // 移动端样式有两个必要的媒体块：基础响应式布局 + 毛玻璃块末尾的手机降级（必须排在 glass 规则之后才能覆盖）
 const media768 = (html.match(/@media\s*\(max-width:768px\)/g) || []).length;
 console.log((media768 === 2 ? 'OK   ' : 'FAIL ') + '移动端基础布局 + 毛玻璃降级两个 @media(max-width:768px) 块（实际 ' + media768 + ' 个）');

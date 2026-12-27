@@ -5,7 +5,7 @@ import { corsResponse, jsonResponse } from './util.js';
 import { handleGenerateAdminHash, getSession, handleLogin, handleLogout, handleAuthCheck } from './auth.js';
 import { handlePasskeyRegisterBegin, handlePasskeyRegisterFinish, handlePasskeyLoginBegin, handlePasskeyLoginFinish, handleListPasskeys, handleDeletePasskey } from './passkey.js';
 import { handleStorageUsage } from './storage.js';
-import { handlePublicFileInfo, handlePublicDownload, handleListFiles, handleSearchFiles, handleUpload, handleMultipartInit, handleMultipartPart, handleMultipartStatus, handleMultipartComplete, handleMultipartAbort, handleDownload, handleDelete, handleFileInfo, handleMkdir, handleMove } from './files.js';
+import { handlePublicFileInfo, handlePublicDownload, handleListFiles, handleSearchFiles, handleUpload, handleMultipartInit, handleMultipartPart, handleMultipartStatus, handleMultipartComplete, handleMultipartAbort, handleDownload, handleDelete, handleFileInfo, handleMkdir, handleMove, handleDeliverFile } from './files.js';
 import { handleCreateShare, handleListShares, handleDeleteShareApi, handleShareUnlock, handleShareInfo, handleShareDownload } from './shares.js';
 import { handleCreateRequest, handleListRequests, handleDeleteRequestApi, handleRequestInfo, handleRequestUpload } from './requests.js';
 import { handleListUsers, handleAddUser, handleDeleteUser, handleAdminListFiles, handleAdminPublishFile, handleGetSettings, handleSaveStorage, handleTestStorage } from './admin.js';
@@ -275,6 +275,11 @@ export default {
       // 创建文件夹
       if (path === '/api/mkdir' && method === 'POST') {
         return await handleMkdir(request, env);
+      }
+
+      // 跨源投递（管理员）：服务端直接把文件复制/移动到另一个存储源，不经过用户设备
+      if (path === '/api/file/deliver' && method === 'POST') {
+        return await handleDeliverFile(request, env, session);
       }
 
       // === 默认：返回前端页面 ===

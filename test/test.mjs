@@ -1496,7 +1496,7 @@ r = await api('GET', '/api/admin/settings', { cookie: adminCookie });
 ok(r.status === 200 && r.data.storage.sources.length === 1 && r.data.storage.sources[0].id === 'r2',
   '★ 初始状态：只有内置 R2 源', r.data.storage);
 ok(r.data.storage.sources[0].builtin === true, '内置源带 builtin 标记');
-ok(r.data.storage.uploadTo.length === 1 && r.data.storage.uploadTo[0] === 'r2', '★ 初始 uploadTo = [r2]', r.data.storage.uploadTo);
+ok(!('uploadTo' in r.data.storage) && !('isTarget' in r.data.storage.sources[0]), '★ 存储配置不再有 uploadTo / isTarget（「写入」开关已取消）', Object.keys(r.data.storage));
 ok(r.data.storage.viewSrc === 'r2', '★ 初始 viewSrc = r2', r.data.storage.viewSrc);
 r = await api('GET', '/api/admin/settings');
 ok(r.status === 401, '未登录读设置 → 401', r.status);
@@ -1549,44 +1549,56 @@ try {
   const srcB = (sb.data.source || {}).id || '';
   ok(/^s3-[0-9a-f]{8}$/.test(srcB) && srcB !== srcA, '★ 两个源 id 不同', { srcA, srcB });
 
-  // 保存源不会顺手改上传目标（「已保存配置」≠「已切换写入源」）
+  // 保存源不会顺手改当前显示 / 上传源
   let gs = await api('GET', '/api/admin/settings', { cookie: adminCookie });
-  ok(gs.data.storage.uploadTo.length === 1 && gs.data.storage.uploadTo[0] === 'r2',
-    '★ 只保存源、不改 uploadTo', gs.data.storage.uploadTo);
+  ok(gs.data.storage.viewSrc === 'r2' && !('uploadTo' in gs.data.storage),
+    '★ 只保存源、不改 viewSrc（且没有 uploadTo）', gs.data.storage.viewSrc);
   ok(gs.data.storage.sources.length === 3, '★ 三个源（r2 + A + B）', gs.data.storage.sources.length);
 
   const rawSettings = dbq("SELECT value FROM settings WHERE key = 'storage'").value;
   ok(!rawSettings.includes('supersecret-value') && !rawSettings.includes('secret-b'), 'Secret 不以明文落盘');
   ok(rawSettings.includes('s3.example.test'), '非敏感字段明文保存');
   const settingsJson = JSON.parse(rawSettings);
-  ok(Array.isArray(settingsJson.sources) && settingsJson.sources.length === 3, '★ 落盘就是新形状 {sources,...}', Object.keys(settingsJson));
+  ok(Array.isArray(settingsJson.sources) && settingsJson.sources.length === 3 && !('uploadTo' in settingsJson) && settingsJson.viewSrc === 'r2',
+    '★ 落盘就是新形状 {sources, viewSrc}（无 uploadTo）', Object.keys(settingsJson));
 
   r = await api('GET', '/api/admin/settings', { cookie: adminCookie });
   ok(!JSON.stringify(r.data).includes('supersecret-value'), 'GET 不回传 Secret');
   const pubA = r.data.storage.sources.filter(s => s.id === srcA)[0] || {};
   ok(pubA.accessKeyId === 'AKID****1234', 'Access Key 打码回显', pubA.accessKeyId);
 
-  // ---- set-targets / set-view ----
+  // ---- 「写入」开关接口已取消，set-view 决定当前显示 / 上传源 ----
   let st1 = await api('POST', '/api/admin/settings/storage', {
     cookie: adminCookie, json: { action: 'set-targets', uploadTo: [srcA, srcB] }
   });
-  ok(st1.status === 200 && st1.data.uploadTo.length === 2, '★ set-targets 设成两个 S3 源', st1.data);
+  ok(st1.status === 400 && st1.data.code === 'WRITE_TARGETS_REMOVED', '★ 旧 set-targets（写入开关）返回 400 明示已取消', st1.data);
 
   let st2 = await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { action: 'set-view', id: srcA } });
-  ok(st2.status === 200 && st2.data.viewSrc === srcA, '★ set-view 切到源 A', st2.data);
+  ok(st2.status === 200 && st2.data.viewSrc === srcA && !('uploadTo' in st2.data), '★ set-view 切到源 A（它同时就是上传源）', st2.data);
 
-  let bad = await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { action: 'set-targets', uploadTo: [] } });
-  ok(bad.status === 400, '★ set-targets 空列表 → 400（至少一个目标）', bad.status);
-  bad = await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { action: 'set-targets', uploadTo: ['s3-deadbeef'] } });
-  ok(bad.status === 400, '★ set-targets 引用不存在的源 → 400', bad.status);
+  let bad = await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { action: 'set-view', id: 's3-deadbeef' } });
+  ok(bad.status === 404, '★ set-view 引用不存在的源 → 404', bad.status);
 
-  // ---- 上传：一次写进两个源 ----
-  r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['multi.txt', 'both']], 'ms') });
-  ok(r.status === 200 && r.data.uploaded[0].srcs.length === 2, '★ 上传同时写入两个源', r.data.uploaded);
-  ok(fakeS3.store.has('drive/ms/multi.txt') && fakeS3.store.has('drive2/ms/multi.txt'), '★ 两个桶里各有一份字节');
-  ok(!env.MY_BUCKET.store.has('ms/multi.txt'), 'R2 不在 uploadTo 里，所以 R2 上没有');
+  // ---- 上传：只写当前显示的源 ----
+  r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['multi.txt', 'only-a']], 'ms') });
+  ok(r.status === 200 && r.data.uploaded[0].srcs.length === 1 && r.data.uploaded[0].srcs[0] === srcA,
+    '★ 上传只写当前显示源 A（未传 src 时用 viewSrc）', r.data.uploaded);
+  ok(fakeS3.store.has('drive/ms/multi.txt') && !fakeS3.store.has('drive2/ms/multi.txt') && !env.MY_BUCKET.store.has('ms/multi.txt'),
+    '★ 其他源不会收到副本（A 有、B / R2 没有）');
   let rows = dba('SELECT src, size FROM files WHERE key = ?', 'ms/multi.txt');
-  ok(rows.length === 2, '★ files 表里两条记录（同 key 两个 src）', rows);
+  ok(rows.length === 1 && rows[0].src === srcA, '★ files 表只有 A 一条记录', rows);
+
+  // 客户端主页切到 B 后，上传请求显式带 src=B（覆盖服务端 viewSrc）
+  const fdExplicitB = mkForm([['explicit-b.txt', 'to-b']], 'ms'); fdExplicitB.append('src', srcB);
+  r = await api('POST', '/api/upload', { cookie: adminCookie, form: fdExplicitB });
+  ok(r.status === 200 && r.data.uploaded[0].srcs.length === 1 && r.data.uploaded[0].srcs[0] === srcB,
+    '★ 显式 src=B 时上传写 B（跟随主页当前显示源）', r.data.uploaded);
+  ok(fakeS3.store.has('drive2/ms/explicit-b.txt') && !fakeS3.store.has('drive/ms/explicit-b.txt'),
+    '★ B 收到文件、A 没收到（不再多目标写入）');
+
+  const fdBadSrc = mkForm([['bad-src.txt', 'x']], 'ms'); fdBadSrc.append('src', 's3-deadbeef');
+  r = await api('POST', '/api/upload', { cookie: adminCookie, form: fdBadSrc });
+  ok(r.status === 400 && /存储源/.test(r.data.error || ''), '★ 上传 src 不存在 → 400 明示错误', r.status + ' ' + JSON.stringify(r.data));
 
   // ---- 详情页「存储源」：只给提供商类别，公开接口不回源名 / 桶 / endpoint / 密钥 ----
   r = await api('GET', '/api/info?key=' + encodeURIComponent('ms/multi.txt'), { cookie: adminCookie });
@@ -1594,33 +1606,114 @@ try {
   r = await api('GET', '/api/public/info?key=' + encodeURIComponent('ms/multi.txt'));
   const s3PublicRaw = JSON.stringify(r.data);
   ok(r.status === 200 && r.data.storageLabel === 'S3 兼容存储' && r.data.storageProvider === 's3', '★ 公开文件信息带 S3 兼容存储类别', r.data);
-  ok(!('src' in r.data) && !('bucket' in r.data) && !('endpoint' in r.data) && !('accessKeyId' in r.data) && !('region' in r.data) && !('storageName' in r.data) && !s3PublicRaw.includes('s3.example.test') && !s3PublicRaw.includes('备份桶') && !s3PublicRaw.includes('AKID') && !s3PublicRaw.includes('"drive"'), '★ 公开文件信息不泄露 src / 源名 / bucket / endpoint / AccessKey', r.data);
+  ok(!('src' in r.data) && !('bucket' in r.data) && !('endpoint' in r.data) && !('accessKeyId' in r.data) && !('region' in r.data) && !('storageName' in r.data) && !s3PublicRaw.includes('s3.example.test') && !s3PublicRaw.includes('备份桶'), '★ 公开文件信息不泄漏源名 / 桶 / endpoint / 密钥', s3PublicRaw);
   r = await api('POST', '/api/share', { cookie: adminCookie, json: { key: 'ms/multi.txt', expireHours: 0 } });
   const tmpS3Share = r.data.shareId;
   r = await api('GET', '/api/share/' + tmpS3Share + '/info');
   const s3ShareRaw = JSON.stringify(r.data);
   ok(r.status === 200 && r.data.storageLabel === 'S3 兼容存储' && r.data.storageProvider === 's3', '★ 分享信息带 S3 兼容存储类别', r.data);
-  ok(!('src' in r.data) && !('bucket' in r.data) && !('endpoint' in r.data) && !('accessKeyId' in r.data) && !('region' in r.data) && !('storageName' in r.data) && !s3ShareRaw.includes('s3.example.test') && !s3ShareRaw.includes('备份桶') && !s3ShareRaw.includes('AKID') && !s3ShareRaw.includes('"drive"'), '★ 分享信息不泄露 src / 源名 / bucket / endpoint / AccessKey', r.data);
+  ok(!('src' in r.data) && !('bucket' in r.data) && !('endpoint' in r.data) && !('accessKeyId' in r.data) && !('region' in r.data) && !('storageName' in r.data) && !s3ShareRaw.includes('s3.example.test') && !s3ShareRaw.includes('备份桶'), '★ 分享信息不泄漏源名 / 桶 / endpoint / 密钥', s3ShareRaw);
   await api('DELETE', '/api/share/' + tmpS3Share, { cookie: adminCookie });
 
   // ---- 按源列表：各看各的 ----
   r = await api('GET', '/api/files?prefix=ms', { cookie: adminCookie });
   ok(r.data.src === srcA, '★ 不带 src 时用 viewSrc=A', r.data.src);
-  ok((r.data.files || []).some(f => f.key === 'ms/multi.txt'), '★ A 的列表里有这个文件');
+  ok((r.data.files || []).some(f => f.key === 'ms/multi.txt') && !(r.data.files || []).some(f => f.key === 'ms/explicit-b.txt'), '★ A 的列表只有 A 上的文件', r.data.files && r.data.files.map(f => f.key));
   r = await api('GET', '/api/files?prefix=ms&src=' + encodeURIComponent(srcB), { cookie: adminCookie });
-  ok(r.data.src === srcB && (r.data.files || []).some(f => f.key === 'ms/multi.txt'), '★ ?src=B 看 B 的列表', r.data.src);
+  ok(r.data.src === srcB && (r.data.files || []).some(f => f.key === 'ms/explicit-b.txt') && !(r.data.files || []).some(f => f.key === 'ms/multi.txt'), '★ ?src=B 只看到 B 上的文件', r.data.src);
 
   // ---- 同名文件在两个源各一份、互不影响 ----
-  await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { action: 'set-targets', uploadTo: [srcB] } });
-  r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['multi.txt', 'only-b']], 'ms') });
+  const fdBUpload = mkForm([['multi.txt', 'only-b']], 'ms'); fdBUpload.append('src', srcB);
+  r = await api('POST', '/api/upload', { cookie: adminCookie, form: fdBUpload });
   ok(r.status === 200 && r.data.uploaded[0].srcs.length === 1 && r.data.uploaded[0].srcs[0] === srcB,
-    '★ 切 uploadTo 后只写新目标 B', r.data.uploaded);
+    '★ 往 B 上传同名 multi.txt 只写 B', r.data.uploaded);
   r = await api('GET', '/api/file/ms/multi.txt?src=' + encodeURIComponent(srcA), { cookie: adminCookie });
-  ok(r.status === 200 && (await r.resp.text()) === 'both', '★ A 上的副本内容不变', r.status);
+  ok(r.status === 200 && (await r.resp.text()) === 'only-a', '★ A 上的副本内容不变', r.status);
   r = await api('GET', '/api/file/ms/multi.txt?src=' + encodeURIComponent(srcB), { cookie: adminCookie });
   ok(r.status === 200 && (await r.resp.text()) === 'only-b', '★ B 上的同名副本是后写的内容', r.status);
   ok(dba('SELECT src FROM files WHERE key = ?', 'ms/multi.txt').length === 2,
-    '★ 仍是两条记录（同源覆盖、不新增）');
+    '★ 两源各有独立记录（同 key 不同 src）');
+
+  // ---- 跨源投递：权限 / 参数 / 冲突 ----
+  console.log('== 跨源投递（服务端直接复制 / 移动） ==');
+  r = await api('POST', '/api/file/deliver', { cookie: bobCookie, json: { key: 'ms/multi.txt', from: srcA, to: srcB } });
+  ok(r.status === 403, '★ 普通用户不能跨源投递（403）', r.status);
+  r = await api('POST', '/api/file/deliver', { cookie: adminCookie, json: { key: 'ms/multi.txt', from: srcA, to: srcA } });
+  ok(r.status === 400, '★ 来源与目标相同 → 400', r.status);
+  r = await api('POST', '/api/file/deliver', { cookie: adminCookie, json: { key: 'ms/nope.txt', from: srcA, to: srcB } });
+  ok(r.status === 404, '★ 来源源上不存在该文件 → 404', r.status);
+  r = await api('POST', '/api/file/deliver', { cookie: adminCookie, json: { key: '_users/users.json', from: srcA, to: srcB } });
+  ok(r.status === 403, '★ 内部 key 不能投递', r.status);
+  r = await api('POST', '/api/file/deliver', { cookie: adminCookie, json: { key: 'ms/', from: srcA, to: srcB } });
+  ok(r.status === 400, '★ 文件夹投递暂不支持 → 400', r.status);
+  r = await api('POST', '/api/file/deliver', { cookie: adminCookie, json: { key: 'ms/multi.txt', from: 's3-deadbeef', to: srcB } });
+  ok(r.status === 404, '★ 来源存储源不存在 → 404', r.status);
+  r = await api('POST', '/api/file/deliver', { cookie: adminCookie, json: { key: 'ms/multi.txt', from: srcA, to: srcB } });
+  ok(r.status === 409 && r.data.code === 'TARGET_EXISTS', '★ 目标源已有同名文件时不覆盖（409）', r.status + ' ' + JSON.stringify(r.data));
+  ok(fakeS3.store.has('drive/ms/multi.txt') && Buffer.from(fakeS3.store.get('drive/ms/multi.txt').bytes).toString() === 'only-a' &&
+    fakeS3.store.has('drive2/ms/multi.txt') && Buffer.from(fakeS3.store.get('drive2/ms/multi.txt').bytes).toString() === 'only-b',
+    '★ 冲突后两边内容都未变');
+
+  // ---- 跨源投递：复制 A→B（默认保留来源） ----
+  r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['deliver.txt', 'from-a']], 'ms') });
+  ok(r.status === 200 && r.data.uploaded[0].srcs[0] === srcA, '准备投递源文件 deliver.txt（写在 A）');
+  r = await api('POST', '/api/file/deliver', { cookie: adminCookie, json: { key: 'ms/deliver.txt', from: srcA, to: srcB } });
+  ok(r.status === 200 && r.data.success && r.data.move === false && r.data.size === 6, '★ 复制投递 A→B 成功（默认保留来源）', r.data);
+  ok(fakeS3.store.has('drive/ms/deliver.txt') && fakeS3.store.has('drive2/ms/deliver.txt'), '★ 来源与目标两边各有一份');
+  ok(Buffer.from(fakeS3.store.get('drive2/ms/deliver.txt').bytes).toString() === 'from-a', '★ 目标源字节与来源一致');
+  rows = dba('SELECT src FROM files WHERE key = ?', 'ms/deliver.txt');
+  ok(rows.length === 2, '★ 复制后 files 表里两条记录', rows);
+
+  // 空文件也能复制到 S3（Content-Length: 0 也必须参与签名）
+  r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['empty.txt', '']], 'ms') });
+  ok(r.status === 200 && r.data.uploaded[0].size === 0 && r.data.uploaded[0].srcs[0] === srcA, '准备空文件 empty.txt（写在 A）');
+  r = await api('POST', '/api/file/deliver', { cookie: adminCookie, json: { key: 'ms/empty.txt', from: srcA, to: srcB } });
+  ok(r.status === 200 && fakeS3.store.has('drive2/ms/empty.txt') && fakeS3.store.get('drive2/ms/empty.txt').bytes.length === 0,
+    '★ 空文件也能跨源投递到 S3（content-length: 0）', r.data);
+  await api('DELETE', '/api/file/ms/empty.txt', { cookie: adminCookie });
+
+  // ---- 跨源投递：移动 A→B，分享链接跟着换源 ----
+  r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['moveme.txt', 'move-payload']], 'ms') });
+  ok(r.status === 200 && r.data.uploaded[0].srcs[0] === srcA, '准备 moveme.txt（写在 A）');
+  r = await api('POST', '/api/share', { cookie: adminCookie, json: { key: 'ms/moveme.txt', expireHours: 0 } });
+  const mvShareId = r.data.shareId;
+  r = await api('POST', '/api/file/deliver', { cookie: adminCookie, json: { key: 'ms/moveme.txt', from: srcA, to: srcB, move: true } });
+  ok(r.status === 200 && r.data.success && r.data.move === true, '★ 移动投递 A→B 成功', r.data);
+  ok(!fakeS3.store.has('drive/ms/moveme.txt') && fakeS3.store.has('drive2/ms/moveme.txt'), '★ 来源副本被删、目标副本存在');
+  rows = dba('SELECT src FROM files WHERE key = ?', 'ms/moveme.txt');
+  ok(rows.length === 1 && rows[0].src === srcB, '★ 移动后元数据只剩 B', rows);
+  r = await api('GET', '/api/share/' + mvShareId + '/file');
+  ok(r.status === 200 && (await r.resp.text()) === 'move-payload', '★ 移动后旧分享链接仍可读（share.src 自动改指向 B）', r.status);
+  await api('DELETE', '/api/share/' + mvShareId, { cookie: adminCookie });
+
+  // ---- 跨源投递：S3→R2 与 R2→S3 ----
+  r = await api('POST', '/api/file/deliver', { cookie: adminCookie, json: { key: 'ms/explicit-b.txt', from: srcB, to: 'r2' } });
+  ok(r.status === 200 && env.MY_BUCKET.store.has('ms/explicit-b.txt'), '★ 投递到内置 R2 成功（S3→R2）', r.data);
+  r = await api('GET', '/api/file/ms/explicit-b.txt?src=r2', { cookie: adminCookie });
+  ok(r.status === 200 && (await r.resp.text()) === 'to-b', '★ R2 上的字节与来源一致', r.status);
+
+  const fdR2 = mkForm([['r2src.txt', 'r2-bytes']], 'ms'); fdR2.append('src', 'r2');
+  r = await api('POST', '/api/upload', { cookie: adminCookie, form: fdR2 });
+  ok(r.status === 200 && r.data.uploaded[0].srcs[0] === 'r2', '★ 显式 src=r2 上传到内置 R2', r.data.uploaded);
+  r = await api('POST', '/api/file/deliver', { cookie: adminCookie, json: { key: 'ms/r2src.txt', from: 'r2', to: srcA } });
+  ok(r.status === 200 && fakeS3.store.has('drive/ms/r2src.txt') && Buffer.from(fakeS3.store.get('drive/ms/r2src.txt').bytes).toString() === 'r2-bytes', '★ R2→S3 投递成功', r.data);
+
+  // ---- 文件请求 / mkdir 跟随当前显示源或显式 src ----
+  r = await api('POST', '/api/request', { cookie: adminCookie, json: { title: 'src req', targetPrefix: 'reqin/', src: 's3-deadbeef' } });
+  ok(r.status === 400, '★ 文件请求引用不存在的存储源 → 400', r.status);
+  r = await api('POST', '/api/request', { cookie: adminCookie, json: { title: 'src req', targetPrefix: 'reqin/', src: srcB } });
+  ok(r.status === 200 && r.data.success, '准备指定了源 B 的文件请求', r.data);
+  const reqSrcId = r.data.id;
+  const rqForm = new FormData(); rqForm.append('file', new File(['request-bytes'], 'incoming.txt', { type: 'text/plain' }));
+  const rqUp = await api('POST', '/api/request/' + reqSrcId + '/upload', { form: rqForm });
+  ok(rqUp.status === 200 && rqUp.data.success && fakeS3.store.has('drive2/reqin/incoming.txt') && !fakeS3.store.has('drive/reqin/incoming.txt'),
+    '★ 文件请求上传写到创建时选定的存储源 B', rqUp.data);
+  await api('DELETE', '/api/request/' + reqSrcId, { cookie: adminCookie });
+
+  r = await api('POST', '/api/mkdir', { cookie: adminCookie, json: { name: 'msdir', prefix: 'ms', src: srcB } });
+  ok(r.status === 200 && fakeS3.store.has('drive2/ms/msdir/') && !fakeS3.store.has('drive/ms/msdir/'), '★ 新建文件夹写到显式 src=B（其他源不建占位）', r.data);
+  r = await api('DELETE', '/api/file/ms/msdir/?src=' + encodeURIComponent(srcB), { cookie: adminCookie });
+  ok(r.status === 200, '清理 B 上的测试目录', r.status);
 
   // ---- 按源删除：只删该副本 ----
   r = await api('DELETE', '/api/file/ms/multi.txt?src=' + encodeURIComponent(srcB), { cookie: adminCookie });
@@ -1630,18 +1723,18 @@ try {
   ok(rows.length === 1 && rows[0].src === srcA, '★ 元数据只剩 A 那条', rows);
 
   // ---- 不带 src 删除：删掉所有副本 ----
-  await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { action: 'set-targets', uploadTo: [srcA, srcB] } });
-  await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['all.txt', 'all']], 'ms') });
-  ok(dba('SELECT src FROM files WHERE key = ?', 'ms/all.txt').length === 2, '两源都传好了');
-  r = await api('DELETE', '/api/file/ms/all.txt', { cookie: adminCookie });
-  ok(r.status === 200 && (r.data.srcs || []).length === 2, '★ 不带 src 删除 = 删掉所有副本', r.data);
-  ok(!fakeS3.store.has('drive/ms/all.txt') && !fakeS3.store.has('drive2/ms/all.txt'), '★ 两个源上的对象都被删掉');
-  ok(dba('SELECT src FROM files WHERE key = ?', 'ms/all.txt').length === 0, '★ 元数据全清');
+  r = await api('DELETE', '/api/file/ms/deliver.txt', { cookie: adminCookie });
+  ok(r.status === 200 && (r.data.srcs || []).length === 2, '★ 不带 src 删除 = 删掉所有副本（A + B）', r.data);
+  ok(!fakeS3.store.has('drive/ms/deliver.txt') && !fakeS3.store.has('drive2/ms/deliver.txt'), '★ 两个源上的对象都被删掉');
+  ok(dba('SELECT src FROM files WHERE key = ?', 'ms/deliver.txt').length === 0, '★ 元数据全清');
+
+  // 为下面的用量断言清空 A 上的测试文件
+  await api('DELETE', '/api/file/ms/multi.txt?src=' + encodeURIComponent(srcA), { cookie: adminCookie });
+  await api('DELETE', '/api/file/ms/r2src.txt?src=' + encodeURIComponent(srcA), { cookie: adminCookie });
 
   // ---- 用量：每个源各自算 ----
-  // 先把 A 上剩下的 multi.txt 清掉，这样 A 的用量只剩接下来这个 u.txt，数字好对
-  await api('DELETE', '/api/file/ms/multi.txt?src=' + encodeURIComponent(srcA), { cookie: adminCookie });
-  await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['u.txt', '12345']], 'ms') });
+  r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['u.txt', '12345']], 'ms') });
+  ok(r.status === 200 && r.data.uploaded[0].srcs[0] === srcA, '准备用量测试文件 u.txt（写在 A）');
   r = await api('GET', '/api/storage?src=' + encodeURIComponent(srcA), { cookie: adminCookie });
   ok(r.status === 200 && r.data.current === srcA && r.data.currentType === 's3', '★ /api/storage?src=A', r.data.current);
   ok(r.data.usedBytes === 5, '★ A 的用量 = 5 字节（只有 u.txt）', r.data.usedBytes);
@@ -1658,23 +1751,28 @@ try {
   r = await api('GET', '/api/search?q=multi.txt&src=' + encodeURIComponent(srcB), { cookie: adminCookie });
   ok((r.data.results || []).length === 0, '★ B 上没有 multi.txt（A 才有）', r.data.results);
 
-  // ---- 删除源 ----
+  // ---- 删除源：先清空 B 上其余测试文件，只留一个孤儿记录 ----
+  await api('DELETE', '/api/file/ms/moveme.txt?src=' + encodeURIComponent(srcB), { cookie: adminCookie });
+  await api('DELETE', '/api/file/ms/explicit-b.txt?src=' + encodeURIComponent(srcB), { cookie: adminCookie });
+  await api('DELETE', '/api/file/reqin/incoming.txt?src=' + encodeURIComponent(srcB), { cookie: adminCookie });
+  const fdBOrphan = mkForm([['b-orphan.txt', 'b-only']], 'ms'); fdBOrphan.append('src', srcB);
+  r = await api('POST', '/api/upload', { cookie: adminCookie, form: fdBOrphan });
+  ok(r.status === 200 && r.data.uploaded[0].srcs[0] === srcB, '在 B 上准备一条孤儿记录');
   r = await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { action: 'delete-source', id: 'r2' } });
   ok(r.status === 400, '★ R2 不能删', r.status);
   r = await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { action: 'delete-source', id: srcB } });
-  ok(r.status === 200 && r.data.orphanFiles === 1, '★ 删 B：报告 1 条孤儿记录（u.txt）', r.data);
+  ok(r.status === 200 && r.data.orphanFiles === 1, '★ 删 B：报告 1 条孤儿记录', r.data);
   gs = await api('GET', '/api/admin/settings', { cookie: adminCookie });
   ok(gs.data.storage.sources.length === 2, '删源后只剩 r2 + A', gs.data.storage.sources.length);
-  ok(gs.data.storage.uploadTo.indexOf(srcB) < 0, '★ 被删的源从 uploadTo 里剔除', gs.data.storage.uploadTo);
+  ok(gs.data.storage.viewSrc === srcA && !('uploadTo' in gs.data.storage), '★ 删 B 不影响 viewSrc=A（也没有 uploadTo）', gs.data.storage.viewSrc);
 
-  // ---- 分片上传：每个目标一个 multipart ----
-  await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { action: 'set-targets', uploadTo: [srcA, 'r2'] } });
+  // ---- 分片上传：只给当前显示的源建一个 multipart ----
   const mpInit = await api('POST', '/api/upload/multipart/init', {
-    cookie: bobCookie, json: { fileName: 'multi.bin', prefix: 'ms2', contentType: 'application/octet-stream' }
+    cookie: bobCookie, json: { fileName: 'multi.bin', prefix: 'ms2', contentType: 'application/octet-stream', src: srcA }
   });
-  ok(mpInit.status === 200 && (mpInit.data.targets || []).length === 2, '★ 分片 init 建了两个目标', mpInit.data);
-  ok(mpInit.data.targets.some(t => t.src === 'r2') && mpInit.data.targets.some(t => t.src === srcA),
-    '★ 目标分别是 r2 与 S3 源 A', mpInit.data.targets);
+  ok(mpInit.status === 200 && (mpInit.data.targets || []).length === 1 && mpInit.data.targets[0].src === srcA,
+    '★ 分片 init 只建一个目标（源 A）', mpInit.data);
+  ok(mpInit.data.src === srcA, '★ init 返回的 src 就是目标源', mpInit.data.src);
 
   for (const t of mpInit.data.targets) {
     for (const [n, body] of [[1, 'AAAA'], [2, 'BB']]) {
@@ -1691,11 +1789,11 @@ try {
     });
     ok(done.status === 200 && done.data.src === t.src, '★ complete 落到该目标源', done.data);
   }
-  ok(env.MY_BUCKET.store.get('ms2/multi.bin') && env.MY_BUCKET.store.get('ms2/multi.bin').data.toString() === 'AAAABB',
-    '★ R2 侧合并后内容正确');
+  ok(!env.MY_BUCKET.store.has('ms2/multi.bin'), '★ R2 没收到分片上传（上传源是 A）');
   ok(fakeS3.store.get('drive/ms2/multi.bin') &&
-    Buffer.from(fakeS3.store.get('drive/ms2/multi.bin').bytes).toString() === 'AAAABB', '★ S3 侧合并后内容正确');
-  ok(dba('SELECT src FROM files WHERE key = ?', 'ms2/multi.bin').length === 2, '★ 分片上传也写了两条元数据');
+    Buffer.from(fakeS3.store.get('drive/ms2/multi.bin').bytes).toString() === 'AAAABB', '★ S3 源 A 合并后内容正确');
+  rows = dba('SELECT src FROM files WHERE key = ?', 'ms2/multi.bin');
+  ok(rows.length === 1 && rows[0].src === srcA, '★ 分片上传也只写一条元数据（源 A）', rows);
 
   // ---- 连接失败要给出可读原因 ----
   r = await api('POST', '/api/admin/settings/storage/test', {
@@ -1716,7 +1814,8 @@ try {
   // ---- 清理 ----
   await api('DELETE', '/api/file/ms/u.txt?src=' + encodeURIComponent(srcA), { cookie: adminCookie });
   await api('DELETE', '/api/file/ms2/multi.bin', { cookie: adminCookie });
-  await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { action: 'set-targets', uploadTo: ['r2'] } });
+  await api('DELETE', '/api/file/ms/explicit-b.txt', { cookie: adminCookie });
+  await api('DELETE', '/api/file/ms/r2src.txt', { cookie: adminCookie });
   await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { action: 'set-view', id: 'r2' } });
 } finally {
   globalThis.fetch = realSettingsFetch;
@@ -1733,20 +1832,20 @@ sv = await api('POST', '/api/admin/settings/storage', {
   json: { source: 'r2', endpoint: 'https://s3.keep.test', region: 'auto', bucket: 'keepbucket', accessKeyId: 'AKKEEP', secretAccessKey: 'keepsecret', pathStyle: true }
 });
 ok(sv.status === 200 && sv.data.source === 'r2' && sv.data.s3Configured === true,
-  '★ 填了 S3 字段但写入源仍选 R2：配置也要存下来', sv.data);
+  '★ 填了 S3 字段但当前显示源仍选 R2：配置也要存下来', sv.data);
 
 let gs2 = await api('GET', '/api/admin/settings', { cookie: adminCookie });
-ok(gs2.data.storage.uploadTo[0] === 'r2', '★ 回读：写入源仍是 R2', gs2.data.storage.uploadTo);
+ok(gs2.data.storage.viewSrc === 'r2' && !('uploadTo' in gs2.data.storage), '★ 回读：当前显示 / 上传源仍是 R2（无 uploadTo）', gs2.data.storage.viewSrc);
 const keptSrc = gs2.data.storage.sources.filter(s => (s.bucket || '') === 'keepbucket')[0] || {};
 ok(keptSrc.endpoint === 'https://s3.keep.test' && keptSrc.bucket === 'keepbucket', '回读的桶名 / Endpoint 正确', keptSrc);
 
 sv = await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { source: 's3' } });
 ok(sv.status === 200 && sv.data.source === 's3' && sv.data.s3Configured === true,
-  '★ 只切写入源、S3 字段留空：沿用已保存配置', sv.data);
+  '★ 只切到 S3 源、S3 字段留空：沿用已保存配置', sv.data);
 gs2 = await api('GET', '/api/admin/settings', { cookie: adminCookie });
 const nowS3 = gs2.data.storage.sources.filter(s => s.type === 's3');
 ok(nowS3.some(s => s.bucket === 'keepbucket' && s.endpoint === 'https://s3.keep.test'),
-  '★ 切写入源不会弄丢已有 S3 配置', nowS3.map(s => s.bucket));
+  '★ 切当前源不会弄丢已有 S3 配置', nowS3.map(s => s.bucket));
 
 sv = await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { source: 'r2', endpoint: 'https://s3.half.test' } });
 ok(sv.status === 400, '★ 只填 Endpoint 没填桶名 → 400（不静默忽略）', sv.status + ' ' + JSON.stringify(sv.data));
@@ -1760,11 +1859,10 @@ for (const s of (await api('GET', '/api/admin/settings', { cookie: adminCookie }
 }
 gs2 = await api('GET', '/api/admin/settings', { cookie: adminCookie });
 ok(gs2.data.storage.sources.length === 1 && gs2.data.storage.sources[0].id === 'r2' &&
-  gs2.data.storage.viewSrc === 'r2' && gs2.data.storage.uploadTo[0] === 'r2',
-  '★ 收尾后只剩内置 R2，viewSrc/uploadTo 都在 R2', gs2.data.storage);
+  gs2.data.storage.viewSrc === 'r2' && !('uploadTo' in gs2.data.storage),
+  '★ 收尾后只剩内置 R2，viewSrc=r2 且没有 uploadTo', gs2.data.storage);
 
 await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { source: 'r2' } });
-
 // ============ 站点图标（外观）============
 console.log('== 站点图标 ==');
 const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
@@ -2185,7 +2283,7 @@ console.log('== D1: 多存储源结构迁移 ==');
   ok(migratedS3.type === 's3' && migratedS3.bucket === 'oldbucket' && migratedS3.endpoint === 'https://old.example.test',
     '★ 迁移保留了 endpoint/桶名', migratedS3);
   ok(/^s3-[0-9a-f]{8}$/.test(migratedS3.id || ''), '★ 迁移出来的 S3 源 id 合法', migratedS3.id);
-  ok(os.uploadTo.length === 1 && os.uploadTo[0] === migratedS3.id, '★ 老 source="s3" → uploadTo 指向该 S3 源', os.uploadTo);
+  ok(!('uploadTo' in os), '★ 老 source="s3" 迁移后不再有 uploadTo（上传跟随 viewSrc）', Object.keys(os));
   ok(os.viewSrc === migratedS3.id, '★ 老 source="s3" → viewSrc 也在该 S3 源', os.viewSrc);
 
   const rawAfter = JSON.parse(oldDb._sqlite.prepare("SELECT value FROM settings WHERE key = 'storage'").get().value);

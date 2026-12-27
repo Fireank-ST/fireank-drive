@@ -8,15 +8,16 @@ import { base64urlEncode, base64urlDecode, encoder, decoder, sha256 } from './cr
 //   1) **控制面永远在 D1**：用户 / 通行密钥 / 文件索引 / 分享 / 请求 / 分片记录都在 D1。
 //      接入存储源只搬「文件字节」，所以增删源、换目标都不会丢用户、分享和元数据。
 //   2) **每个文件记 (key, src)**：同一路径可以在多个源上各有一条记录，互不影响。
-//      读取永远按记录里的 src 选后端，与「当前写入目标」无关 —— 切 uploadTo 不会让旧文件失联。
+//      读取永远按记录里的 src 选后端，与「当前显示 / 上传源」无关 —— 切 viewSrc 不会让旧文件失联。
 //   3) **S3 Secret 加密后存 D1**：AES-GCM，密钥材料来自 TOKEN_SECRET（或 ADMIN_PASSWORD）。
 //      换掉 TOKEN_SECRET 会导致解不开 —— 面板里会明确提示「重新填写 Secret」，不是数据损坏。
-//   4) 上传写 uploadTo 里的**每一个**源；viewSrc 只决定界面默认显示哪个源的文件列表。
+//   4) 上传写入当前显示的源（viewSrc；客户端上传统一带显示中的 src）；高版本旧数据里的
+//      uploadTo（多目标写入时代）直接忽略 —— 新上传不再同时写多个源，跨源搬运走「跨源投递」。
 //
 // settings.storage 的形状：
 //   { sources: [{id, type:'r2'|'s3', name, endpoint?, region?, bucket?, accessKeyId?,
 //                secret?{iv,data}, pathStyle?, updatedAt?}],
-//     uploadTo: [id...], viewSrc: id }
+//     viewSrc: id }
 //   - r2 是内置源：id 固定 'r2'、永远排第一、不可删改
 //   - S3 源 id 形如 's3-<8hex>'
 // 老形状 { source:'r2'|'s3', s3:{...} } 读到就迁移并写回（幂等）。
@@ -28,7 +29,7 @@ export function defaultR2Source() {
 }
 
 export function defaultStorageSettings() {
-  return { sources: [defaultR2Source()], uploadTo: [R2_SOURCE_ID], viewSrc: R2_SOURCE_ID };
+  return { sources: [defaultR2Source()], viewSrc: R2_SOURCE_ID };
 }
 
 export function newS3SourceId() {
@@ -72,7 +73,9 @@ export function normalizeSource(raw) {
   return out;
 }
 
-// 新形状规范化：R2 永远在第一位；丢掉形状坏/重复的源；引用失效的 id 从 uploadTo 里剔除
+// 新形状规范化：R2 永远在第一位；丢掉形状坏/重复的源；viewSrc 失效时回退 R2。
+// 旧数据里可能还有 uploadTo 字段（多目标写入时代），这里直接忽略并丢弃：
+// 上传永远跟随当前显示的源（viewSrc，或请求里显式指定的 src）。
 export function normalizeStorageSettings(raw) {
   const sources = [defaultR2Source()];
   const seen = {};
@@ -84,15 +87,8 @@ export function normalizeStorageSettings(raw) {
     seen[s.id] = true;
     sources.push(s);
   }
-  let uploadTo = [];
-  const want = (raw && Array.isArray(raw.uploadTo)) ? raw.uploadTo : [];
-  for (let i = 0; i < want.length; i++) {
-    const id = String(want[i] || '');
-    if (seen[id] && uploadTo.indexOf(id) < 0) uploadTo.push(id);
-  }
-  if (!uploadTo.length) uploadTo = [R2_SOURCE_ID];
   const viewSrc = (raw && seen[raw.viewSrc]) ? raw.viewSrc : R2_SOURCE_ID;
-  return { sources: sources, uploadTo: uploadTo, viewSrc: viewSrc };
+  return { sources: sources, viewSrc: viewSrc };
 }
 
 // 老形状 { source, s3 } → 新形状。纯函数（不碰 env），方便单测与幂等写回。
@@ -107,11 +103,9 @@ export function migrateLegacyStorageSettings(raw) {
     name: s3.name || 'S3 兼容存储'
   }));
   if (!one) return defaultStorageSettings();
-  const onS3 = raw.source === 's3';
   return {
     sources: [defaultR2Source(), one],
-    uploadTo: [onS3 ? one.id : R2_SOURCE_ID],
-    viewSrc: onS3 ? one.id : R2_SOURCE_ID
+    viewSrc: raw.source === 's3' ? one.id : R2_SOURCE_ID
   };
 }
 

@@ -653,8 +653,8 @@ export async function loadRequest(env, id) {
     expireHours: Number(r.expire_hours) || 0,
     fileCount: Number(r.file_count) || 0,
     bytesUsed: Number(r.bytes_used) || 0,
-    // 记下创建时的主写入源，便于排查「这个请求收的文件落在哪」。
-    // 实际上传仍按当前 uploadTo 写所有目标（见 handleRequestUpload）。
+    // 记下创建时主页显示的存储源；之后所有提交到这个请求的文件都写到这个源
+    // （见 handleRequestUpload，调用 uploadTargets(env, req.src)）。
     src: String(r.src || R2_SOURCE_ID)
   };
 }
@@ -722,5 +722,14 @@ export async function fixupSharesForMove(env, oldKey, newKey, isFolder) {
       await database.prepare('UPDATE shares SET file_key = ?, file_name = ? WHERE file_key = ?')
         .bind(newKey, newKey.split('/').pop(), oldKey).run();
     }
+  } catch (e) { /* 修不上不影响主流程 */ }
+}
+
+// 跨源「移动」投递后，把指向该文件旧源的分享记录改指向新源（分享链接继续有效）
+export async function reassignSharesSource(env, key, fromSrc, toSrc) {
+  try {
+    const database = await db(env);
+    await database.prepare('UPDATE shares SET src = ? WHERE file_key = ? AND src = ?')
+      .bind(toSrc, key, fromSrc).run();
   } catch (e) { /* 修不上不影响主流程 */ }
 }

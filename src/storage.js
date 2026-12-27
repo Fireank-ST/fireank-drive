@@ -1,4 +1,4 @@
-// Fireank Drive — 多存储源调度：按 src 选后端 / 上传目标 / 单源列表 / 用量统计 / R2 对象响应 / 分片旁路表
+// Fireank Drive — 多存储源调度：按 src 选后端 / 当前显示源上传 / 单源列表 / 用量统计 / R2 对象响应 / 分片旁路表
 // 模块约定见 AGENTS.md；入口是 src/index.js。
 
 import { jsonResponse, formatBytes } from './util.js';
@@ -23,7 +23,7 @@ export async function dataBucketFor(env, src) {
 // 读某个 key 应该走哪个后端。
 //   带 src  → 直接用它（列表/下载/删除带上 ?src= 时走这条）
 //   不带 src → 先按 viewSrc 找这条记录，再退到「这个 key 任意一条记录」，最后退 r2
-// 注意：这里选的是**记录里的 src**，不是当前 uploadTo —— 切写入目标不会让旧文件失联。
+// 注意：这里选的是**记录里的 src**，不是当前显示源 —— 切显示源不会让旧文件失联。
 export async function bucketForKey(env, key, src) {
   if (src) {
     const settings = await loadStorageSettings(env);
@@ -39,21 +39,15 @@ export async function bucketForKey(env, key, src) {
   return dataBucketFor(env, any ? any.src : R2_SOURCE_ID);
 }
 
-// 新上传要写哪些后端（看设置里的 uploadTo）。
-// 解析不出来就抛错：宁可整个上传失败，也不要「以为写了两份、其实只写了一份」。
-export async function uploadTargets(env) {
+// 新上传要写的后端：只写一个源 —— 客户端传当前显示的 src，缺省用服务端 viewSrc。
+// 解析不出来就抛错，让调用方回明确错误（而不是悄悄写去 R2）。
+export async function uploadTargets(env, requestedSrc) {
   const settings = await loadStorageSettings(env);
-  const ids = (settings.uploadTo && settings.uploadTo.length) ? settings.uploadTo : [R2_SOURCE_ID];
-  const out = [];
-  for (let i = 0; i < ids.length; i++) {
-    const id = ids[i];
-    const source = pickSource(settings, id);
-    if (!source) throw new Error('上传目标 ' + id + ' 已被移除，请到设置里重新选择');
-    if (!sourceUsable(env, source)) throw new Error('上传目标「' + source.name + '」配置不完整，请到设置里检查');
-    out.push({ src: id, bucket: await dataBucketFor(env, id) });
-  }
-  if (!out.length) out.push({ src: R2_SOURCE_ID, bucket: await dataBucketFor(env, R2_SOURCE_ID) });
-  return out;
+  const want = String(requestedSrc || settings.viewSrc || R2_SOURCE_ID);
+  const source = pickSource(settings, want);
+  if (!source) throw new Error('存储源不存在或已被移除，请刷新页面后重试');
+  if (!sourceUsable(env, source)) throw new Error('存储源「' + source.name + '」配置不完整，当前不可写');
+  return [{ src: source.id, bucket: await dataBucketFor(env, source.id) }];
 }
 
 // 列一个源的对象（单源，不再合并）。
@@ -294,8 +288,6 @@ export async function handleStorageUsage(env, url) {
       current: current,
       currentType: 's3',
       currentName: currentSource ? currentSource.name : current,
-      // uploadTo 让前端能标出「哪些源是写入目标」
-      uploadTo: settings.uploadTo,
       viewSrc: settings.viewSrc,
       sources: sources,
       usedBytes: used,
@@ -352,7 +344,6 @@ export async function handleStorageUsage(env, url) {
     current: R2_SOURCE_ID,
     currentType: 'r2',
     currentName: currentSource ? currentSource.name : 'R2',
-    uploadTo: settings.uploadTo,
     viewSrc: settings.viewSrc,
     sources: sources
   }));

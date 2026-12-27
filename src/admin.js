@@ -146,7 +146,6 @@ export async function handleGetSettings(env) {
   const sources = settings.sources.map(function(s) {
     return publicSource(s, Object.assign({ files: 0, bytes: 0 }, stats[s.id] || {}, {
       usable: sourceUsable(env, s),
-      isTarget: settings.uploadTo.indexOf(s.id) >= 0,
       isView: settings.viewSrc === s.id
     }));
   });
@@ -154,7 +153,6 @@ export async function handleGetSettings(env) {
     build: BUILD,
     storage: {
       sources: sources,
-      uploadTo: settings.uploadTo,
       viewSrc: settings.viewSrc,
       r2Bound: !!env.MY_BUCKET,
       totalBytes: store.totalBytes || 0,
@@ -216,7 +214,7 @@ export async function buildS3SourceFromBody(env, settings, body) {
   };
 }
 
-// action: save-source —— 新增或编辑一个 S3 源。**不会**改 uploadTo（「保存配置」≠「切写入源」）
+// action: save-source —— 新增或编辑一个 S3 源，不改当前显示 / 上传源。
 export async function storageSaveSource(env, settings, body) {
   const built = await buildS3SourceFromBody(env, settings, body);
   if (!built.ok) return jsonResponse({ error: built.error }, built.status);
@@ -224,7 +222,6 @@ export async function storageSaveSource(env, settings, body) {
     sources: built.created
       ? settings.sources.concat([built.source])
       : settings.sources.map(function(s) { return s.id === built.source.id ? built.source : s; }),
-    uploadTo: settings.uploadTo.slice(),
     viewSrc: settings.viewSrc
   };
   const saved = await saveStorageSettings(env, next);
@@ -232,7 +229,6 @@ export async function storageSaveSource(env, settings, body) {
     success: true,
     created: built.created,
     source: publicSource(built.source, { usable: sourceUsable(env, built.source) }),
-    uploadTo: saved.uploadTo,
     viewSrc: saved.viewSrc
   });
 }
@@ -247,10 +243,8 @@ export async function storageDeleteSource(env, settings, body) {
 
   const next = {
     sources: settings.sources.filter(function(s) { return s.id !== id; }),
-    uploadTo: settings.uploadTo.filter(function(x) { return x !== id; }),
     viewSrc: settings.viewSrc === id ? R2_SOURCE_ID : settings.viewSrc
   };
-  if (!next.uploadTo.length) next.uploadTo = [R2_SOURCE_ID];
   const saved = await saveStorageSettings(env, next);
 
   let orphanFiles = 0;
@@ -264,43 +258,28 @@ export async function storageDeleteSource(env, settings, body) {
     success: true,
     deleted: id,
     orphanFiles: orphanFiles,
-    uploadTo: saved.uploadTo,
     viewSrc: saved.viewSrc
   });
 }
 
-// action: set-targets —— 改「上传写哪些源」
+// action: set-targets —— 旧版的「写入」开关已取消（上传自动跟随当前显示的源），保留路由给出明确提示。
 export async function storageSetTargets(env, settings, body) {
-  if (!Array.isArray(body.uploadTo)) return jsonResponse({ error: '缺少 uploadTo 列表' }, 400);
-  const ids = [];
-  for (let i = 0; i < body.uploadTo.length; i++) {
-    const id = String(body.uploadTo[i] || '');
-    const s = pickSource(settings, id);
-    if (!s) return jsonResponse({ error: '存储源 ' + id + ' 不存在' }, 400);
-    if (ids.indexOf(id) < 0) ids.push(id);
-  }
-  if (!ids.length) return jsonResponse({ error: '至少要选一个上传目标' }, 400);
-  const saved = await saveStorageSettings(env, {
-    sources: settings.sources, uploadTo: ids, viewSrc: settings.viewSrc
-  });
-  return jsonResponse({ success: true, uploadTo: saved.uploadTo, viewSrc: saved.viewSrc });
+  return jsonResponse({ error: '「写入」开关已取消：上传会自动写入主页当前显示的存储源', code: 'WRITE_TARGETS_REMOVED' }, 400);
 }
 
-// action: set-view —— 改「列表默认显示哪个源」
+// action: set-view —— 改当前显示哪个源（同时新上传就写这个源）
 export async function storageSetView(env, settings, body) {
   const id = String(body.id || body.src || '').trim();
   const target = pickSource(settings, id);
   if (!target) return jsonResponse({ error: '存储源不存在' }, 404);
   const saved = await saveStorageSettings(env, {
-    sources: settings.sources, uploadTo: settings.uploadTo, viewSrc: id
+    sources: settings.sources, viewSrc: id
   });
-  return jsonResponse({ success: true, viewSrc: saved.viewSrc, uploadTo: saved.uploadTo });
+  return jsonResponse({ success: true, viewSrc: saved.viewSrc });
 }
 
 // 老形状兼容：{ source:'r2'|'s3', endpoint, region, bucket, accessKeyId, secretAccessKey, pathStyle }
-// 「保存 S3 配置」与「把新上传切到 S3」是两件事，这里保持旧语义：
-//   - 填了任一 S3 字段 → 存/更新那个 S3 源
-//   - source='s3' → 上传目标切成该 S3 源；source='r2' → 上传目标回到 R2
+// 填了任一 S3 字段 → 存/更新那个 S3 源；source='s3' 切到该 S3 源（显示+上传），'r2' 切回 R2。
 export async function storageLegacySave(env, settings, body) {
   const wantsS3 = body.source === 's3';
   const endpoint = String(body.endpoint || '').trim().replace(/\/+$/, '');
@@ -314,7 +293,6 @@ export async function storageLegacySave(env, settings, body) {
   }
 
   let sources = settings.sources.slice();
-  let uploadTo = settings.uploadTo.slice();
   let viewSrc = settings.viewSrc;
   let activeS3 = s3List.length ? s3List[0] : null;
 
@@ -329,23 +307,20 @@ export async function storageLegacySave(env, settings, body) {
       : sources.map(function(s) { return s.id === activeS3.id ? activeS3 : s; });
   }
 
-  // viewSrc 跟写入目标保持一致：老调用方说 source='r2' 就是「我在用 R2」，
-  // 那列表/WebDAV 也该看 R2；只有 source='s3' 才把视图切到那个 S3 源。
+  // 显示源同时就是上传源：老调用方说 source='r2' 就是「我在用 R2」，
+  // 那列表/WebDAV/上传都该走 R2；只有 source='s3' 才切到那个 S3 源。
   if (wantsS3) {
     if (!activeS3) return jsonResponse({ error: '尚未配置 S3 存储源' }, 400);
-    uploadTo = [activeS3.id];
     viewSrc = activeS3.id;
   } else {
-    uploadTo = [R2_SOURCE_ID];
     viewSrc = R2_SOURCE_ID;
   }
 
-  const saved = await saveStorageSettings(env, { sources: sources, uploadTo: uploadTo, viewSrc: viewSrc });
+  const saved = await saveStorageSettings(env, { sources: sources, viewSrc: viewSrc });
   return jsonResponse({
     success: true,
-    source: saved.uploadTo[0] === R2_SOURCE_ID ? 'r2' : 's3',
+    source: saved.viewSrc === R2_SOURCE_ID ? 'r2' : 's3',
     s3Configured: saved.sources.some(function(s) { return s.type === 's3'; }),
-    uploadTo: saved.uploadTo,
     viewSrc: saved.viewSrc,
     sources: saved.sources.map(function(s) { return publicSource(s); })
   });
