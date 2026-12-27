@@ -522,6 +522,14 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .detail-info{display:grid;grid-template-columns:auto 1fr;gap:8px 20px;font-size:14px;margin-bottom:20px;}
 .detail-info .label{color:#8c8c8c;}
 .detail-info .value{color:#e6e6e6;word-break:break-all;}
+/* 详情页元信息右侧的存储源标识：只显示服务类别（如 Cloudflare R2），不显示源名 / 桶 / endpoint */
+.detail-facts{display:flex;align-items:flex-start;justify-content:space-between;gap:12px 20px;flex-wrap:wrap;margin-bottom:20px;}
+.detail-facts .detail-info{margin-bottom:0;min-width:0;}
+.detail-storage{display:inline-flex;flex-direction:column;gap:6px;flex:none;padding:10px 14px;border:1px solid #2a2a2a;border-radius:8px;background:rgba(255,255,255,.035);}
+.detail-storage-label{font-size:12px;line-height:1.2;color:#8c8c8c;}
+.detail-storage-value{display:inline-flex;align-items:center;gap:8px;font-size:14px;line-height:1.25;color:#e6e6e6;font-weight:500;white-space:nowrap;}
+.detail-storage-logo{display:inline-flex;align-items:center;justify-content:center;flex:none;width:20px;height:20px;color:#c9c9c9;}
+.detail-storage-logo svg{display:block;width:100%;height:100%;}
 .share-section{border-top:1px solid #2a2a2a;padding-top:16px;margin-top:8px;}
 .share-link-box{display:flex;gap:8px;align-items:center;margin-top:8px;}
 .share-link-box input{flex:1;padding:8px 10px;background:#131313;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:13px;outline:none;}
@@ -1007,6 +1015,10 @@ html[data-display-mode="glass"] .text-preview{background:rgba(10,12,18,calc(.26 
 html[data-display-mode="glass"] .text-src,
 html[data-display-mode="glass"] .html-src{background:rgba(8,10,16,calc(.32 * var(--glass-d)));}
 html[data-display-mode="glass"] .share-section{border-top-color:rgba(255,255,255,.1);}
+html[data-display-mode="glass"] .detail-storage{background:rgba(255,255,255,calc(.035 * var(--glass-d)));border-color:rgba(255,255,255,.12);}
+html[data-display-mode="glass"] .detail-storage-label{color:#cdd6e2;}
+html[data-display-mode="glass"] .detail-storage-value{color:#f1f4f9;}
+html[data-display-mode="glass"] .detail-storage-logo{color:#cdd6e2;}
 
 /* 设置面板内部（面板本身已是玻璃：内部用 rgba 白 + 发丝线区分层次） */
 html[data-display-mode="glass"] .settings-head{border-bottom-color:rgba(255,255,255,.10);}
@@ -3493,12 +3505,20 @@ function renderDetailView(info, key, isShared) {
     html += '<div class="detail-preview" style="padding:40px;color:#8c8c8c;">' + getFileIcon(fileName, 64) + '</div>';
   }
 
-  // Info
+  // Info（左侧类型 / 大小 / 时间 / 分享者；右侧是脱敏后的存储源类别）
+  html += '<div class="detail-facts">';
   html += '<div class="detail-info">';
   html += '<span class="label">类型</span><span class="value">' + escapeHtml(getFileTypeLabel(fileName)) + '</span>';
   html += '<span class="label">大小</span><span class="value">' + formatSize(fileSize) + '</span>';
   if (info.uploaded || info.created) { html += '<span class="label">时间</span><span class="value">' + formatDate(info.uploaded || info.created) + '</span>'; }
   if (info.createdBy) { html += '<span class="label">分享者</span><span class="value">' + escapeHtml(info.createdBy) + '</span>'; }
+  html += '</div>';
+  if (info.storageLabel) {
+    html += '<div class="detail-storage" title="只显示存储服务类型，不公开存储位置与凭据">';
+    html += '<span class="detail-storage-label">存储源</span>';
+    html += '<span class="detail-storage-value">' + detailStorageLogo(info.storageProvider) + '<span>' + escapeHtml(info.storageLabel) + '</span></span>';
+    html += '</div>';
+  }
   html += '</div>';
 
   // Download button
@@ -3982,6 +4002,12 @@ function storageProviderLogoSvg(p) {
   if (p.key === "aws") return '<svg viewBox="0 0 48 28" aria-hidden="true"><text x="4" y="16" font-family="Arial,Helvetica,sans-serif" font-size="18" font-weight="700" fill="currentColor">aws</text><path d="M6 22c10 3.4 22 3.2 32-1.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M35 18.6l6 1.8-4.7 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
   if (p.key === "s3") return '<svg viewBox="0 0 40 28" aria-hidden="true"><text x="3" y="21" font-family="Arial,Helvetica,sans-serif" font-size="20" font-weight="800" fill="currentColor">S3</text></svg>';
   return '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="' + (SRC_LOGO_PATHS[p.key] || "") + '"/></svg>';
+}
+// 详情页存储源标识：key 只来自服务端的提供商类别（cloudflare / aws / backblaze / minio / s3），
+// 没有 key（如源已被删除的旧文件）时只显示文字标签，不渲染空 logo。
+function detailStorageLogo(key) {
+  if (key !== "aws" && key !== "s3" && !(SRC_LOGO_PATHS && SRC_LOGO_PATHS[key])) return "";
+  return '<span class="detail-storage-logo" aria-hidden="true">' + storageProviderLogoSvg({ key: key }) + '</span>';
 }
 function renderStorageSourceList() {
   var box = document.getElementById("storageSourceList");

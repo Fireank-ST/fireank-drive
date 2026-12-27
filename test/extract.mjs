@@ -384,6 +384,9 @@ for (const marker of ['function lightboxClampPan', 'img.draggable = false', 'img
 console.log((html.includes('#lightboxImg.zoomed{cursor:grab;}') && html.includes('#lightboxImg.dragging{cursor:grabbing;transition:none;}') ? 'OK   ' : 'MISS ') + 'lightbox-pan CSS: cursor grab / grabbing');
 console.log((clientJs.includes('if (dv && !dv.classList.contains("hidden")) return false;') && clientJs.includes('if (mc && mc.classList.contains("hidden")) return false;') ? 'OK   ' : 'MISS ') + 'canDrop 看 detailView/mainContent 的真实可见性（不只 hash）');
 console.log((clientJs.includes('id="detailImage" draggable="false"') ? 'OK   ' : 'MISS ') + '详情页预览图不可原生拖拽');
+console.log((clientJs.includes("html += '<div class=\"detail-facts\">'") && clientJs.includes("html += '<div class=\"detail-storage\" title=") && clientJs.includes('detailStorageLogo(info.storageProvider)') && clientJs.includes('escapeHtml(info.storageLabel)') && clientJs.includes('function detailStorageLogo(key)') && html.includes('.detail-facts{display:flex;align-items:flex-start;justify-content:space-between;') && html.includes('.detail-storage{display:inline-flex;flex-direction:column;gap:6px;') && html.includes('html[data-display-mode="glass"] .detail-storage{') ? 'OK   ' : 'MISS ') + '★ 详情页右侧补「存储源」标识（提供商 logo + 类别名），仅消费 storageProvider / storageLabel，不读取 src / bucket / endpoint');
+const storageLabelSends = (wsrc.match(/storageLabel: provider\.name/g) || []).length;
+console.log((wsrc.includes('export function storageProviderInfo(source)') && wsrc.includes("if (!source) return { key: '', name: '云存储' };") && wsrc.includes("return { key: 's3', name: 'S3 兼容存储' };") && storageLabelSends === 3 ? 'OK   ' : 'MISS ') + '★ 登录详情 / 分享 / 公开文件三个 info 接口都只附 storageProvider + storageLabel（3 处），未知源回退云存储');
 
 // 显示模式：默认 / 毛玻璃（全局玻璃材质）
 console.log((html.includes('data-display-mode="default"') && html.includes('id="displayModeSeg"') ? 'OK   ' : 'MISS ') + '页面根元素带 data-display-mode，外观面板有显示模式分段控件');

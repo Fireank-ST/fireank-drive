@@ -3,7 +3,7 @@
 
 import { isInternalKey, jsonResponse, normalizeCustomId, readCookie } from './util.js';
 import { base64urlEncode, base64urlDecode, encoder, decoder, hmacSign, hashPassword, verifyPassword } from './crypto.js';
-import { pickSource } from './storage-config.js';
+import { pickSource, storageProviderInfo } from './storage-config.js';
 import { db, getFileMeta, canAccessEntry, clearAttempt, loadShare, saveShare, deleteShare, loadStorageSettings } from './db.js';
 import { getTokenSecret, checkLocked, recordFail, formatLockRemaining, clientIp } from './auth.js';
 import { bucketForKey, serveR2Object } from './storage.js';
@@ -254,6 +254,10 @@ export async function handleShareInfo(request, env, path) {
     }, blocked.status);
   }
 
+  // 分享页是公开页：只回提供商类别，不回 share.src / bucket / endpoint / 自定义源名
+  const storageSettings = await loadStorageSettings(env);
+  const provider = storageProviderInfo(pickSource(storageSettings, share.src));
+
   return jsonResponse({
     fileName: share.fileName,
     fileKey: share.fileKey,
@@ -263,7 +267,9 @@ export async function handleShareInfo(request, env, path) {
     created: share.created,
     expiresAt: share.expiresAt,
     expireHours: share.expireHours || 0,
-    hasPasscode: !!share.passcodeHash
+    hasPasscode: !!share.passcodeHash,
+    storageProvider: provider.key,
+    storageLabel: provider.name
   });
 }
 

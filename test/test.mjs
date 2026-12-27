@@ -1,5 +1,6 @@
 // E2E test for R2 Cloud Drive worker — mock R2 bucket, exercise real fetch handler
 import worker from '../src/index.js';
+import { storageProviderInfo } from '../src/storage-config.js';
 import { createTestDb } from './d1.mjs';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -285,6 +286,7 @@ r = await api('POST', '/api/move', { cookie: bobCookie, json: { oldKey: 'b-renam
 ok(r.status === 200 && r.data.success, 'bob moves file into sub/', r.data);
 r = await api('GET', '/api/share/' + shareId + '/info');
 ok(r.status === 200 && r.data.fileKey === 'sub/b-final.txt', 'share fileKey fixed up after move', r.data);
+ok(r.data.storageLabel === 'Cloudflare R2' && r.data.storageProvider === 'cloudflare' && !('src' in r.data), '★ 分享信息带存储源类别（只给提供商，不回 src）', r.data);
 r = await api('GET', '/api/share/' + shareId + '/file');
 ok(r.status === 200, 'share download still works after move', r.status);
 
@@ -398,6 +400,9 @@ r = await api('POST', '/api/admin/files/publish', { cookie: adminCookie, json: {
 g = await rawGet('/api/public/file/rng.txt', {}, true);
 ok(g.status === 404, 'unpublished file now blocked (404)', g.status);
 r = await api('POST', '/api/admin/files/publish', { cookie: adminCookie, json: { key: 'rng.txt', published: true } });
+r = await api('GET', '/api/public/info?key=rng.txt');
+ok(r.status === 200 && r.data.storageLabel === 'Cloudflare R2' && r.data.storageProvider === 'cloudflare', '★ 公开文件信息带存储源类别（Cloudflare R2）', r.data);
+ok(!('src' in r.data) && !('bucket' in r.data) && !('endpoint' in r.data) && !('storageName' in r.data), '★ 公开文件信息不暴露 src / bucket / endpoint / 源名称', Object.keys(r.data));
 
 console.log('== P0: share creation permission ==');
 r = await api('POST', '/api/share', { cookie: bobCookie, json: { key: '_users/users.json', expireHours: 0 } });
@@ -426,6 +431,7 @@ r = await api('GET', '/api/info?key=a.txt', { cookie: bobCookie });
 ok(r.status === 403, 'bob cannot probe admin private file info (403)', r.status);
 r = await api('GET', '/api/info?key=p.txt', { cookie: bobCookie });
 ok(r.status === 200 && r.data.size > 0, 'bob reads own file info', r.data);
+ok(r.data.storageLabel === 'Cloudflare R2' && r.data.storageProvider === 'cloudflare', '★ 登录态文件信息带存储源类别', r.data);
 
 console.log('== Content-Disposition (RFC 5987, 中文文件名) ==');
 r = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['海屿你 测试.mp3', 'chinese name content']]) });
@@ -1497,6 +1503,21 @@ ok(r.status === 401, '未登录读设置 → 401', r.status);
 r = await api('GET', '/api/admin/settings', { cookie: bobCookie });
 ok(r.status === 403, '普通用户读设置 → 403', r.status);
 
+console.log('== 存储源展示标签（公开页脱敏） ==');
+const providerCases = [
+  [{ id: 'r2', type: 'r2' }, 'cloudflare', 'Cloudflare R2'],
+  [{ id: 's3-11111111', type: 's3', endpoint: 'https://abc.r2.cloudflarestorage.com' }, 'cloudflare', 'Cloudflare R2'],
+  [{ id: 's3-22222222', type: 's3', endpoint: 'https://s3.us-east-1.amazonaws.com' }, 'aws', 'Amazon S3'],
+  [{ id: 's3-33333333', type: 's3', endpoint: 'https://s3.us-west-004.backblazeb2.com' }, 'backblaze', 'Backblaze B2'],
+  [{ id: 's3-44444444', type: 's3', endpoint: 'https://minio.example.test' }, 'minio', 'MinIO'],
+  [{ id: 's3-55555555', type: 's3', endpoint: 'https://s3.example.test', name: '机密桶名' }, 's3', 'S3 兼容存储'],
+  [null, '', '云存储']
+];
+for (const [srcObj, wantKey, wantLabel] of providerCases) {
+  const got = storageProviderInfo(srcObj);
+  ok(got.key === wantKey && got.name === wantLabel, '★ 存储源展示标签只给提供商类别: ' + wantLabel, got);
+}
+
 const fakeS3 = makeFakeS3();
 const realSettingsFetch = globalThis.fetch;
 globalThis.fetch = fakeS3;
@@ -1566,6 +1587,21 @@ try {
   ok(!env.MY_BUCKET.store.has('ms/multi.txt'), 'R2 不在 uploadTo 里，所以 R2 上没有');
   let rows = dba('SELECT src, size FROM files WHERE key = ?', 'ms/multi.txt');
   ok(rows.length === 2, '★ files 表里两条记录（同 key 两个 src）', rows);
+
+  // ---- 详情页「存储源」：只给提供商类别，公开接口不回源名 / 桶 / endpoint / 密钥 ----
+  r = await api('GET', '/api/info?key=' + encodeURIComponent('ms/multi.txt'), { cookie: adminCookie });
+  ok(r.status === 200 && r.data.storageLabel === 'S3 兼容存储' && r.data.storageProvider === 's3' && r.data.src === srcA, '★ S3 文件详情带存储源类别（S3 兼容存储）', r.data);
+  r = await api('GET', '/api/public/info?key=' + encodeURIComponent('ms/multi.txt'));
+  const s3PublicRaw = JSON.stringify(r.data);
+  ok(r.status === 200 && r.data.storageLabel === 'S3 兼容存储' && r.data.storageProvider === 's3', '★ 公开文件信息带 S3 兼容存储类别', r.data);
+  ok(!('src' in r.data) && !('bucket' in r.data) && !('endpoint' in r.data) && !('accessKeyId' in r.data) && !('region' in r.data) && !('storageName' in r.data) && !s3PublicRaw.includes('s3.example.test') && !s3PublicRaw.includes('备份桶') && !s3PublicRaw.includes('AKID') && !s3PublicRaw.includes('"drive"'), '★ 公开文件信息不泄露 src / 源名 / bucket / endpoint / AccessKey', r.data);
+  r = await api('POST', '/api/share', { cookie: adminCookie, json: { key: 'ms/multi.txt', expireHours: 0 } });
+  const tmpS3Share = r.data.shareId;
+  r = await api('GET', '/api/share/' + tmpS3Share + '/info');
+  const s3ShareRaw = JSON.stringify(r.data);
+  ok(r.status === 200 && r.data.storageLabel === 'S3 兼容存储' && r.data.storageProvider === 's3', '★ 分享信息带 S3 兼容存储类别', r.data);
+  ok(!('src' in r.data) && !('bucket' in r.data) && !('endpoint' in r.data) && !('accessKeyId' in r.data) && !('region' in r.data) && !('storageName' in r.data) && !s3ShareRaw.includes('s3.example.test') && !s3ShareRaw.includes('备份桶') && !s3ShareRaw.includes('AKID') && !s3ShareRaw.includes('"drive"'), '★ 分享信息不泄露 src / 源名 / bucket / endpoint / AccessKey', r.data);
+  await api('DELETE', '/api/share/' + tmpS3Share, { cookie: adminCookie });
 
   // ---- 按源列表：各看各的 ----
   r = await api('GET', '/api/files?prefix=ms', { cookie: adminCookie });

@@ -70,6 +70,7 @@
 - **TXT 阅读器**：详情页点「阅读模式」进入全屏阅读 —— 字号 A−/A+（14–28px）、深色 / 护眼 / 浅色三种主题、自动识别「第 N 章 / Chapter N」等章节标题并可跳转、底部进度条、按文件记住阅读位置；Esc 或「关闭」退出（≤1 MB，与文本预览同一套解码规则）
 - Markdown、docx：打开时才按需从 CDN 加载解析库，不影响首屏
 - HTML：源码模式（转义展示、不执行）/ 运行模式（`sandbox="allow-scripts"` 的 iframe，**刻意不给 `allow-same-origin`**），默认进源码模式
+- **详情页「存储源」标识**：在「类型 / 大小 / 时间」右侧显示文件所在的存储服务类别（Cloudflare R2 / Amazon S3 / Backblaze B2 / MinIO / S3 兼容存储，源已被删除时回退「云存储」）。**只显示服务类别**，不显示自定义源名、bucket、endpoint、region 或凭据；登录详情、公开文件页和分享链接都适用。
 
 **登录与权限**
 - 账号密码：PBKDF2-SHA256 / 10 万次迭代 / 每用户独立 16 字节随机盐
@@ -392,13 +393,13 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 | GET | `/api/auth/check` | 当前会话，返回 `{username, role, security?}`（`security` 仅管理员） |
 | POST | `/api/passkey/login/begin` | 通行密钥登录第一步，body `{username?}`（可省，免用户名） |
 | POST | `/api/passkey/login/finish` | 通行密钥登录第二步 |
-| GET | `/api/share/<id>/info` | 分享元信息；设了提取码且未校验返回 401 `needPasscode` |
+| GET | `/api/share/<id>/info` | 分享元信息（含 `storageProvider` / `storageLabel` 存储源类别，不含 `src` / bucket / endpoint）；设了提取码且未校验返回 401 `needPasscode` |
 | POST | `/api/share` | 创建分享，body `{key, expireHours, autoPasscode?, passcode?, customId?}`；`customId` 自定义链接名（非法 400，重名 409 `ID_TAKEN`） |
 | POST | `/api/share/<id>/unlock` | 提交提取码，成功后种 12 小时通行证 cookie |
 | GET | `/api/share/<id>/file` | 下载分享文件（支持 Range）；**同样受提取码保护** |
 | GET | `/api/request/<id>/info` | 文件请求信息 + `usedBytes` / `limitBytes` |
 | POST | `/api/request/<id>/upload` | 向文件请求提交文件（multipart） |
-| GET | `/api/public/info?key=` | 已公开文件的元信息 |
+| GET | `/api/public/info?key=` | 已公开文件的元信息（含存储源类别 `storageProvider` / `storageLabel`，不回 `src` / bucket / endpoint） |
 | GET | `/api/public/file/<key>` | 下载已公开文件（支持 Range） |
 
 ### 需登录
@@ -406,7 +407,7 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/files?prefix=&limit=&src=` | 列出目录（`folders` + `files`）。`src` 省略时用设置里的 `viewSrc` |
-| GET | `/api/info?key=&src=` | 单文件元信息（按 `src` 找，默认 `viewSrc`） |
+| GET | `/api/info?key=&src=` | 单文件元信息（按 `src` 找，默认 `viewSrc`；含 `storageProvider` / `storageLabel` 存储源类别） |
 | GET | `/api/storage?src=&fresh=` | 存储用量：一次只返回一个源（`current` 是源 id，`currentType` 为 `r2`/`s3`，`sources` 列出全部源） |
 | GET | `/api/search?q=&src=` | 按文件名搜索（权限过滤，最多 200 条 / 扫 5000 个对象；只搜 `src` 这一个源） |
 | POST | `/api/upload` | 普通上传（multipart，可多文件）——写 `uploadTo` 里的**每一个**源 |

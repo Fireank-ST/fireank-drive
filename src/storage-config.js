@@ -123,6 +123,21 @@ export function pickSource(settings, id) {
   return null;
 }
 
+// 详情页对外展示的「存储源」只给提供商类别，不返回自定义源名 / 源 id / bucket / endpoint / region。
+// 详情页、分享页、公开文件页都可能被未登录访客访问，所以这里的返回值可以直接放进公开 API。
+export function storageProviderInfo(source) {
+  if (!source) return { key: '', name: '云存储' };
+  if (source.type === 'r2' || source.id === R2_SOURCE_ID) return { key: 'cloudflare', name: 'Cloudflare R2' };
+  const endpoint = String(source.endpoint || '');
+  let host = '';
+  try { host = new URL(endpoint).hostname.toLowerCase(); } catch (e) { host = endpoint.toLowerCase(); }
+  if (host.indexOf('cloudflarestorage.com') >= 0) return { key: 'cloudflare', name: 'Cloudflare R2' };
+  if (host.indexOf('amazonaws.com') >= 0 || host.indexOf('aws.amazon.com') >= 0) return { key: 'aws', name: 'Amazon S3' };
+  if (host.indexOf('backblazeb2.com') >= 0) return { key: 'backblaze', name: 'Backblaze B2' };
+  if (host.indexOf('minio') >= 0) return { key: 'minio', name: 'MinIO' };
+  return { key: 's3', name: 'S3 兼容存储' };
+}
+
 // 这个源现在能不能用：面板用它打「不可用」，上传路径用它做前置校验
 export function sourceUsable(env, source) {
   if (!source) return false;

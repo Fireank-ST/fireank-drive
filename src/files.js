@@ -2,7 +2,7 @@
 // 模块约定见 AGENTS.md；入口是 src/index.js。
 
 import { isInternalKey, jsonResponse, sanitizeFileName } from './util.js';
-import { R2_SOURCE_ID, pickSource } from './storage-config.js';
+import { R2_SOURCE_ID, pickSource, storageProviderInfo } from './storage-config.js';
 import { loadFileMeta, getFileMeta, upsertFileMeta, deleteFileMeta, renameFileMeta, loadStorageMeta, addStorageBytes, saveStorageMeta, canAccessEntry, canAccessFile, loadStorageSettings, fixupSharesForMove } from './db.js';
 import { dataBucketFor, bucketForKey, uploadTargets, listData, saveMpuSidecar, loadMpuSidecar, saveMpuPart, loadMpuParts, deleteMpuParts, deleteMpuSidecar, serveR2Object, resolveRequestedSource } from './storage.js';
 
@@ -33,12 +33,20 @@ export async function handlePublicFileInfo(request, env) {
     .catch(function() { return null; });
   if (!object) return jsonResponse({ error: 'File not found' }, 404);
 
+  // 只给提供商类别；别把 src / bucket / endpoint / 自定义源名带回公开响应
+  const settings = await loadStorageSettings(env);
+  let fm = await getFileMeta(env, key, settings.viewSrc);
+  if (!fm) fm = await getFileMeta(env, key);
+  const provider = storageProviderInfo(pickSource(settings, fm && fm.src));
+
   return jsonResponse({
     key: key,
     fileName: key.split('/').pop(),
     size: object.size,
     type: object.httpMetadata ? object.httpMetadata.contentType : 'unknown',
-    uploaded: object.uploaded
+    uploaded: object.uploaded,
+    storageProvider: provider.key,
+    storageLabel: provider.name
   });
 }
 
@@ -546,13 +554,16 @@ export async function handleFileInfo(request, env, session) {
   } catch (e) { object = null; }
   if (!object) return jsonResponse({ error: 'File not found' }, 404);
 
+  const provider = storageProviderInfo(pickSource(settings, src));
   return jsonResponse({
     key: key,
     src: src,
     size: object.size,
     type: object.httpMetadata ? object.httpMetadata.contentType : 'unknown',
     etag: object.httpEtag,
-    uploaded: object.uploaded
+    uploaded: object.uploaded,
+    storageProvider: provider.key,
+    storageLabel: provider.name
   });
 }
 
