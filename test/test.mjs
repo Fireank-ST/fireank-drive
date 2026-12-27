@@ -1863,6 +1863,54 @@ ok(gs2.data.storage.sources.length === 1 && gs2.data.storage.sources[0].id === '
   '★ 收尾后只剩内置 R2，viewSrc=r2 且没有 uploadTo', gs2.data.storage);
 
 await api('POST', '/api/admin/settings/storage', { cookie: adminCookie, json: { source: 'r2' } });
+
+// ============ 部署前已有的内置 R2 对象：首次启动自动认领 ============
+console.log('== 部署前已有的内置 R2 对象 ==');
+const preBucket = new MockBucket();
+preBucket.store.set('pre-existing-root.txt', { data: Buffer.from('hello legacy'), httpMetadata: { contentType: 'text/plain' }, uploaded: '2026-01-01T00:00:00.000Z' });
+preBucket.store.set('pre-existing-dir/nested.txt', { data: Buffer.from('nested legacy'), httpMetadata: { contentType: 'text/plain' }, uploaded: '2026-01-02T00:00:00.000Z' });
+preBucket.store.set('_users/users.json', { data: Buffer.from('[]'), httpMetadata: { contentType: 'application/json' }, uploaded: '2026-01-01T00:00:00.000Z' });
+const preEnv = { MY_BUCKET: preBucket, DB: createTestDb(), ADMIN_PASSWORD: 'pre-admin-pw' };
+const preLogin = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'pre-admin-pw' }, env: preEnv });
+ok(preLogin.status === 200, '部署前 R2 对象：管理员首次登录成功');
+const preCookie = cookieOf(preLogin.resp);
+const preRows = preEnv.DB._sqlite.prepare("SELECT key, owner, published, size FROM files WHERE src = 'r2' ORDER BY key").all();
+ok(preRows.length === 2 && preRows.some(row => row.key === 'pre-existing-root.txt' && row.owner === 'admin' && row.published === 0 && row.size === 12) && preRows.some(row => row.key === 'pre-existing-dir/nested.txt' && row.size === 13),
+  '★ 首次启动把 R2 里已有对象认领为 admin 私有文件（跳过内部 _users）', preRows);
+ok(!!preEnv.DB._sqlite.prepare("SELECT value FROM settings WHERE key = 'r2_objects_adopted'").get(), '认领完成标记 r2_objects_adopted 已写入');
+let preR = await api('GET', '/api/files?src=r2', { cookie: preCookie, env: preEnv });
+ok(preR.status === 200 && (preR.data.files || []).some(f => f.key === 'pre-existing-root.txt' && f.owner === 'admin' && f.published === false),
+  '★ 认领后管理员列表有归属/公开状态', preR.data.files);
+preR = await api('GET', '/api/storage?src=r2', { cookie: preCookie, env: preEnv });
+ok(preR.status === 200 && preR.data.usedBytes === 25, '★ 认领的既有对象计入本地用量统计（12+13）', preR.data.usedBytes);
+preR = await api('GET', '/api/admin/files', { cookie: preCookie, env: preEnv });
+ok(preR.status === 200 && (preR.data.files || []).some(f => f.key === 'pre-existing-dir/nested.txt' && f.size === 13),
+  '★ 管理后台「文件」列表能看到既有对象', preR.data.files);
+preR = await api('POST', '/api/admin/users', { cookie: preCookie, json: { username: 'bob', password: 'bobpw' }, env: preEnv });
+ok(preR.status === 200, '部署前对象：创建普通用户 bob');
+const preBobLogin = await api('POST', '/api/auth/login', { json: { username: 'bob', password: 'bobpw' }, env: preEnv });
+const preBobCookie = cookieOf(preBobLogin.resp);
+preR = await api('GET', '/api/files?src=r2', { cookie: preBobCookie, env: preEnv });
+ok(!(preR.data.files || []).some(f => f.key === 'pre-existing-root.txt'), '认领文件默认私有：普通用户起初看不到（避免把旧桶对象直接公开）', preR.data.files);
+preR = await api('POST', '/api/admin/files/publish', { cookie: preCookie, json: { key: 'pre-existing-root.txt', published: true }, env: preEnv });
+ok(preR.status === 200 && preR.data.published === true, '管理员可把认领文件设为公开');
+preR = await api('GET', '/api/files?src=r2', { cookie: preBobCookie, env: preEnv });
+ok((preR.data.files || []).some(f => f.key === 'pre-existing-root.txt'), '★ 设为公开后普通用户可见', preR.data.files);
+preR = await api('GET', '/api/file/pre-existing-root.txt?src=r2', { cookie: preBobCookie, env: preEnv });
+ok(preR.status === 200 && (await preR.resp.text()) === 'hello legacy', '★ 认领并公开后的既有对象可正常下载');
+preR = await api('GET', '/api/search?q=root.txt&src=r2', { cookie: preBobCookie, env: preEnv });
+ok((preR.data.results || []).some(f => f.key === 'pre-existing-root.txt'), '认领后的既有对象可被搜索到');
+
+const manyBucket = new MockBucket();
+for (let mi = 0; mi < 1001; mi++) manyBucket.store.set('bulk/f' + String(mi).padStart(4, '0') + '.txt', { data: Buffer.from('x'), httpMetadata: { contentType: 'text/plain' }, uploaded: '2026-01-03T00:00:00.000Z' });
+const manyEnv = { MY_BUCKET: manyBucket, DB: createTestDb(), ADMIN_PASSWORD: 'many-admin-pw' };
+const manyLogin = await api('POST', '/api/auth/login', { json: { username: 'admin', password: 'many-admin-pw' }, env: manyEnv });
+ok(manyLogin.status === 200, '分页认领：管理员登录成功');
+const manyCookie = cookieOf(manyLogin.resp);
+await api('GET', '/api/files?prefix=bulk&limit=10', { cookie: manyCookie, env: manyEnv });
+const manyCount = Number(manyEnv.DB._sqlite.prepare("SELECT COUNT(*) AS n FROM files WHERE src = 'r2' AND key LIKE 'bulk/%'").get().n);
+ok(manyCount === 1001, '★ 超过 1000 个既有对象时分页游标继续认领，不遗漏', manyCount);
+
 // ============ 站点图标（外观）============
 console.log('== 站点图标 ==');
 const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');

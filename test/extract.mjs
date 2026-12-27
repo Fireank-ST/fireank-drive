@@ -304,6 +304,7 @@ for (const marker of ['const D1_SCHEMA', 'async function db(env)', 'CREATE TABLE
   'async function deleteFileMeta', 'async function renameFileMeta']) {
   console.log((wsrc.includes(marker) ? 'OK   ' : 'MISS ') + 'worker has ' + marker);
 }
+console.log((wsrc.includes('async function adoptExistingR2Objects') && wsrc.includes("r2_objects_adopted") && wsrc.includes("r2_objects_adopt_cursor") && wsrc.includes("bind(key, 'admin', 0, uploaded, R2_SOURCE_ID, Number(o.size) || 0)") ? 'OK   ' : 'MISS ') + '★ 首次启动认领部署前已有的内置 R2 对象（admin 私有 + 计入用量，分页游标）');
 console.log((!wsrc.includes("put('_files_meta.json'") && !wsrc.includes("put('_storage_meta.json'")
   ? 'OK   ' : 'FAIL ') + '元数据不再写回 R2（_files_meta / _storage_meta）');
 console.log((!wsrc.includes('return handle') ? 'OK   ' : 'FAIL ') + '路由 handler 全部 await（异常才会走外层 catch）');

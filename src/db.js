@@ -2,6 +2,7 @@
 // 模块约定见 AGENTS.md；入口是 src/index.js。
 
 import { R2_SOURCE_ID, defaultStorageSettings, normalizeStorageSettings, migrateLegacyStorageSettings } from './storage-config.js';
+import { isInternalKey } from './util.js';
 
 // ============ 元数据层（D1） ============
 // 用户 / 通行密钥 / 文件索引 / 分享 / 文件请求 / 失败计数 / 存储用量 / 设置 / 分片旁路全部存在 D1，
@@ -119,6 +120,10 @@ export const d1LegacyChecked = new WeakSet();
 
 export const d1Migrated = new WeakSet();
 
+// db() 初始化期间（旧数据导入 / 孤儿对象认领）防止 db() 被嵌套调用时重复进入
+const d1Bootstrapping = new WeakSet();
+const d1AdoptDone = new WeakSet();
+
 // —— 结构迁移（多存储源） ——
 // SQLite 不能改主键，所以 files 要从 (key) 升到 (key, src) 只能「建新表 → 搬数据 → drop → rename」。
 // 判断依据是 sqlite_master 里的建表语句；整个流程可重入（中途失败下次接着跑，数据在中间表里）。
@@ -225,15 +230,89 @@ export async function db(env) {
   }
   if (!d1LegacyChecked.has(env.DB)) {
     d1LegacyChecked.add(env.DB);
+    d1Bootstrapping.add(env.DB);
     try {
       const row = await env.DB.prepare("SELECT value FROM settings WHERE key = 'legacy_imported'").first();
       if (!row || !row.value) await importLegacyR2(env);
     } catch (e) {
       // 导入失败不阻塞服务：清掉标记，下次请求重试
       d1LegacyChecked.delete(env.DB);
+    } finally {
+      d1Bootstrapping.delete(env.DB);
+    }
+  }
+  if (!d1Bootstrapping.has(env.DB) && !d1AdoptDone.has(env.DB)) {
+    d1Bootstrapping.add(env.DB);
+    try {
+      if (await adoptExistingR2Objects(env)) d1AdoptDone.add(env.DB);
+    } catch (e) {
+      // 认领失败不阻塞服务：下次请求重试
+    } finally {
+      d1Bootstrapping.delete(env.DB);
     }
   }
   return env.DB;
+}
+
+// 部署前直接放进内置 R2 桶、但没有 D1 文件记录的对象：
+// 管理员虽然能靠列桶直接看到/下载，但「设置 → 文件」、普通用户、发布/分享和本地用量统计都看不到它们。
+// 首次启动时分批认领为 admin 的私有文件（published=0，避免直接把原本私有桶里的对象公开），
+// 并计入本地用量。每批 1000 个，游标存 settings.r2_objects_adopt_cursor，完成后写 r2_objects_adopted。
+async function adoptExistingR2Objects(env) {
+  const database = env.DB;
+  const bucket = env.MY_BUCKET;
+  if (!bucket) return true;
+  const done = await database.prepare("SELECT value FROM settings WHERE key = 'r2_objects_adopted'").first();
+  if (done && done.value) return true;
+  const cur = await database.prepare("SELECT value FROM settings WHERE key = 'r2_objects_adopt_cursor'").first();
+  const cursor = (cur && cur.value) || undefined;
+  let page;
+  try {
+    page = await bucket.list({ limit: 1000, cursor: cursor });
+  } catch (e) {
+    return false;
+  }
+  const objects = (page && page.objects) || [];
+  const stmts = [];
+  const sizes = [];
+  for (let i = 0; i < objects.length; i++) {
+    const o = objects[i];
+    const key = String((o && o.key) || '');
+    if (!key || key.endsWith('/') || isInternalKey(key)) continue;
+    let uploaded;
+    try { uploaded = new Date(o.uploaded).toISOString(); } catch (e) { uploaded = new Date().toISOString(); }
+    stmts.push(database.prepare(
+      'INSERT OR IGNORE INTO files (key, owner, published, uploaded, src, size) VALUES (?, ?, ?, ?, ?, ?)'
+    ).bind(key, 'admin', 0, uploaded, R2_SOURCE_ID, Number(o.size) || 0));
+    sizes.push(Number(o.size) || 0);
+  }
+  let addedBytes = 0;
+  for (let i = 0; i < stmts.length; i += 40) {
+    const chunk = stmts.slice(i, i + 40);
+    const results = await database.batch(chunk);
+    for (let j = 0; j < results.length; j++) {
+      const changed = results[j] && results[j].meta && Number(results[j].meta.changes) > 0;
+      if (changed) addedBytes += sizes[i + j] || 0;
+    }
+  }
+  if (addedBytes > 0) {
+    const store = await loadStorageMeta(env);
+    addStorageBytes(store, R2_SOURCE_ID, addedBytes);
+    await saveStorageMeta(env, store);
+  }
+  const nextCursor = (page && page.truncated && page.cursor) ? String(page.cursor) : '';
+  if (nextCursor) {
+    await database.prepare(
+      "INSERT INTO settings (key, value) VALUES ('r2_objects_adopt_cursor', ?) " +
+      "ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    ).bind(nextCursor).run();
+    return false;
+  }
+  await database.batch([
+    database.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('r2_objects_adopted', ?)").bind(new Date().toISOString()),
+    database.prepare("DELETE FROM settings WHERE key = 'r2_objects_adopt_cursor'")
+  ]);
+  return true;
 }
 
 // 把旧版存在 R2 的 JSON 元数据一次性搬进 D1

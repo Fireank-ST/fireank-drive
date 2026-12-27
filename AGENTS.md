@@ -326,6 +326,8 @@ S3 侧的硬限制（都已处理，改的时候别改回去）：
 
 本地/测试用的是 `test/d1.mjs`（node:sqlite 之上的 D1 适配层），跑的是真 SQL。
 
+- **部署前直接放进内置 R2 桶的对象**：`db(env)` 首次初始化时（旧 JSON 导入之后）会调用私有 `adoptExistingR2Objects(env)` 分批认领——每批 `MY_BUCKET.list({limit:1000, cursor})`，跳过 `isInternalKey` 与目录占位，`INSERT OR IGNORE INTO files (key, owner, published, uploaded, src, size)` 把所有孤儿对象登记成 `owner='admin'`、`published=0`（不要自动公开，私有桶里的旧文件可能敏感），按实际插入条目的 size 累加本地 `storage` 用量；游标存 `settings.r2_objects_adopt_cursor`，扫完写 `settings.r2_objects_adopted` 并删除游标，下个 isolate/请求直接跳过。`d1Bootstrapping` 防止认领/旧导入期间嵌套 `db()` 重入，`d1AdoptDone` 只是本 isolate 的完成缓存；别去掉 `r2_objects_adopted` 持久标记（否则会重复扫描，且可能在重命名中途把新对象误认领造成 `UNIQUE constraint failed: files.key, files.src`）。管理员在「设置 → 文件」把它设为公开后普通用户/分享/公开接口才可见；管理员主列表本来就能直接列桶看到它们，但管理后台文件列表、普通用户、发布/分享和用量统计都要靠这次认领补齐。
+
 ## 13. WebDAV
 
 实现：`src/webdav.js`（`handleWebdav` / `davAuthenticate` / `loadWebdavSettings` / `resolveWebdavRoute` / `handleSaveWebdav`）。
