@@ -178,14 +178,22 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 /* 数字和 % 包在同一个 flex 容器里，否则父级的 gap:10px 会在两者之间留一道缝 */
 .storage-value{display:inline-flex;align-items:baseline;flex:none;}
 .pct-sign{display:inline-block;margin-left:1px;vertical-align:middle;font-variant-numeric:tabular-nums;}
-.rolltext .rt-cur,.rolltext .rt-next{display:block;white-space:nowrap;transition:transform 260ms var(--ease-out),filter 150ms linear;}
+.rolltext .rt-cur,.rolltext .rt-next{display:block;white-space:nowrap;transition:transform 260ms var(--ease-out);}
 .rolltext .rt-next{position:absolute;left:0;top:100%;}
-/* 进度条标签换字：交叉淡化 + 微缩放景深（旧字缩小淡出如远去、新字放大归位如近来）。
-   不用 blur 滤镜：blur 的 filter region 会在文字边缘产生不自然的衰减，像「敷衍的模糊」；
-   scale + opacity 的组合干净利落，不产生任何矩形硬边，也符合 HIG motion 的 brief and precise。 */
-#storageLabel .rt-cur,#storageLabel .rt-next{transition:transform 280ms var(--ease-out),opacity 220ms linear;}
-.rolltext.rolling{overflow:visible;}
-.rolltext.rolling .rt-next{top:0;}
+/* 进度条标签换字：恢复最初的两行垂直滚动（旧字上移出、新字从下方顶入，容器 overflow:hidden 裁切）。
+   滚动期间加两项优化：容器上下边缘做渐隐遮罩避免字形被硬切；模糊用 0→2px→0 的关键帧
+   做运动柔化（旧版恒定 4px，2px 更克制、起落平滑，滚动结束即清晰）。遮罩和模糊只挂在
+   滚动中的 #storageLabel，静止时完全移除。 */
+#storageLabel.rolling{
+  -webkit-mask-image:linear-gradient(to bottom,transparent 0,#000 12%,#000 88%,transparent 100%);
+  mask-image:linear-gradient(to bottom,transparent 0,#000 12%,#000 88%,transparent 100%);
+}
+@keyframes rollTextBlur{
+  0%{filter:blur(0);}
+  45%{filter:blur(2px);}
+  100%{filter:blur(0);}
+}
+#storageLabel.rolling .rt-cur,#storageLabel.rolling .rt-next{animation:rollTextBlur 260ms linear;will-change:transform;}
 /* 百分比的逐位滚动：个位先滚，十位、百位依次延迟 */
 .rolltext .d-col{display:inline-block;vertical-align:top;position:relative;overflow:hidden;height:1.5em;line-height:1.5em;font-variant-numeric:tabular-nums;}
 .rolltext .d-old,.rolltext .d-new{display:block;height:1.5em;line-height:1.5em;transition:transform 150ms var(--ease-out);}
@@ -5545,7 +5553,7 @@ function renderStorageSources(sources, current) {
 var barMode = "storage";
 var uploadBatches = 0;
 
-// 两行滚动换字：旧的一行上移淡出、新的一行从下面顶上来。
+// 两行滚动换字：旧的一行上移出、新的一行从下面顶上来（容器裁切 + 滚动时边缘渐隐与轻微运动模糊）。
 // 逻辑值存在 el._rollText：滚动中途再次调用（比如上传秒完，存储→上传→存储）时，
 // 先把上一次没播完的动画落定再开始新的，否则会卡在中间那行字上。
 function rollText(el, text) {
@@ -5580,29 +5588,9 @@ function rollText(el, text) {
   next.textContent = text;
   var w2 = next.offsetWidth;
   el.style.width = Math.max(w1, w2) + "px";
-  var soft = el.id === "storageLabel";
-  if (soft) {
-    // 标签用交叉淡化 + 微缩放景深：旧字微微缩小并淡出（像远去），新字从微大归位并淡入（像近来）。
-    // 不用 blur 滤镜——它的 filter region 在文字边缘衰减不自然，看起来像「敷衍的模糊」。
-    // scale + opacity 干净利落，不产生矩形硬边，符合 HIG motion 的 brief and precise。
-    cur.style.transition = "none";
-    next.style.transition = "none";
-    cur.style.opacity = "1";
-    cur.style.transform = "scale(1)";
-    next.style.opacity = "0";
-    next.style.transform = "scale(1.12)";
-    void el.offsetWidth;
-    el.classList.add("rolling");
-    cur.style.transition = "";
-    next.style.transition = "";
-    cur.style.opacity = "0";
-    cur.style.transform = "scale(.88)";
-    next.style.opacity = "1";
-    next.style.transform = "scale(1)";
-  } else {
-    next.style.transform = "translateY(-100%)";
-    cur.style.transform = "translateY(-100%)";
-  }
+  if (el.id === "storageLabel") el.classList.add("rolling");
+  next.style.transform = "translateY(-100%)";
+  cur.style.transform = "translateY(-100%)";
   el._rollTimer = setTimeout(function() {
     el._rollTimer = null;
     cur.textContent = text;
@@ -5620,7 +5608,7 @@ function rollText(el, text) {
     cur.style.transition = "";
     next.style.transition = "";
     el.classList.remove("rolling");
-  }, 290);
+  }, 270);
 }
 
 // 立刻落定一个 rolltext 的文案（不播动画），同时清掉可能残留的整字滚动/逐位滚动状态
