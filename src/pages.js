@@ -1380,8 +1380,8 @@ html[data-notification-style="island"] .toast.island-toast > .toast-icon{
   width:28px;
   height:28px;
   border-radius:8px;
-  background:var(--accent);
-  color:#17130e;
+  background:transparent;
+  color:var(--accent);
   box-shadow:none;
   opacity:0;
   transform:scale(.72);
@@ -1400,13 +1400,13 @@ html[data-notification-style="island"] .toast.island-toast > .toast-icon svg{
 html[data-notification-style="island"] .toast.island-toast > .toast-icon svg .ti-dot{fill:currentColor;stroke:none;}
 html[data-notification-style="island"] .toast.island-toast.error > .toast-icon,
 html[data-notification-style="island"] .toast.island-toast.bad > .toast-icon{
-  background:#e5484d;
-  color:#fff;
+  background:transparent;
+  color:#ff6b6b;
   box-shadow:none;
 }
 html[data-notification-style="island"] .toast.island-toast.info > .toast-icon{
-  background:#2b2e36;
-  color:#f1f3f5;
+  background:transparent;
+  color:#c9d1d9;
   box-shadow:none;
 }
 html[data-notification-style="island"] .toast.island-toast > .toast-msg{
