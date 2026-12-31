@@ -26,6 +26,11 @@ export const TRANSFER_POLL_MAX = 100;
 // 加入失败限速（按 IP，照抄登录 / 提取码那套 attempts 计数）
 export const TRANSFER_JOIN_MAX_FAILS = 20;
 export const TRANSFER_JOIN_LOCK_MS = 10 * 60 * 1000;
+// 附近设备自动发现：客户端 2 秒一次心跳，8 秒没心跳就从「附近」里消失
+export const TRANSFER_PRESENCE_TTL_MS = 8 * 1000;
+// 「点一下直接连接」的邀请 60 秒内有效
+export const TRANSFER_INVITE_TTL_MS = 60 * 1000;
+export const TRANSFER_MAX_NEARBY = 20;
 
 function randomTransferCode() {
   const n = TRANSFER_CODE_ALPHABET.length;
@@ -171,6 +176,8 @@ export async function handleTransferJoin(request, env, path) {
   const claimed = await database.prepare('UPDATE transfer_rooms SET guest_joined = 1 WHERE code = ? AND guest_joined = 0 AND expires_at > ?').bind(code, now).run();
   const changes = (claimed && claimed.meta && typeof claimed.meta.changes === 'number') ? claimed.meta.changes : 0;
   if (changes !== 1) return jsonResponse({ error: '房间已满，请勿重复加入', code: 'ROOM_FULL' }, 409);
+  // 已有人加入，针对这个房间的「附近设备邀请」就消费掉了
+  try { await database.prepare('DELETE FROM transfer_invites WHERE code = ?').bind(code).run(); } catch (e) { /* ignore */ }
   return jsonResponse({ success: true, code: code, role: 'guest', token: room.guest_token, expiresAt: Number(room.expires_at), signaling: signaling });
 }
 
@@ -232,6 +239,113 @@ export async function handleTransferPoll(request, env, path) {
     messages.push({ id: Number(rows[i].id), from: rows[i].sender, message: message });
   }
   return jsonResponse({ success: true, messages: messages, now: Date.now() });
+}
+
+// ============ 附近设备自动发现（同一网络下打开了互传页面的设备） ============
+// 浏览器不能扫描局域网，也没有 mDNS 发现 API；这里用「服务端在场名单」做等价体验：
+// 同一公网出口（IPv4 完整地址；IPv6 按 /64 前缀）视为「同一网络」。同一 Wi-Fi 下的电脑和手机
+// 通常共享一个公网 IP，因此能互相看到。跨网络/AP 隔离时仍然可以用传输码或二维码手动配对。
+export function transferNearbyKey(request) {
+  let ip = String(clientIp(request) || '').trim();
+  if (!ip || ip === 'unknown') return 'unknown';
+  if (ip.indexOf('::ffff:') === 0) return 'v4:' + ip.slice(7);
+  if (ip.indexOf(':') >= 0) {
+    // IPv6：先把 :: 展开成 8 段，再取前 64 位（前 4 个 hextet）
+    let norm = ip.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
+    const dbl = norm.split('::');
+    if (dbl.length === 2) {
+      const left = dbl[0] ? dbl[0].split(':') : [];
+      const right = dbl[1] ? dbl[1].split(':') : [];
+      const fill = Math.max(0, 8 - left.length - right.length);
+      norm = left.concat(new Array(fill).fill('0'), right).join(':');
+    }
+    const parts = norm.split(':');
+    const head = [];
+    for (let i = 0; i < parts.length && head.length < 4; i++) {
+      head.push(parts[i].replace(/^0+(?=.)/, '') || '0');
+    }
+    return 'v6:' + head.join(':');
+  }
+  return 'v4:' + ip;
+}
+
+export function normalizeTransferPresenceId(raw) {
+  const s = String(raw == null ? '' : raw).toLowerCase();
+  return /^[a-f0-9]{16,64}$/.test(s) ? s : '';
+}
+
+// POST /api/transfer/presence —— 互传落地页心跳：上报在线、返回同组的其它在线设备、以及发给我的邀请
+export async function handleTransferPresence(request, env) {
+  let body = {};
+  try { body = await request.json(); } catch (e) { body = {}; }
+  const id = normalizeTransferPresenceId(body && body.id);
+  if (!id) return jsonResponse({ error: '设备标识不合法', code: 'BAD_ID' }, 400);
+  const database = await db(env);
+  const now = Date.now();
+  // 主动离开（进入房间 / 离开页面 / 关闭附近可见）：立刻清掉在场记录和「发给它的」邀请。
+  // 注意不要删 from_id = id 的邀请：发起方点「连接」后马上以 host 进房，会触发一次注销在场，
+  // 但刚投递给对方的邀请必须留下，等对方下一次心跳来领取（否则自动连接永远接不上）。
+  if (body && body.leave === true) {
+    try {
+      await database.prepare('DELETE FROM transfer_presence WHERE id = ?').bind(id).run();
+      await database.prepare('DELETE FROM transfer_invites WHERE target_id = ?').bind(id).run();
+    } catch (e) { /* ignore */ }
+    return jsonResponse({ success: true, id: id, left: true });
+  }
+  const group = transferNearbyKey(request);
+  let label = String((body && body.label) || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 40);
+  if (!label) label = '一台设备';
+  try {
+    await database.prepare('DELETE FROM transfer_presence WHERE last_seen < ?').bind(now - TRANSFER_PRESENCE_TTL_MS).run();
+    await database.prepare('DELETE FROM transfer_invites WHERE expires_at < ?').bind(now).run();
+  } catch (e) { /* 清理失败不阻塞心跳 */ }
+  await database.prepare('INSERT INTO transfer_presence (id, group_key, label, last_seen) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET group_key = excluded.group_key, label = excluded.label, last_seen = excluded.last_seen')
+    .bind(id, group, label, now).run();
+  const peersRes = await database.prepare('SELECT id, label, last_seen FROM transfer_presence WHERE group_key = ? AND id != ? AND last_seen >= ? ORDER BY last_seen DESC LIMIT ?')
+    .bind(group, id, now - TRANSFER_PRESENCE_TTL_MS, TRANSFER_MAX_NEARBY).all();
+  const peers = (peersRes.results || []).map(function(r) { return { id: r.id, label: r.label || '一台设备', lastSeen: Number(r.last_seen) }; });
+  // 有没有发给我的、指向一个仍然可用房间的邀请
+  const invRes = await database.prepare('SELECT code, from_id, from_label FROM transfer_invites WHERE group_key = ? AND target_id = ? AND expires_at > ? ORDER BY created_at DESC LIMIT 1')
+    .bind(group, id, now).all();
+  const invRows = invRes.results || [];
+  let invite = null;
+  if (invRows.length) {
+    const room = await database.prepare('SELECT code, guest_joined, expires_at FROM transfer_rooms WHERE code = ?').bind(invRows[0].code).first();
+    if (room && Number(room.expires_at) > now && Number(room.guest_joined) === 0) {
+      invite = { code: invRows[0].code, fromId: invRows[0].from_id, fromLabel: invRows[0].from_label || '一台设备' };
+    } else {
+      await database.prepare('DELETE FROM transfer_invites WHERE code = ?').bind(invRows[0].code).run();
+    }
+  }
+  return jsonResponse({ success: true, id: id, peers: peers, invite: invite, signaling: transferSignalingMode(env) });
+}
+
+// POST /api/transfer/presence/invite —— 点击附近设备「连接」：把刚创建的房间码投递给同组的对方
+// 只允许同一网络组内、在线的两台设备之间投递；对方下次心跳就会拿到邀请并自动加入房间
+export async function handleTransferInvite(request, env) {
+  let body = {};
+  try { body = await request.json(); } catch (e) { body = {}; }
+  const id = normalizeTransferPresenceId(body && body.id);
+  const targetId = normalizeTransferPresenceId(body && body.targetId);
+  const code = normalizeTransferCode(body && body.code);
+  if (!id || !targetId || id === targetId || !code) {
+    return jsonResponse({ error: '邀请参数不合法', code: 'BAD_INVITE' }, 400);
+  }
+  const database = await db(env);
+  const now = Date.now();
+  const group = transferNearbyKey(request);
+  const me = await database.prepare('SELECT id, label FROM transfer_presence WHERE id = ? AND group_key = ? AND last_seen >= ?')
+    .bind(id, group, now - TRANSFER_PRESENCE_TTL_MS).first();
+  if (!me) return jsonResponse({ error: '设备不在线，请刷新页面重试', code: 'NOT_ONLINE' }, 403);
+  const target = await database.prepare('SELECT id FROM transfer_presence WHERE id = ? AND group_key = ? AND last_seen >= ?')
+    .bind(targetId, group, now - TRANSFER_PRESENCE_TTL_MS).first();
+  if (!target) return jsonResponse({ error: '对方已离开或不在附近', code: 'TARGET_GONE' }, 404);
+  const room = await database.prepare('SELECT code, guest_joined, expires_at FROM transfer_rooms WHERE code = ?').bind(code).first();
+  if (!room || Number(room.expires_at) <= now) return jsonResponse({ error: '房间不存在或已过期', code: 'ROOM_NOT_FOUND' }, 404);
+  if (Number(room.guest_joined)) return jsonResponse({ error: '房间已满', code: 'ROOM_FULL' }, 409);
+  await database.prepare('INSERT INTO transfer_invites (code, group_key, target_id, from_id, from_label, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(code) DO UPDATE SET group_key = excluded.group_key, target_id = excluded.target_id, from_id = excluded.from_id, from_label = excluded.from_label, created_at = excluded.created_at, expires_at = excluded.expires_at')
+    .bind(code, group, targetId, id, me.label || '一台设备', now, now + TRANSFER_INVITE_TTL_MS).run();
+  return jsonResponse({ success: true });
 }
 
 // GET /api/transfer/ws?code=&role=&token= —— DO 信令入口：校验令牌后把 WebSocket 升级请求转给房间 DO

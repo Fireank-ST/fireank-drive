@@ -11,7 +11,7 @@ import { handleCreateRequest, handleListRequests, handleDeleteRequestApi, handle
 import { handleListUsers, handleAddUser, handleDeleteUser, handleAdminListFiles, handleAdminPublishFile, handleGetSettings, handleSaveStorage, handleTestStorage } from './admin.js';
 import { handleSaveAppearance, handleSaveAppearancePrefs, handleUploadSiteIcon, handleDeleteSiteIcon, serveFavicon } from './appearance.js';
 import { handleWebdav, resolveWebdavRoute, handleSaveWebdav } from './webdav.js';
-import { handleTransferCreate, handleTransferJoin, handleTransferSignal, handleTransferPoll, handleTransferWs } from './transfer.js';
+import { handleTransferCreate, handleTransferJoin, handleTransferSignal, handleTransferPoll, handleTransferWs, handleTransferPresence, handleTransferInvite } from './transfer.js';
 import { servePage } from './pages.js';
 
 // Durable Object 类必须从入口模块导出（wrangler.jsonc 里用 durable_objects.bindings 绑定；不绑定也能跑，会退回 D1 信令）
@@ -115,6 +115,13 @@ export default {
       }
       if (path === '/api/transfer/ws' && method === 'GET') {
         return await handleTransferWs(request, env);
+      }
+      // 附近设备自动发现：互传落地页心跳 + 点「连接」时投递邀请（都只限同一网络组）
+      if (path === '/api/transfer/presence' && method === 'POST') {
+        return await handleTransferPresence(request, env);
+      }
+      if (path === '/api/transfer/presence/invite' && method === 'POST') {
+        return await handleTransferInvite(request, env);
       }
 
       // === WebDAV：自带 Basic 鉴权，必须排在页面兜底之前 ===

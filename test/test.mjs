@@ -2567,4 +2567,92 @@ console.log('== 设备互传（P2P 信令：D1 轮询 / 可选 DO） ==');
   }
 }
 
+
+console.log('== 设备互传：附近设备自动发现（同网络在场 + 一键邀请） ==');
+{
+  const nearIp = { 'CF-Connecting-IP': '198.51.100.20' };
+  const otherIp = { 'CF-Connecting-IP': '198.51.100.99' };
+  const idA = 'a'.repeat(32);
+  const idB = 'b'.repeat(32);
+  const idC = 'c'.repeat(32);
+  const badId = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: 'not-hex', label: 'x' } });
+  ok(badId.status === 400, '在线心跳：非法设备标识 → 400', badId.status);
+  const pA1 = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idA, label: 'Windows 电脑 · Chrome' } });
+  ok(pA1.status === 200 && pA1.data.success && pA1.data.peers.length === 0 && pA1.data.invite === null, 'A 上线后附近暂无其它设备', pA1.data);
+  const pB1 = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idB, label: 'iPhone / iPad · Safari' } });
+  ok(pB1.status === 200 && pB1.data.peers.length === 1 && pB1.data.peers[0].id === idA && pB1.data.peers[0].label === 'Windows 电脑 · Chrome', '★ 同一网络下另一台设备打开页面后自动出现在附近列表', pB1.data.peers);
+  const pC1 = await api('POST', '/api/transfer/presence', { headers: otherIp, json: { id: idC, label: '其它网络设备' } });
+  ok(pC1.status === 200 && pC1.data.peers.length === 0, '★ 不同公网出口的设备不会出现在附近列表（按同一网络分组）', pC1.data.peers);
+  const pA2 = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idA, label: 'Windows 电脑 · Chrome' } });
+  ok(pA2.data.peers.length === 1 && pA2.data.peers[0].id === idB, 'A 心跳时也看到 B（双向可见）', pA2.data.peers);
+  ok(dba('SELECT id FROM transfer_presence WHERE id = ?', idA).length === 1 && dba('SELECT id FROM transfer_presence WHERE id = ?', idB).length === 1, '同一设备重复心跳只占一行（UPSERT）');
+  const pLabel = await api('POST', '/api/transfer/presence', { headers: otherIp, json: { id: idC, label: '  x\u0007\u0002 ' + 'L'.repeat(60) } });
+  const storedLabel = dba('SELECT label FROM transfer_presence WHERE id = ?', idC)[0].label;
+  ok(pLabel.status === 200 && storedLabel.length <= 40 && storedLabel.indexOf('\u0007') < 0, '心跳标签会去掉控制字符并截断到 40 字', storedLabel.length);
+  ok(pLabel.data.peers.length === 0, '其它网络组仍然互相看不到', pLabel.data.peers);
+
+  // 一键邀请：B 点 A 的「连接」→ B 建房间 → 把房间码投递给 A
+  const roomB = await api('POST', '/api/transfer/room', { headers: nearIp, json: {} });
+  ok(roomB.status === 200 && roomB.data.success, 'B 发起连接时先创建房间', roomB.status);
+  const invCode = roomB.data.code;
+  const inv0 = await api('POST', '/api/transfer/presence/invite', { headers: nearIp, json: { id: idB, targetId: idA, code: invCode } });
+  ok(inv0.status === 200 && inv0.data.success, '★ 把房间码（邀请）投递给同组的 A 成功', inv0.data);
+  const pollA = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idA, label: 'Windows 电脑 · Chrome' } });
+  ok(pollA.data.invite && pollA.data.invite.code === invCode && pollA.data.invite.fromId === idB && pollA.data.invite.fromLabel === 'iPhone / iPad · Safari', '★ A 下一次心跳自动收到 B 的邀请（带发起方设备名）', pollA.data.invite);
+  const pollC = await api('POST', '/api/transfer/presence', { headers: otherIp, json: { id: idC, label: '其它网络设备' } });
+  ok(pollC.data.invite === null, '邀请只投递给同一网络组的目标设备（C 收不到）', pollC.data.invite);
+  const pollB = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idB, label: 'iPhone / iPad · Safari' } });
+  ok(pollB.data.invite === null, '非目标设备（发起方自己）收不到这条邀请', pollB.data.invite);
+  const invCross = await api('POST', '/api/transfer/presence/invite', { headers: otherIp, json: { id: idC, targetId: idA, code: invCode } });
+  ok(invCross.status === 404 && invCross.data.code === 'TARGET_GONE', '其它网络的设备看不到同组目标，不能跨组邀请（404 TARGET_GONE）', invCross.data);
+  const invOffline = await api('POST', '/api/transfer/presence/invite', { headers: nearIp, json: { id: idB, targetId: 'd'.repeat(32), code: invCode } });
+  ok(invOffline.status === 404 && invOffline.data.code === 'TARGET_GONE', '目标不在线 → 404 TARGET_GONE', invOffline.data);
+  const invSelf = await api('POST', '/api/transfer/presence/invite', { headers: nearIp, json: { id: idB, targetId: idB, code: invCode } });
+  ok(invSelf.status === 400 && invSelf.data.code === 'BAD_INVITE', '不能邀请自己 → 400', invSelf.status);
+  const invBadRoom = await api('POST', '/api/transfer/presence/invite', { headers: nearIp, json: { id: idB, targetId: idA, code: 'ZZZZZZ' } });
+  ok(invBadRoom.status === 404 && invBadRoom.data.code === 'ROOM_NOT_FOUND', '邀请引用不存在的房间 → 404', invBadRoom.status);
+  const joinedViaInvite = await api('POST', '/api/transfer/room/' + invCode + '/join', { headers: nearIp, json: {} });
+  ok(joinedViaInvite.status === 200 && joinedViaInvite.data.role === 'guest', '★ 被邀请方凭邀请里的房间码加入成功（免输入传输码）', joinedViaInvite.data.role);
+  ok(dba('SELECT code FROM transfer_invites WHERE code = ?', invCode).length === 0, '加入成功后该邀请被消费删除');
+  const pollA2 = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idA, label: 'Windows 电脑 · Chrome' } });
+  ok(pollA2.data.invite === null, '已消费的邀请不会再投递', pollA2.data.invite);
+  const invFull = await api('POST', '/api/transfer/presence/invite', { headers: nearIp, json: { id: idB, targetId: idA, code: invCode } });
+  ok(invFull.status === 409 && invFull.data.code === 'ROOM_FULL', '房间已满时不能再投递邀请 → 409', invFull.status);
+
+  // 失效清理：邀请过期
+  const roomE = await api('POST', '/api/transfer/room', { headers: nearIp, json: {} });
+  const invE = await api('POST', '/api/transfer/presence/invite', { headers: nearIp, json: { id: idB, targetId: idA, code: roomE.data.code } });
+  ok(invE.status === 200, '再投递一条邀请用于过期测试', invE.status);
+  env.DB._sqlite.prepare('UPDATE transfer_invites SET expires_at = ? WHERE code = ?').run(Date.now() - 1000, roomE.data.code);
+  const pollAExp = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idA, label: 'Windows 电脑 · Chrome' } });
+  ok(pollAExp.data.invite === null && dba('SELECT code FROM transfer_invites WHERE code = ?', roomE.data.code).length === 0, '过期邀请不会被投递，并在心跳时清掉', pollAExp.data.invite);
+
+  // 心跳过期：对方关闭页面 / 离开后从附近消失
+  env.DB._sqlite.prepare('UPDATE transfer_presence SET last_seen = ? WHERE id IN (?, ?)').run(Date.now() - 60000, idA, idB);
+  const pB2 = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idB, label: 'iPhone / iPad · Safari' } });
+  ok(pB2.data.peers.length === 0, '★ 对方离开 / 关闭页面超过心跳有效期后从附近列表消失', pB2.data.peers);
+  ok(dba('SELECT id FROM transfer_presence WHERE id = ?', idA).length === 0, '过期的在线记录被清掉（仍新鲜的其它组设备不受影响）');
+  const pB3 = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idB, label: 'iPhone / iPad · Safari' } });
+  const pA3 = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idA, label: 'Windows 电脑 · Chrome' } });
+  const pB4 = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idB, label: 'iPhone / iPad · Safari' } });
+  ok(pB3.data.peers.length === 0 && pA3.data.peers.length === 1 && pA3.data.peers[0].id === idB && pB4.data.peers.length === 1 && pB4.data.peers[0].id === idA, '两台设备重新心跳即恢复互相可见', { b3: pB3.data.peers.length, a3: pA3.data.peers.length, b4: pB4.data.peers.length });
+
+  // 发起方点「连接」投递邀请后会马上注销在场（进房）；它发出的邀请必须保留到对方来领取
+  const roomK = await api('POST', '/api/transfer/room', { headers: nearIp, json: {} });
+  await api('POST', '/api/transfer/presence/invite', { headers: nearIp, json: { id: idB, targetId: idA, code: roomK.data.code } });
+  const leaveB = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idB, leave: true } });
+  const pollAKeep = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idA, label: 'Windows 电脑 · Chrome' } });
+  ok(leaveB.data.left === true && pollAKeep.data.invite && pollAKeep.data.invite.code === roomK.data.code, '★ 发起方注销在场（进房）后，它发出的邀请仍保留给目标领取', pollAKeep.data.invite);
+  // 主动离开（进入房间 / 离开页面 / 关闭附近可见）：立即从同行设备列表消失
+  const leaveA = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idA, leave: true } });
+  const pB5 = await api('POST', '/api/transfer/presence', { headers: nearIp, json: { id: idB, label: 'iPhone / iPad · Safari' } });
+  ok(leaveA.status === 200 && leaveA.data.left === true && pB5.data.peers.length === 0, '设备主动注销在场后立刻从附近列表消失（不用等 TTL）', { left: leaveA.data.left, peers: pB5.data.peers.length });
+  ok(dba('SELECT id FROM transfer_presence WHERE id = ?', idA).length === 0, '主动离开后在场记录已删除');
+
+  // 绑定 DO 时心跳响应同样带 signaling=do（附近发现本身不依赖 DO，始终走 D1 在场表）
+  const doNearIp = { 'CF-Connecting-IP': '198.51.100.21' };
+  const pDo = await api('POST', '/api/transfer/presence', { headers: doNearIp, json: { id: 'e'.repeat(32), label: 'DO 设备' }, env: Object.assign({}, env, { TRANSFER_ROOM: { idFromName: function() { return 'x'; }, get: function() { return { fetch: async function() { return new Response('x'); } }; } } }) });
+  ok(pDo.status === 200 && pDo.data.signaling === 'do' && pDo.data.peers.length === 0, '★ 绑定 DO 时在场发现照常工作，响应带 signaling=do（邀请到的房间仍走 DO 信令）', pDo.data && pDo.data.signaling);
+}
+
 process.exit(failed ? 1 : 0);

@@ -127,6 +127,23 @@ CREATE TABLE IF NOT EXISTS transfer_signals (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_transfer_signals_code ON transfer_signals(code, id);
+CREATE TABLE IF NOT EXISTS transfer_presence (
+  id TEXT PRIMARY KEY,
+  group_key TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '',
+  last_seen INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transfer_presence_group ON transfer_presence(group_key, last_seen);
+CREATE TABLE IF NOT EXISTS transfer_invites (
+  code TEXT PRIMARY KEY,
+  group_key TEXT NOT NULL,
+  target_id TEXT NOT NULL,
+  from_id TEXT NOT NULL,
+  from_label TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transfer_invites_target ON transfer_invites(group_key, target_id);
 `;
 
 // 按 DB 实例记录「建过表 / 查过旧数据 / 做过结构迁移」，而不是全局布尔：

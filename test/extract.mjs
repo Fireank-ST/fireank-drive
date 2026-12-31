@@ -496,7 +496,18 @@ console.log((clientJs.includes('window.location.hash.startsWith("#transfer")') &
 for (const marker of ['export class TransferRoom', 'acceptWebSocket', 'webSocketMessage', 'webSocketClose', 'export async function handleTransferCreate', 'export async function handleTransferJoin', 'export async function handleTransferSignal', 'export async function handleTransferPoll', 'export async function handleTransferWs', 'export function transferSignalingMode', 'export function normalizeTransferCode', "? 'do' : 'd1'", 'X-Transfer-Token', 'CREATE TABLE IF NOT EXISTS transfer_rooms', 'CREATE TABLE IF NOT EXISTS transfer_signals', 'TRANSFER_JOIN_MAX_FAILS', 'recordFail(env, [lockKey]', 'timingSafeEqualStr']) {
   console.log((wsrc.includes(marker) ? 'OK   ' : 'MISS ') + 'transfer: worker has ' + marker);
 }
-console.log((wsrc.includes("import { handleTransferCreate, handleTransferJoin, handleTransferSignal, handleTransferPoll, handleTransferWs } from './transfer.js'") && wsrc.includes("export { TransferRoom } from './transfer.js'") && wsrc.includes('return await handleTransferCreate(request, env)') && wsrc.includes('return await handleTransferJoin(request, env, path)') && wsrc.includes('return await handleTransferPoll(request, env, path)') && wsrc.includes('return await handleTransferWs(request, env)') ? 'OK   ' : 'MISS ') + '★ 入口导出 TransferRoom（DO 类）并接入 5 条公开路由（全部 await）');
+console.log((wsrc.includes('handleTransferCreate, handleTransferJoin, handleTransferSignal, handleTransferPoll, handleTransferWs, handleTransferPresence, handleTransferInvite') && wsrc.includes("from './transfer.js'") && wsrc.includes("export { TransferRoom } from './transfer.js'") && wsrc.includes('return await handleTransferCreate(request, env)') && wsrc.includes('return await handleTransferJoin(request, env, path)') && wsrc.includes('return await handleTransferPoll(request, env, path)') && wsrc.includes('return await handleTransferWs(request, env)') && wsrc.includes('return await handleTransferPresence(request, env)') && wsrc.includes('return await handleTransferInvite(request, env)') ? 'OK   ' : 'MISS ') + '★ 入口导出 TransferRoom（DO 类）并接入全部公开路由（全部 await）');
+
+// 设备互传：附近设备自动发现（在场心跳 + 一键邀请）
+for (const marker of ['id="transferNearby"', 'id="transferNearbyList"', 'id="transferDiscoverChk"', '.transfer-nearby{', '.transfer-or{', 'html[data-display-mode="glass"] .transfer-nearby{']) {
+  console.log((html.includes(marker) ? 'OK   ' : 'MISS ') + 'transfer-nearby: html ' + marker.slice(0, 60));
+}
+for (const marker of ['function transferStartPresence', 'function transferStopPresence', 'function transferRenderNearbyPeers', 'function transferConnectNearby', 'function transferHandleNearbyInvite', 'function transferRandomId', 'function transferDeviceLabel', '"/api/transfer/presence"', '"/api/transfer/presence/invite"', 'transferStopPresence(true)', 'transferStopPresence(false)']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'transfer-nearby: ' + marker.slice(0, 60));
+}
+for (const marker of ['export async function handleTransferPresence', 'export async function handleTransferInvite', 'export function transferNearbyKey', 'export function normalizeTransferPresenceId', 'CREATE TABLE IF NOT EXISTS transfer_presence', 'CREATE TABLE IF NOT EXISTS transfer_invites', 'DELETE FROM transfer_invites WHERE code = ?', 'TRANSFER_PRESENCE_TTL_MS', 'TRANSFER_INVITE_TTL_MS', 'return await handleTransferPresence(request, env)', 'return await handleTransferInvite(request, env)']) {
+  console.log((wsrc.includes(marker) ? 'OK   ' : 'MISS ') + 'transfer-nearby: worker has ' + marker);
+}
 
 // ---------- 汇总 ----------
 console.log = rawLog;

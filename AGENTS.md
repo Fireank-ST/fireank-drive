@@ -13,11 +13,11 @@
 
 | 模块 | 约行数 | 内容 |
 |---|---:|---|
-| `src/index.js` | 314 | 应用入口：`export default { fetch }` + 手写 if 路由链，**顺序敏感**；同时 `export { TransferRoom } from './transfer.js'`（Durable Object 类必须从入口导出） |
+| `src/index.js` | 321 | 应用入口：`export default { fetch }` + 手写 if 路由链，**顺序敏感**；同时 `export { TransferRoom } from './transfer.js'`（Durable Object 类必须从入口导出） |
 | `src/util.js` | 122 | BUILD、内部 key 过滤、HTTP 响应 / cookie、文件名清洗、链接 id 等通用工具 |
 | `src/crypto.js` | 81 | Web Crypto：base64url / SHA-256 / HMAC / PBKDF2 密码哈希 |
 | `src/storage-config.js` | 200 | 存储源配置：默认值、归一化、老形状迁移、选源、secret 加解密（纯函数） |
-| `src/db.js` | 832 | D1 元数据层：建表与迁移、旧数据导入、users/passkeys/files/shares/requests/attempts/mpu/transfer 读写与持久化的存储源设置 |
+| `src/db.js` | 849 | D1 元数据层：建表与迁移、旧数据导入、users/passkeys/files/shares/requests/attempts/mpu/transfer 读写与持久化的存储源设置 |
 | `src/auth.js` | 356 | 管理员密码哈希、会话令牌、登录限速、Turnstile、登录 / 登出路由 |
 | `src/passkey.js` | 391 | 通行密钥（WebAuthn / Passkey）注册、登录与凭据管理 |
 | `src/s3.js` | 341 | S3 兼容后端：SigV4 签名、XML 小工具、请求封装与绑定适配器 |
@@ -28,8 +28,8 @@
 | `src/admin.js` | 424 | 管理员 API：用户与文件管理、设置面板、存储源设置 |
 | `src/appearance.js` | 165 | 外观：主题色、标题、站点图标、favicon |
 | `src/webdav.js` | 742 | WebDAV 挂载点（`/dav`）：Basic 鉴权与 PROPFIND / GET / PUT / MOVE / LOCK 等 |
-| `src/transfer.js` | 323 | 设备互传（P2P）信令：房间 / 令牌（D1 表）、D1 轮询信号、可选 Durable Object WebSocket 中继类 `TransferRoom` |
-| `src/pages.js` | 8118 | 前端生成：`block` / `servePage` / `buildHtml` / `buildCss` / `buildBodyHtml` / `buildClientJs`，用 `block(String.raw\`…\`)` 整块拼装 |
+| `src/transfer.js` | 435 | 设备互传（P2P）信令：房间 / 令牌（D1 表）、D1 轮询信号、可选 Durable Object WebSocket 中继类 `TransferRoom` |
+| `src/pages.js` | 8287 | 前端生成：`block` / `servePage` / `buildHtml` / `buildCss` / `buildBodyHtml` / `buildClientJs`，用 `block(String.raw\`…\`)` 整块拼装 |
 
 前端不是独立文件，而是由 `src/pages.js` 里的后端函数拼出来的。**改前端 = 改 `src/pages.js` 里那些 String.raw 块**（少量带插值的行仍是 `js += '...'` 拼接），这也是本项目最大的维护成本来源。
 
@@ -217,7 +217,7 @@ node test/serve.mjs        # http://127.0.0.1:8788  账号 admin / 密码 pw
 node test/run.mjs     # = npm test
 ```
 
-四个步骤：对 `src/*.js` 逐个 `node --check`、`test/test.mjs`（704 条 e2e）、`test/extract.mjs`（596 条前端静态断言：595 OK + 1 WARN，后端源码断言读取 `src/` 所有模块的拼接文本）、生成的客户端 JS 语法检查。`test/test.mjs`、`test/extract.mjs`、`test/serve.mjs` 都直接 import `src/index.js`，不再拷贝 `worker.mjs`。
+四个步骤：对 `src/*.js` 逐个 `node --check`、`test/test.mjs`（734 条 e2e）、`test/extract.mjs`（624 条前端静态断言：623 OK + 1 WARN，后端源码断言读取 `src/` 所有模块的拼接文本）、生成的客户端 JS 语法检查。`test/test.mjs`、`test/extract.mjs`、`test/serve.mjs` 都直接 import `src/index.js`，不再拷贝 `worker.mjs`。
 
 元数据相关的断言跑的是**真 SQLite**：`test/d1.mjs` 把 D1 接口（prepare/bind/first/all/run/batch/exec）套在 `node:sqlite` 上，所以建表语句、`ON CONFLICT`、事务行为都是真的在验。
 
@@ -404,4 +404,7 @@ git add -A && git commit -m "chore: sync from dev" && git push
 - **客户端（`pages.js`）**：guest 创建 `RTCPeerConnection`（STUN：Cloudflare + Google，**没有 TURN**）与 DataChannel `transfer` 并发出 offer；host 收到 offer 后 `setRemoteDescription` → answer → `ondatachannel` 接管；双方 trickle ICE。**ICE 候选可能早于 offer/answer 到达**：先放进 `session.remoteCandidates`，`transferNewPeer()` 里**不要清空它**，`setRemoteDescription` 后再 `transferFlushRemoteCandidates()` 补加。DataChannel 协议：JSON 文本 `{t:'meta',id,name,size,mime}` → 若干 16KB 二进制块（`TRANSFER_CHUNK_SIZE`，`bufferedAmount > 1MB` 时等 `bufferedamountlow` 背压）→ `{t:'file-end',id}` → 对端回 `{t:'ack',id}`；接收端按 `size` 校验后 `new Blob(chunks)`、生成 `URL.createObjectURL`、「保存文件」`<a download>`（文件名必须用 `textContent`，不可拼 innerHTML）。单个文件上限 `TRANSFER_MAX_FILE` = 4GB；连接成功后会清掉 D1 轮询定时器（`pollTimer`）。
 - **会话恢复与清理**：`sessionStorage['transferSession:' + code]` 存 `{token, role, expiresAt}`，刷新 `/transfer?c=<code>` 时用带 token 的 join 自动恢复；离开房间（`transferLeaveRoom`）清掉该条；`handleHashChange` 在 hash 不再是 `#transfer` 时调用 `transferCleanup()`（关 ws/pc/dc、清轮询、revoke blob URL、resolve 等待中的 ack）。`showTransferView` 是公开页，`checkAuth` / `showApp` / `canDrop` 都识别 `#transfer`（避免未登录被踢回登录页、避免拖拽上传误触发）。二维码是 CDN 懒加载 qrcodejs 的可选增强，失败只是不显示二维码。
 - **WebDAV 冲突**：`src/webdav.js` 的 `WEBDAV_INVALID_PATH_PREFIXES` 已加入 `transfer`，防止自定义 WebDAV 链接占用 `/transfer` 导致页面被截走。
+- **附近设备自动发现（在场心跳 + 一键邀请）**：落地页渲染后 `transferStartPresence()` 每 2 秒 `POST /api/transfer/presence`（body `{id, label}`），返回同组在线设备 `peers[]` 与发给我的 `invite`；`transferRenderNearbyPeers()` 用 `createElement` + `textContent` 渲染设备名（不要拼 innerHTML），点「连接」→ `transferConnectNearby()` 先 `POST /api/transfer/room` 再 `POST /api/transfer/presence/invite {id, targetId, code}`，随后 `transferStartRoom(room)` 以 host 进房；被邀请方在心跳里发现 `invite` → `transferHandleNearbyInvite()`（按房间码去重，`transferInviteBusy` / 已有 `transferSession` 时忽略，避免双方同时点击互相邀请的死锁）→ `transferJoinRoom(code)` 自动以 guest 加入。设备标识 `transferPresenceId` 存 `sessionStorage`（同标签刷新复用，否则旧 ID 在 TTL 内会变成点了没反应的幽灵设备）；`transferStopPresence(notify)` 在进房 / 离开页面 / 关闭发现时带 `leave:true` 心跳主动注销并清掉相关邀请；`transferStartPresence()` 重新开始前只 `transferStopPresence(false)`，不要发 leave（避免删掉刚写入的新心跳）。「允许附近设备发现我」勾选状态存 `localStorage.transferDiscover`（默认开）。
+- **在场 / 邀请表**（`D1_SCHEMA`）：`transfer_presence(id PK, group_key, label, last_seen)` + 索引 `(group_key, last_seen)`；`transfer_invites(code PK, group_key, target_id, from_id, from_label, created_at, expires_at)` + 索引 `(group_key, target_id)`。分组键 `transferNearbyKey(request)` = 客户端 IP：IPv4 完整地址（去掉 `::ffff:` 映射前缀），IPv6 展开 `::` 后取前 4 个 hextet（/64），缺失 / `unknown` 统一一组（本地 serve 无 CF-Connecting-IP 时两个标签页正好同组）。**这是同一公网出口的启发式分组，不是真正的局域网扫描**（浏览器无法枚举局域网设备），文档里不要写成「精确发现附近设备」；AP 隔离 / 对称 NAT 下仍要用传输码或二维码手动配对。
+- **在场 API 规则**：`handleTransferPresence`：id 必须 `/^[a-f0-9]{16,64}$/`，label 去掉控制字符并截断 40 字；每次心跳顺手清 `last_seen < now - TRANSFER_PRESENCE_TTL_MS`（8 秒）与过期邀请；`leave:true` 删除该设备的在场行和 `target_id = 该设备` 的邀请并直接返回；**不要删 `from_id = 该设备` 的邀请**——发起方点「连接」投递邀请后立刻以 host 进房会触发 leave，若把刚发出的邀请删了，对方永远收不到邀请（线上踩过）。`handleTransferInvite`：邀请方与目标都必须在同组且 `last_seen` 未过期（否则 `NOT_ONLINE` 403 / `TARGET_GONE` 404），房间必须未过期且 `guest_joined = 0`（`ROOM_NOT_FOUND` 404 / `ROOM_FULL` 409），邀请 `TRANSFER_INVITE_TTL_MS` = 60 秒、以 `code` 为主键 UPSERT；心跳返回邀请前会再检查房间仍可用，不可用就删掉邀请。`handleTransferJoin` 成功占座后会 `DELETE FROM transfer_invites WHERE code = ?` 消费邀请。邀请接口是公开路由（排在登录闸前），只允许同组在线设备之间投递，响应不泄露 IP / 房间令牌。
 - **本地测试**：`node test/serve.mjs` 的桥接不支持 WebSocket 升级，所以本地固定走 D1 信令（双标签页即可实测完整流程，已验证 1MB 文件按 16KB 分片双向互传 + 中文文件名）。`test/test.mjs` 的「设备互传」段覆盖创建/加入/占座/令牌恢复、信令权限与格式、增量 poll、过期清理、IP 限速、DO 绑定检测、WS 转发与 `TransferRoom` 类的中继行为；`test/extract.mjs` 有客户端 / 服务端静态断言。

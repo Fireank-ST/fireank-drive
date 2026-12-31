@@ -67,6 +67,7 @@
 - 同一 Wi-Fi / 局域网内通常直接连通；跨网络时通过公共 STUN（Cloudflare / Google）打洞。**没有 TURN 中继**，双方网络受限（对称 NAT）时可能连不上
 - **信令双实现，Durable Object 可选**：`wrangler.jsonc` 绑定了 `TRANSFER_ROOM`（class `TransferRoom`）→ WebSocket 由房间 DO 实时转发；**没绑定（或 WS 建立失败）时自动退回 D1 轮询**（`transfer_rooms` / `transfer_signals` 表），功能不变，只是信令延迟略高
 - 文件按 16KB 分片经 DataChannel 发送（带缓冲背压），接收端在浏览器内存里拼成 Blob 后给出「保存文件」按钮；房间 10 分钟有效、只允许 host + guest 两台设备，传输码加入失败按 IP 限速；刷新页面可凭会话令牌自动恢复房间
+- **附近设备自动发现**：打开 `/transfer` 的页面每 2 秒向服务端上报在场心跳（D1 `transfer_presence` 表）；**同一公网出口**（通常是同一 Wi-Fi；IPv6 按 /64 前缀）下同样打开了互传页面的设备会自动出现在「附近设备」列表里，点「连接」→ 发起方自动建房间并投递一次性邀请（D1 `transfer_invites` 表，60 秒有效）→ 对方下一次心跳自动加入房间，**无需输入传输码**。浏览器本身没有扫描局域网 / mDNS 发现的 API，这是用服务端在场名单做的等价体验：跨网络、AP 隔离或对称 NAT 下仍用传输码 / 二维码手动配对。落地页可勾选关闭「允许附近设备发现我（同一网络）」，进入房间 / 离开页面 / 关闭发现时会立刻注销在场
 
 **预览**
 - 图片：点击放大灯箱 —— 滚轮缩放、双击 2×、同目录图片左右切换、旋转 90°、Esc 关闭
@@ -426,6 +427,8 @@ R2 **没有**「查桶大小」的 REST 接口，Dashboard 的 Metrics 页走的
 | POST | `/api/transfer/room/<code>/signal` | D1 信令：写入一条 WebRTC 握手消息，body `{message}`（仅 `offer` / `answer` / `ice`，≤16KB），请求头 `X-Transfer-Token` |
 | GET | `/api/transfer/room/<code>/poll?since=<id>` | D1 信令：增量读取对方新写入的消息（请求头 `X-Transfer-Token`，只返回 `id > since` 且非自己发的） |
 | GET | `/api/transfer/ws?code=&role=&token=` | 绑定 Durable Object 时的 WebSocket 信令入口（校验房间令牌后转给该房间的 `TransferRoom`；未绑定返回 404 `DO_NOT_BOUND`） |
+| POST | `/api/transfer/presence` | 附近设备自动发现的心跳：body `{id, label}`，返回同一网络组（同一公网出口）的在位设备 `peers[]` 与发给我的邀请 `invite`；body `{id, leave:true}` 主动注销在场并清掉发给它的邀请（它发出的邀请保留，等对方领取） |
+| POST | `/api/transfer/presence/invite` | 点击附近设备「连接」时投递邀请：body `{id, targetId, code}`；只允许同组在线设备，60 秒有效，受邀方加入房间后自动消费 |
 
 ### 需登录
 
@@ -530,6 +533,7 @@ node tools/hash-admin-password.mjs '密码'
 - 数据在进程内存里，**重启即清空**
 - **不支持 multipart**（>95MB 的分片上传本地过不了），也**没有热重载**（改代码要重启）
 - 本地桥接不支持 WebSocket 升级，所以设备互传在本地固定走 **D1 轮询**（`npm run dev:cf` / 线上绑定 DO 后才走 WebSocket）；D1 信令本身已覆盖完整流程，浏览器开两个标签页即可测互传
+- 附近设备发现在本地同样走 D1 在场表（没有 `CF-Connecting-IP` 时都归到同一个 `unknown` 组），两个标签页打开 `/transfer` 就能互相出现在「附近设备」里，点「连接」即可自动配对
 
 **测试组成**
 
@@ -589,6 +593,7 @@ node tools/hash-admin-password.mjs '密码'
 - **并发写竞态**：R2 上的元数据读-改-写不是原子的
 - **文档预览依赖 CDN**：首次预览需联网加载 pdf.js / marked / mammoth / jszip / highlight.js（文本高亮）；设备互传房间页的二维码也通过 CDN 懒加载 qrcodejs（加载失败只是不显示二维码，复制链接仍可用）
 - **设备互传没有 TURN 中继**：只用公共 STUN + 局域网直连候选，双方都处于对称 NAT / 严格企业网络时可能连不上（同一 Wi-Fi 下一般没问题）；接收端先在浏览器内存里拼好 Blob 再保存，超大文件受接收设备内存限制
+- **「附近设备」按公网出口分组，不是真正的局域网扫描**：浏览器不能枚举局域网设备；同一 Wi-Fi 一般共享同一公网 IP 所以能互相看到，但 IPv6 /64、公司 / 校园网多设备共享出口、运营商 CGNAT 等情况下既可能看不到、也可能把同一出口下的其他人显示为「附近」——它只是便捷配对入口，真正的访问控制仍靠房间令牌；AP 隔离 / 对称 NAT 下即使看到了也可能直连不上
 - **中国内地访问**：`.workers.dev` 域名不通，需绑自定义域名
 - **单次请求体 ~100MB**：普通上传一次提交的所有文件之和不能超；超过请用分片（登录用户可用）。文件请求的上传**不分片**，实际可用上限受此约束（额度标称 750MB）
 - **跨源投递只支持单个文件**：文件夹需要逐个文件投递；复制默认保留来源，移动也是先复制成功再删来源，不会出现「来源已删、目标失败」；目标已有同名文件直接 409 不覆盖
@@ -629,11 +634,11 @@ node tools/hash-admin-password.mjs '密码'
 
 | 文件 | 行数 | 内容 |
 |---|---:|---|
-| `src/index.js` | 314 | 应用入口：`export default { fetch }` 与顺序敏感的路由分发，并重新导出 `TransferRoom`（DO 类） |
+| `src/index.js` | 321 | 应用入口：`export default { fetch }` 与顺序敏感的路由分发，并重新导出 `TransferRoom`（DO 类） |
 | `src/util.js` | 122 | BUILD、内部 key 过滤、HTTP 响应 / cookie、文件名清洗、链接 id 等通用工具 |
 | `src/crypto.js` | 81 | Web Crypto：base64url / SHA-256 / HMAC / PBKDF2 密码哈希 |
 | `src/storage-config.js` | 200 | 存储源配置：默认值、归一化、老形状迁移、选源、secret 加解密（纯函数） |
-| `src/db.js` | 832 | D1 元数据层：建表与迁移、旧 R2 导入、users / files / shares / requests / attempts / passkeys / mpu / transfer 读写与持久化的存储设置 |
+| `src/db.js` | 849 | D1 元数据层：建表与迁移、旧 R2 导入、users / files / shares / requests / attempts / passkeys / mpu / transfer 读写与持久化的存储设置 |
 | `src/auth.js` | 356 | 管理员密码哈希、会话令牌、登录限速、Turnstile、登录 / 登出路由 |
 | `src/passkey.js` | 391 | 通行密钥（WebAuthn / Passkey）注册、登录与凭据管理 |
 | `src/s3.js` | 341 | S3 兼容后端：SigV4 签名、XML 小工具、请求封装与绑定适配器 |
@@ -644,8 +649,8 @@ node tools/hash-admin-password.mjs '密码'
 | `src/admin.js` | 424 | 管理员 API：用户与文件管理、设置面板、存储源设置 |
 | `src/appearance.js` | 165 | 外观：主题色、标题、站点图标、favicon |
 | `src/webdav.js` | 742 | WebDAV 挂载点（`/dav`）：Basic 鉴权与 PROPFIND / GET / PUT / MOVE / LOCK 等 |
-| `src/transfer.js` | 323 | 设备互传（P2P）信令：房间 / 令牌（D1）、D1 轮询信号、可选 Durable Object WebSocket 中继类 `TransferRoom` |
-| `src/pages.js` | 8118 | 前端生成：`block` / `servePage` / `buildHtml` / `buildCss` / `buildBodyHtml` / `buildClientJs` |
+| `src/transfer.js` | 435 | 设备互传（P2P）信令：房间 / 令牌（D1）、D1 轮询信号、可选 Durable Object WebSocket 中继类 `TransferRoom` |
+| `src/pages.js` | 8287 | 前端生成：`block` / `servePage` / `buildHtml` / `buildCss` / `buildBodyHtml` / `buildClientJs` |
 
 依赖方向是单向的：`util` / `crypto` → `storage-config` → `db` → `auth` / `passkey` / `s3` → `storage` → `files` / `shares` / `requests` / `admin` / `webdav` → `pages` → `index`（实际 import 关系见各文件头部；`appearance` 只依赖 `util` 和 `db`）。Wrangler 用内置 esbuild 自动打包这些相对 import，**不需要构建步骤，也没有运行时 npm 依赖**。
 

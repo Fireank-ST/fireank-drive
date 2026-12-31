@@ -818,6 +818,16 @@ input[type="checkbox"].file-select-cb:disabled,input[type="checkbox"].fu-cb:disa
 .transfer-join input::placeholder{color:#666;letter-spacing:0;text-transform:none;font-family:inherit;}
 .transfer-join input:focus{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
 .transfer-hint{font-size:12px;color:#7e7e7e;line-height:1.7;margin-top:14px;}
+.transfer-nearby{margin-top:16px;padding:12px 14px;border:1px solid #2a2a2a;border-radius:8px;background:rgba(255,255,255,.02);}
+.transfer-nearby-hint{font-size:12px;color:#8c8c8c;line-height:1.6;}
+.transfer-nearby-list{display:flex;flex-direction:column;gap:8px;}
+.transfer-nearby-list:not(:empty){margin-top:10px;}
+.transfer-nearby-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid #333;border-radius:6px;background:#141414;}
+.transfer-nearby-name{flex:1;min-width:0;font-size:13px;color:#e6e6e6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.transfer-nearby-row .btn{flex:none;}
+.transfer-or{display:flex;align-items:center;gap:10px;margin:16px 0 2px;color:#666;font-size:12px;}
+.transfer-or::before,.transfer-or::after{content:"";flex:1;height:1px;background:#2a2a2a;}
+.transfer-discover{margin-top:10px;font-size:12px;color:#9d9d9d;}
 .transfer-head{display:flex;align-items:center;justify-content:space-between;gap:12px;}
 .transfer-code-wrap{text-align:center;margin:18px 0 4px;}
 .transfer-code{font-size:36px;font-weight:700;letter-spacing:10px;padding-left:10px;color:var(--accent);font-family:ui-monospace,Consolas,monospace;user-select:all;}
@@ -1080,6 +1090,9 @@ html[data-display-mode="glass"] .detail-storage-logo{color:#cdd6e2;}
 html[data-display-mode="glass"] .transfer-progress-track{background:rgba(255,255,255,.14);}
 html[data-display-mode="glass"] .transfer-received{border-top-color:rgba(255,255,255,.1);}
 html[data-display-mode="glass"] .transfer-received-row{border-bottom-color:rgba(255,255,255,.08);}
+html[data-display-mode="glass"] .transfer-nearby{background:rgba(255,255,255,calc(.03 * var(--glass-d)));border-color:rgba(255,255,255,.12);}
+html[data-display-mode="glass"] .transfer-nearby-row{background:rgba(255,255,255,calc(.03 * var(--glass-d)));border-color:rgba(255,255,255,.12);}
+html[data-display-mode="glass"] .transfer-or::before,html[data-display-mode="glass"] .transfer-or::after{background:rgba(255,255,255,.12);}
 
 /* 设置面板内部（面板本身已是玻璃：内部用 rgba 白 + 发丝线区分层次） */
 html[data-display-mode="glass"] .settings-head{border-bottom-color:rgba(255,255,255,.10);}
@@ -2890,6 +2903,8 @@ function uploadRequestFiles(rid, fileList) {
 // 文件字节走浏览器到浏览器的 DataChannel（DTLS 加密），不经过服务器；
 // 服务端只负责房间（D1）与 WebRTC 握手信令（绑了 DO 走 WebSocket，没绑走 D1 轮询）。
 var transferSession = null;
+var transferPresence = null;
+var transferInviteBusy = false;
 var transferSending = false;
 var transferSeq = 0;
 var TRANSFER_CHUNK_SIZE = 16 * 1024;
@@ -2938,6 +2953,140 @@ function showTransferView() {
   transferRenderLanding();
 }
 
+// ===== 附近设备自动发现（同一网络里的互传页在场名单）=====
+function transferRandomId() {
+  var b = new Uint8Array(16);
+  try { crypto.getRandomValues(b); } catch (e) { for (var i = 0; i < b.length; i++) b[i] = Math.floor(Math.random() * 256); }
+  var s = "";
+  for (var k = 0; k < b.length; k++) s += ("0" + b[k].toString(16)).slice(-2);
+  return s;
+}
+function transferDeviceLabel() {
+  var ua = navigator.userAgent || "";
+  var os = /iPhone|iPad|iPod/.test(ua) ? "iPhone / iPad" : /Android/.test(ua) ? "Android" : /Windows/.test(ua) ? "Windows 电脑" : /Macintosh|Mac OS X/.test(ua) ? "Mac" : /Linux/.test(ua) ? "Linux" : "设备";
+  var br = ua.indexOf("Edg/") >= 0 ? "Edge" : ua.indexOf("Firefox/") >= 0 ? "Firefox" : ua.indexOf("Chrome/") >= 0 ? "Chrome" : ua.indexOf("Safari/") >= 0 ? "Safari" : "浏览器";
+  return os + " · " + br;
+}
+function transferStopPresence(notify) {
+  var p = transferPresence;
+  if (!p) return;
+  transferPresence = null;
+  if (p.timer) { clearTimeout(p.timer); p.timer = null; }
+  if (notify) {
+    try {
+      fetch("/api/transfer/presence", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: p.id, leave: true }), keepalive: true }).catch(function() {});
+    } catch (e) {}
+  }
+}
+function transferStartPresence() {
+  transferStopPresence(false);
+  if (transferSession) return;
+  var chk = document.getElementById("transferDiscoverChk");
+  if (chk && !chk.checked) {
+    var h0 = document.getElementById("transferNearbyHint");
+    if (h0) h0.textContent = "已关闭附近可见，可用下方传输码配对";
+    return;
+  }
+  // 同一标签页刷新时复用同一个在场 ID，避免旧 ID 在 TTL 内变成点不动的「幽灵设备」
+  var pid = "";
+  try { pid = sessionStorage.getItem("transferPresenceId") || ""; } catch (e) {}
+  if (!/^[0-9a-f]{32}$/.test(pid)) {
+    pid = transferRandomId();
+    try { sessionStorage.setItem("transferPresenceId", pid); } catch (e) {}
+  }
+  var p = { id: pid, label: transferDeviceLabel(), timer: null, handledInvites: {} };
+  transferPresence = p;
+  var hintEl = document.getElementById("transferNearbyHint");
+  if (hintEl) hintEl.textContent = "正在搜索同一网络下打开了本页的设备…";
+  var tick = function() {
+    if (!transferPresence || transferPresence !== p || transferSession) return;
+    fetch("/api/transfer/presence", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id: p.id, label: p.label })
+    })
+      .then(function(r) { return r.json(); })
+      .then(function(data) {
+        if (!transferPresence || transferPresence !== p || transferSession) return;
+        if (data && data.success) {
+          transferRenderNearbyPeers(data.peers || []);
+          if (data.invite) transferHandleNearbyInvite(p, data.invite);
+        }
+        if (transferPresence === p && !transferSession) p.timer = setTimeout(tick, 2000);
+      })
+      .catch(function() {
+        if (transferPresence === p && !transferSession) p.timer = setTimeout(tick, 4000);
+      });
+  };
+  tick();
+}
+function transferRenderNearbyPeers(peers) {
+  var listEl = document.getElementById("transferNearbyList");
+  var hintEl = document.getElementById("transferNearbyHint");
+  if (!listEl) return;
+  listEl.innerHTML = "";
+  if (!peers || !peers.length) {
+    if (hintEl && transferPresence) hintEl.textContent = "正在搜索同一网络下打开了本页的设备…（同一 Wi-Fi 下会自动出现）";
+    return;
+  }
+  if (hintEl) hintEl.textContent = "发现 " + peers.length + " 台同样打开了互传页面的设备，点击「连接」即可直接配对：";
+  for (var i = 0; i < peers.length; i++) {
+    var peer = peers[i] || {};
+    var row = document.createElement("div");
+    row.className = "transfer-nearby-row";
+    var nameEl = document.createElement("span");
+    nameEl.className = "transfer-nearby-name";
+    nameEl.textContent = String(peer.label || "一台设备");
+    var btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-primary btn-sm";
+    btn.textContent = "连接";
+    (function(pid, plabel, button) {
+      button.addEventListener("click", function() { transferConnectNearby(pid, plabel); });
+    })(String(peer.id || ""), String(peer.label || "一台设备"), btn);
+    row.appendChild(nameEl); row.appendChild(btn);
+    listEl.appendChild(row);
+  }
+}
+function transferConnectNearby(peerId, peerLabel) {
+  var p = transferPresence;
+  if (!p) { showToast("附近搜索已停止", "info"); return; }
+  if (transferInviteBusy) return;
+  if (!peerId) return;
+  transferInviteBusy = true;
+  fetch("/api/transfer/room", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+    .then(function(r) { return r.json(); })
+    .then(function(room) {
+      if (!room || !room.success) throw new Error((room && room.error) || "创建房间失败");
+      return fetch("/api/transfer/presence/invite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: p.id, targetId: peerId, code: room.code })
+      }).then(function(r) { return r.json().then(function(d) { return { ok: r.ok, data: d, room: room }; }); });
+    })
+    .then(function(res) {
+      if (!res.ok || !res.data || !res.data.success) throw new Error((res.data && res.data.error) || "对方已不在线");
+      transferInviteBusy = false;
+      showToast("已向 " + peerLabel + " 发起连接，等待对方接入…", "info");
+      transferStartRoom(res.room);
+    })
+    .catch(function(err) {
+      transferInviteBusy = false;
+      showToast((err && err.message) || "连接失败，请重试", "error");
+    });
+}
+function transferHandleNearbyInvite(p, invite) {
+  if (!invite || !invite.code) return;
+  if (transferInviteBusy || transferSession) return;
+  var code = transferNormalizeCode(invite.code);
+  if (code.length !== 6) return;
+  if (p.handledInvites[code]) return;
+  p.handledInvites[code] = Date.now();
+  var label = String(invite.fromLabel || "附近的设备");
+  showToast(label + " 想和你连接，正在接入…", "info");
+  transferJoinRoom(code, "", false);
+}
+
 function transferRenderLanding() {
   var dc = document.getElementById("detailContent");
   if (!dc) return;
@@ -2945,13 +3094,20 @@ function transferRenderLanding() {
   var html = '<div class="detail-card transfer-card">';
   html += '<h2 class="transfer-title">设备互传</h2>';
   html += '<p class="transfer-desc">在同一个 Wi-Fi 或能直连的网络里，让两台设备的浏览器点对点直传文件。服务端只转发建立连接所需的握手信息，不保存文件内容。</p>';
+  html += '<div class="transfer-nearby" id="transferNearby">';
+  html += '<div class="transfer-section-title">附近设备</div>';
+  html += '<div class="transfer-nearby-hint" id="transferNearbyHint">正在搜索同一网络下打开了本页的设备…</div>';
+  html += '<div class="transfer-nearby-list" id="transferNearbyList"></div>';
+  html += '<label class="check-row transfer-discover"><input type="checkbox" id="transferDiscoverChk" checked> 允许附近设备发现我（同一网络）</label>';
+  html += '</div>';
+  html += '<div class="transfer-or"><span>或使用传输码</span></div>';
   html += '<div class="transfer-entry">';
   html += '<button class="btn btn-primary" id="transferCreateBtn">创建传输房间</button>';
   html += '<div class="transfer-join">';
   html += '<input type="text" id="transferCodeInput" maxlength="8" placeholder="输入传输码" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="传输码">';
   html += '<button class="btn btn-outline" id="transferJoinBtn">加入</button>';
   html += '</div></div>';
-  html += '<p class="transfer-hint">传输码 6 位，10 分钟内有效。创建后把传输码或链接告诉另一台设备。同一局域网内通常可以直连；跨网络时会尝试通过 STUN 打洞，若双方网络受限（对称 NAT）可能连不上。</p>';
+  html += '<p class="transfer-hint">同一 Wi-Fi（相同公网出口）下打开了本页的设备会自动出现在「附近设备」里，点连接即可直接配对；也可以把 6 位传输码（10 分钟内有效）告诉另一台设备。跨网络时会尝试通过 STUN 打洞，若双方网络受限（对称 NAT）可能连不上。</p>';
   html += '</div>';
   dc.innerHTML = html;
   var input = document.getElementById("transferCodeInput");
@@ -2964,11 +3120,23 @@ function transferRenderLanding() {
   if (input) input.addEventListener("keydown", function(e) {
     if (e.key === "Enter") transferJoinRoom(input.value, "", false);
   });
+  var discoverChk = document.getElementById("transferDiscoverChk");
+  if (discoverChk) {
+    try { discoverChk.checked = localStorage.getItem("transferDiscover") !== "0"; } catch (e) {}
+    discoverChk.addEventListener("change", function() {
+      try { localStorage.setItem("transferDiscover", discoverChk.checked ? "1" : "0"); } catch (e) {}
+      if (discoverChk.checked) { transferStartPresence(); return; }
+      transferStopPresence(true);
+      var listEl = document.getElementById("transferNearbyList"); if (listEl) listEl.innerHTML = "";
+      var hintEl = document.getElementById("transferNearbyHint"); if (hintEl) hintEl.textContent = "已关闭附近可见，可用下方传输码配对";
+    });
+  }
   // 刷新页面后自动恢复未过期的房间会话（凭 sessionStorage 里的房间令牌）
   if (code) {
     var saved = transferStoredSession(code);
-    if (saved) transferJoinRoom(code, saved.token, true);
+    if (saved) { transferJoinRoom(code, saved.token, true); return; }
   }
+  transferStartPresence();
 }
 
 function transferCreateRoom() {
@@ -3114,6 +3282,7 @@ function transferLeaveRoom() {
 }
 
 function transferCleanup() {
+  transferStopPresence(true);
   var s = transferSession;
   if (!s) return;
   transferSession = null;
