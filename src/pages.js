@@ -167,6 +167,7 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .storage-bar.uploading #storageBarFill{background:var(--accent-2);}
 .storage-bar.downloading #storageBarFill{background:var(--accent-2);}
 .storage-bar.merging #storageBarFill{background:var(--accent-2);}
+.storage-bar.transferring #storageBarFill{background:var(--accent-2);}
 /* 存储源选择器（只有接了 S3 才出现） */
 .storage-src-wrap{flex:none;display:inline-flex;align-items:center;}
 .storage-src-wrap .nsel{min-width:0;}
@@ -809,48 +810,103 @@ input[type="checkbox"].file-select-cb:disabled,input[type="checkbox"].fu-cb:disa
 
   // ===== 设备互传（P2P）：WebRTC 直传页面样式 =====
   c += block(String.raw`
-.transfer-card{max-width:560px;margin:0 auto;}
-.transfer-title{font-size:20px;font-weight:600;color:#e6e6e6;}
-.transfer-desc{font-size:13px;color:#8c8c8c;line-height:1.75;margin-top:8px;}
-.transfer-entry{display:flex;flex-direction:column;gap:12px;margin-top:18px;}
+/* 设备互传：按 apple-design skill 重排——层级（标题/分组/主要动作）、分组留白、44px 触达高度、系统色语义 */
+.transfer-card{max-width:600px;margin:0 auto;padding:30px 30px 24px;border-radius:16px;border-color:#2b2b2f;box-shadow:0 24px 64px rgba(0,0,0,.32);}
+.transfer-hero{display:flex;align-items:flex-start;gap:14px;}
+.transfer-hero-icon{flex:none;width:44px;height:44px;border-radius:12px;display:flex;align-items:center;justify-content:center;background:rgba(var(--accent-rgb),.14);color:var(--accent);}
+.transfer-hero-text{min-width:0;flex:1;}
+.transfer-title{font-size:22px;font-weight:650;letter-spacing:-.2px;color:#f5f5f7;line-height:1.3;margin:0;}
+.transfer-desc{font-size:13px;color:#9b9ba1;line-height:1.65;margin-top:4px;}
+.transfer-section-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;}
+.transfer-section-title{font-size:13px;font-weight:600;color:#d7d7dc;}
+.transfer-section-sub{font-size:12px;color:#8a8a90;font-weight:400;}
+.transfer-nearby{margin-top:22px;padding:16px;border:1px solid #2b2b2f;border-radius:14px;background:rgba(255,255,255,.025);}
+.transfer-nearby-status{display:flex;align-items:center;gap:8px;font-size:13px;color:#a7a7ae;line-height:1.5;}
+.transfer-radar{flex:none;width:8px;height:8px;border-radius:50%;background:var(--accent);animation:transferPulse 1.8s ease-out infinite;}
+@keyframes transferPulse{0%{box-shadow:0 0 0 0 rgba(var(--accent-rgb),.45);}70%{box-shadow:0 0 0 8px rgba(var(--accent-rgb),0);}100%{box-shadow:0 0 0 0 rgba(var(--accent-rgb),0);}}
+.transfer-nearby.has-peers .transfer-radar{display:none;}
+.transfer-nearby-list{display:flex;flex-direction:column;margin-top:10px;border:1px solid #2b2b2f;border-radius:12px;background:#161618;overflow:hidden;}
+.transfer-nearby-list:empty{display:none;}
+.transfer-nearby-row{display:flex;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid #252528;min-height:56px;}
+.transfer-nearby-row:last-child{border-bottom:none;}
+.transfer-device-icon{flex:none;width:36px;height:36px;border-radius:10px;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.055);color:#c9d1d9;}
+.transfer-device-icon svg{width:18px;height:18px;}
+.transfer-nearby-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;}
+.transfer-nearby-name{font-size:14px;font-weight:550;color:#f0f0f2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.transfer-nearby-sub{font-size:12px;color:#8a8a90;line-height:1.4;}
+.transfer-nearby-row .btn{flex:none;min-height:34px;padding:6px 16px;border-radius:999px;font-size:13px;font-weight:600;}
+.transfer-discover{margin-top:12px;padding-top:12px;border-top:1px solid #252528;font-size:12px;color:#9b9ba1;}
+.transfer-or{display:flex;align-items:center;gap:12px;margin:22px 2px 16px;color:#77777d;font-size:12px;}
+.transfer-or::before,.transfer-or::after{content:"";flex:1;height:1px;background:#2b2b2f;}
+.transfer-entry{display:flex;flex-direction:column;gap:10px;}
+.transfer-create-btn{width:100%;justify-content:center;min-height:44px;border-radius:10px;font-size:14px;font-weight:550;}
+.transfer-create-btn svg{width:16px;height:16px;}
 .transfer-join{display:flex;gap:8px;}
-.transfer-join input{flex:1;min-width:0;padding:9px 12px;background:#131313;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:15px;letter-spacing:2px;text-transform:uppercase;outline:none;font-family:ui-monospace,Consolas,monospace;}
-.transfer-join input::placeholder{color:#666;letter-spacing:0;text-transform:none;font-family:inherit;}
-.transfer-join input:focus{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
-.transfer-hint{font-size:12px;color:#7e7e7e;line-height:1.7;margin-top:14px;}
-.transfer-nearby{margin-top:16px;padding:12px 14px;border:1px solid #2a2a2a;border-radius:8px;background:rgba(255,255,255,.02);}
-.transfer-nearby-hint{font-size:12px;color:#8c8c8c;line-height:1.6;}
-.transfer-nearby-list{display:flex;flex-direction:column;gap:8px;}
-.transfer-nearby-list:not(:empty){margin-top:10px;}
-.transfer-nearby-row{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid #333;border-radius:6px;background:#141414;}
-.transfer-nearby-name{flex:1;min-width:0;font-size:13px;color:#e6e6e6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.transfer-nearby-row .btn{flex:none;}
-.transfer-or{display:flex;align-items:center;gap:10px;margin:16px 0 2px;color:#666;font-size:12px;}
-.transfer-or::before,.transfer-or::after{content:"";flex:1;height:1px;background:#2a2a2a;}
-.transfer-discover{margin-top:10px;font-size:12px;color:#9d9d9d;}
-.transfer-head{display:flex;align-items:center;justify-content:space-between;gap:12px;}
-.transfer-code-wrap{text-align:center;margin:18px 0 4px;}
-.transfer-code{font-size:36px;font-weight:700;letter-spacing:10px;padding-left:10px;color:var(--accent);font-family:ui-monospace,Consolas,monospace;user-select:all;}
-.transfer-code-hint{font-size:12px;color:#8c8c8c;margin-top:4px;line-height:1.6;}
+.transfer-join input{flex:1;min-width:0;min-height:44px;padding:10px 14px;background:#131315;border:1px solid #38383d;border-radius:10px;color:#f0f0f2;font-size:16px;letter-spacing:3px;text-align:center;text-transform:uppercase;outline:none;font-family:ui-monospace,"SF Mono",Consolas,monospace;transition:border-color .15s,box-shadow .15s;}
+.transfer-join input::placeholder{color:#6e6e75;letter-spacing:0;text-transform:none;font-family:inherit;font-size:14px;}
+.transfer-join input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(var(--accent-rgb),.18);}
+.transfer-join .btn{flex:none;min-height:44px;padding:0 20px;border-radius:10px;font-size:14px;font-weight:550;}
+.transfer-hint{font-size:12px;color:#818188;line-height:1.65;margin-top:14px;}
+.transfer-footnote{display:flex;align-items:flex-start;gap:8px;margin-top:18px;padding-top:14px;border-top:1px solid #26262a;font-size:12px;color:#7d7d84;line-height:1.55;}
+.transfer-footnote svg{flex:none;width:14px;height:14px;margin-top:2px;opacity:.8;}
+/* 房间页 */
+.transfer-room-head{display:flex;align-items:center;justify-content:space-between;gap:12px;}
+.transfer-room-title{display:flex;align-items:center;gap:10px;font-size:18px;font-weight:600;color:#f5f5f7;}
+.transfer-room-title .transfer-hero-icon{width:36px;height:36px;border-radius:10px;}
+.transfer-room-title .transfer-hero-icon svg{width:19px;height:19px;}
+.transfer-leave-btn{flex:none;min-height:32px;padding:5px 12px;border-radius:999px;border:1px solid #38383d;background:transparent;color:#a7a7ae;font-size:12px;cursor:pointer;transition:background .15s,color .15s,border-color .15s;}
+.transfer-leave-btn:hover{background:rgba(255,255,255,.06);color:#f0f0f2;}
+.transfer-status{display:flex;align-items:center;justify-content:center;gap:8px;font-size:13px;color:#c9d1d9;margin:16px auto 4px;line-height:1.5;padding:8px 14px;border-radius:999px;background:rgba(255,255,255,.045);width:max-content;max-width:100%;text-align:center;}
+.transfer-status::before{content:"";flex:none;width:7px;height:7px;border-radius:50%;background:#8a8a90;}
+.transfer-status.ok{color:#d9dde3;background:rgba(63,185,80,.10);}
+.transfer-status.ok::before{background:#3fb950;}
+.transfer-status.bad{color:#ff9a94;background:rgba(248,81,73,.10);}
+.transfer-status.bad::before{background:#f85149;}
+.transfer-status:empty{display:none;}
+.transfer-pair{margin-top:18px;padding:20px 16px 18px;border:1px solid #2b2b2f;border-radius:14px;background:rgba(255,255,255,.025);text-align:center;}
+.transfer-pair.hidden{display:none;}
+.transfer-pair-label{font-size:12px;color:#8a8a90;letter-spacing:.4px;}
+.transfer-code{font-size:38px;font-weight:700;letter-spacing:9px;padding-left:9px;color:var(--accent);font-family:ui-monospace,"SF Mono",Consolas,monospace;line-height:1.2;margin-top:2px;user-select:all;}
+.transfer-pair-hint{font-size:12px;color:#9b9ba1;line-height:1.6;margin-top:6px;}
 .transfer-link-row{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:12px;flex-wrap:wrap;}
-.transfer-link-text{font-size:12px;color:#9d9d9d;word-break:break-all;max-width:100%;}
-.transfer-qr{display:flex;justify-content:center;margin-top:14px;min-height:0;}
-.transfer-qr img{border-radius:8px;display:block;}
-.transfer-status{font-size:13px;color:#c9d1d9;text-align:center;margin:14px 0;min-height:20px;line-height:1.6;}
-.transfer-status.ok{color:#3fb950;}
-.transfer-status.bad{color:#f85149;}
-.transfer-send{display:flex;flex-direction:column;align-items:center;gap:12px;margin-top:8px;}
-.transfer-progress{width:100%;}
-.transfer-progress-track{width:100%;height:6px;border-radius:3px;background:#2a2a2a;overflow:hidden;}
-#transferProgressFill{height:100%;width:0;background:var(--accent);border-radius:3px;transition:width 120ms linear;}
-.transfer-progress-text{font-size:12px;color:#9d9d9d;margin-top:6px;word-break:break-all;line-height:1.5;}
-.transfer-received{margin-top:18px;border-top:1px solid #2a2a2a;padding-top:14px;}
-.transfer-section-title{font-size:13px;color:#c9d1d9;margin-bottom:4px;}
-.transfer-received-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #262626;}
-.transfer-received-row:last-child{border-bottom:none;}
-.transfer-received-name{flex:1;min-width:0;font-size:13px;color:#e6e6e6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.transfer-received-size{font-size:12px;color:#8c8c8c;flex:none;}
-.transfer-received-row a.btn{text-decoration:none;flex:none;}
+.transfer-link-text{font-size:12px;color:#9b9ba1;word-break:break-all;max-width:100%;}
+.transfer-link-row .btn{min-height:30px;padding:4px 12px;border-radius:999px;font-size:12px;}
+.transfer-qr{display:flex;justify-content:center;margin-top:14px;}
+.transfer-qr:empty{display:none;}
+.transfer-qr img{display:block;border-radius:12px;padding:6px;background:#fff;}
+.transfer-send{display:flex;flex-direction:column;gap:10px;margin-top:16px;}
+.transfer-send.hidden{display:none;}
+.transfer-pick{width:100%;justify-content:center;gap:8px;min-height:48px;padding:12px 16px;border-radius:12px;font-size:14px;font-weight:600;cursor:pointer;}
+.transfer-pick svg{width:18px;height:18px;}
+.transfer-pick.hidden{display:none;}
+.transfer-activity{display:flex;align-items:center;gap:8px;font-size:12px;color:#9b9ba1;line-height:1.5;padding:0 2px;min-height:18px;}
+.transfer-activity.hidden{display:none;}
+.transfer-activity::before{content:"";flex:none;width:6px;height:6px;border-radius:50%;background:var(--accent);}
+.transfer-activity-text{min-width:0;word-break:break-all;}
+.transfer-received{margin-top:20px;border-top:1px solid #2a2a2e;padding-top:16px;}
+.transfer-received.hidden{display:none;}
+.transfer-received-note{font-size:12px;color:#818188;line-height:1.55;margin:2px 0 8px;}
+.transfer-received-list{display:flex;flex-direction:column;}
+.transfer-file-row{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #26262a;min-height:52px;}
+.transfer-file-row:last-child{border-bottom:none;}
+.transfer-file-icon{flex:none;width:32px;height:32px;border-radius:9px;display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.05);color:#c9d1d9;}
+.transfer-file-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;}
+.transfer-received-name{font-size:13px;font-weight:500;color:#f0f0f2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.transfer-received-size{font-size:12px;color:#8a8a90;}
+.transfer-file-row a.btn{flex:none;display:inline-flex;align-items:center;justify-content:center;min-height:32px;padding:5px 12px;border-radius:999px;font-size:12px;text-decoration:none;}
+@media (max-width:600px){
+.transfer-card{padding:22px 16px 18px;}
+.transfer-title{font-size:20px;}
+.transfer-hero-icon{width:40px;height:40px;border-radius:11px;}
+.transfer-nearby{padding:14px 12px;}
+.transfer-nearby-row{padding:10px 4px;min-height:58px;}
+.transfer-nearby-row .btn{min-height:40px;padding:8px 16px;}
+.transfer-create-btn,.transfer-join .btn,.transfer-join input{min-height:46px;}
+.transfer-pick{min-height:50px;}
+.transfer-code{font-size:32px;letter-spacing:6px;padding-left:6px;}
+.transfer-leave-btn{min-height:40px;padding:8px 14px;}
+.transfer-file-row a.btn{min-height:40px;padding:8px 14px;}
+}
   `);
 
   // ===== 显示模式：分段控件 + 毛玻璃模式 =====
@@ -1087,11 +1143,18 @@ html[data-display-mode="glass"] .detail-storage{background:rgba(255,255,255,calc
 html[data-display-mode="glass"] .detail-storage-label{color:#cdd6e2;}
 html[data-display-mode="glass"] .detail-storage-value{color:#f1f4f9;}
 html[data-display-mode="glass"] .detail-storage-logo{color:#cdd6e2;}
-html[data-display-mode="glass"] .transfer-progress-track{background:rgba(255,255,255,.14);}
-html[data-display-mode="glass"] .transfer-received{border-top-color:rgba(255,255,255,.1);}
-html[data-display-mode="glass"] .transfer-received-row{border-bottom-color:rgba(255,255,255,.08);}
 html[data-display-mode="glass"] .transfer-nearby{background:rgba(255,255,255,calc(.03 * var(--glass-d)));border-color:rgba(255,255,255,.12);}
-html[data-display-mode="glass"] .transfer-nearby-row{background:rgba(255,255,255,calc(.03 * var(--glass-d)));border-color:rgba(255,255,255,.12);}
+html[data-display-mode="glass"] .transfer-pair{background:rgba(255,255,255,calc(.03 * var(--glass-d)));border-color:rgba(255,255,255,.12);}
+html[data-display-mode="glass"] .transfer-nearby-list{background:rgba(255,255,255,calc(.025 * var(--glass-d)));border-color:rgba(255,255,255,.1);}
+html[data-display-mode="glass"] .transfer-nearby-row{border-bottom-color:rgba(255,255,255,.08);}
+html[data-display-mode="glass"] .transfer-file-row{border-bottom-color:rgba(255,255,255,.08);}
+html[data-display-mode="glass"] .transfer-device-icon,html[data-display-mode="glass"] .transfer-file-icon{background:rgba(255,255,255,calc(.06 * var(--glass-d)));}
+html[data-display-mode="glass"] .transfer-status{background:rgba(255,255,255,calc(.05 * var(--glass-d)));}
+html[data-display-mode="glass"] .transfer-status.ok{background:rgba(63,185,80,.14);}
+html[data-display-mode="glass"] .transfer-status.bad{background:rgba(248,81,73,.14);}
+html[data-display-mode="glass"] .transfer-received{border-top-color:rgba(255,255,255,.1);}
+html[data-display-mode="glass"] .transfer-footnote{border-top-color:rgba(255,255,255,.1);}
+html[data-display-mode="glass"] .transfer-leave-btn{border-color:rgba(255,255,255,.16);}
 html[data-display-mode="glass"] .transfer-or::before,html[data-display-mode="glass"] .transfer-or::after{background:rgba(255,255,255,.12);}
 
 /* 设置面板内部（面板本身已是玻璃：内部用 rgba 白 + 发丝线区分层次） */
@@ -2942,6 +3005,9 @@ function transferClearStored(code) {
 
 function showTransferView() {
   setPublicPageChrome(true);
+  // 互传进度与顶部存储条共用：公开页也保留这条，访客显示中性占位「—」
+  var sb = document.querySelector(".storage-bar"); if (sb) sb.style.display = "";
+  if (currentUser) loadStorage();
   var dpt = document.getElementById("detailPageTitle"); if (dpt) dpt.style.display = "none";
   document.getElementById("loginPage").classList.add("hidden");
   document.getElementById("appPage").classList.remove("hidden");
@@ -2984,7 +3050,7 @@ function transferStartPresence() {
   var chk = document.getElementById("transferDiscoverChk");
   if (chk && !chk.checked) {
     var h0 = document.getElementById("transferNearbyHint");
-    if (h0) h0.textContent = "已关闭附近可见，可用下方传输码配对";
+    if (h0) h0.textContent = "已关闭附近可见，仍可用传输码配对";
     return;
   }
   // 同一标签页刷新时复用同一个在场 ID，避免旧 ID 在 TTL 内变成点不动的「幽灵设备」
@@ -2997,7 +3063,9 @@ function transferStartPresence() {
   var p = { id: pid, label: transferDeviceLabel(), timer: null, handledInvites: {} };
   transferPresence = p;
   var hintEl = document.getElementById("transferNearbyHint");
-  if (hintEl) hintEl.textContent = "正在搜索同一网络下打开了本页的设备…";
+  if (hintEl) hintEl.textContent = "正在查找打开了本页的设备…";
+  var nb = document.getElementById("transferNearby"); if (nb) nb.classList.remove("has-peers");
+  var nl = document.getElementById("transferNearbyList"); if (nl) nl.innerHTML = "";
   var tick = function() {
     if (!transferPresence || transferPresence !== p || transferSession) return;
     fetch("/api/transfer/presence", {
@@ -3020,31 +3088,61 @@ function transferStartPresence() {
   };
   tick();
 }
+// ===== 设备互传页图标（全部内联 SVG，单色描边，和站内图标体系一致）=====
+function transferHeroIcon() {
+  return '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>';
+}
+function transferDeviceSvg(label, size) {
+  var sz = size || 18;
+  var phone = /iPhone|iPad|iPod|Android|手机|平板/i.test(String(label || ""));
+  if (phone) return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="11" y1="18" x2="13" y2="18"/></svg>';
+  return '<svg width="' + sz + '" height="' + sz + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>';
+}
+function transferFileSvg() {
+  return '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+}
+function transferShieldSvg() {
+  return '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>';
+}
 function transferRenderNearbyPeers(peers) {
   var listEl = document.getElementById("transferNearbyList");
   var hintEl = document.getElementById("transferNearbyHint");
+  var box = document.getElementById("transferNearby");
   if (!listEl) return;
   listEl.innerHTML = "";
   if (!peers || !peers.length) {
-    if (hintEl && transferPresence) hintEl.textContent = "正在搜索同一网络下打开了本页的设备…（同一 Wi-Fi 下会自动出现）";
+    if (box) box.classList.remove("has-peers");
+    if (hintEl && transferPresence) hintEl.textContent = "正在查找打开了本页的设备…";
     return;
   }
-  if (hintEl) hintEl.textContent = "发现 " + peers.length + " 台同样打开了互传页面的设备，点击「连接」即可直接配对：";
+  if (box) box.classList.add("has-peers");
+  if (hintEl) hintEl.textContent = "发现 " + peers.length + " 台设备，点「连接」即可直接配对";
   for (var i = 0; i < peers.length; i++) {
     var peer = peers[i] || {};
+    var label = String(peer.label || "一台设备");
     var row = document.createElement("div");
     row.className = "transfer-nearby-row";
+    var ic = document.createElement("span");
+    ic.className = "transfer-device-icon";
+    ic.setAttribute("aria-hidden", "true");
+    ic.innerHTML = transferDeviceSvg(label, 18);
+    var meta = document.createElement("div");
+    meta.className = "transfer-nearby-meta";
     var nameEl = document.createElement("span");
     nameEl.className = "transfer-nearby-name";
-    nameEl.textContent = String(peer.label || "一台设备");
+    nameEl.textContent = label;
+    var subEl = document.createElement("span");
+    subEl.className = "transfer-nearby-sub";
+    subEl.textContent = "同一网络 · 在线";
+    meta.appendChild(nameEl); meta.appendChild(subEl);
     var btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "btn btn-primary btn-sm";
+    btn.className = "btn btn-primary";
     btn.textContent = "连接";
     (function(pid, plabel, button) {
       button.addEventListener("click", function() { transferConnectNearby(pid, plabel); });
-    })(String(peer.id || ""), String(peer.label || "一台设备"), btn);
-    row.appendChild(nameEl); row.appendChild(btn);
+    })(String(peer.id || ""), label, btn);
+    row.appendChild(ic); row.appendChild(meta); row.appendChild(btn);
     listEl.appendChild(row);
   }
 }
@@ -3068,7 +3166,7 @@ function transferConnectNearby(peerId, peerLabel) {
       if (!res.ok || !res.data || !res.data.success) throw new Error((res.data && res.data.error) || "对方已不在线");
       transferInviteBusy = false;
       showToast("已向 " + peerLabel + " 发起连接，等待对方接入…", "info");
-      transferStartRoom(res.room);
+      transferStartRoom(res.room, true);
     })
     .catch(function(err) {
       transferInviteBusy = false;
@@ -3084,7 +3182,7 @@ function transferHandleNearbyInvite(p, invite) {
   p.handledInvites[code] = Date.now();
   var label = String(invite.fromLabel || "附近的设备");
   showToast(label + " 想和你连接，正在接入…", "info");
-  transferJoinRoom(code, "", false);
+  transferJoinRoom(code, "", false, true);
 }
 
 function transferRenderLanding() {
@@ -3092,22 +3190,25 @@ function transferRenderLanding() {
   if (!dc) return;
   var code = transferReadQueryCode();
   var html = '<div class="detail-card transfer-card">';
+  html += '<div class="transfer-hero"><div class="transfer-hero-icon" aria-hidden="true">' + transferHeroIcon() + '</div><div class="transfer-hero-text">';
   html += '<h2 class="transfer-title">设备互传</h2>';
-  html += '<p class="transfer-desc">在同一个 Wi-Fi 或能直连的网络里，让两台设备的浏览器点对点直传文件。服务端只转发建立连接所需的握手信息，不保存文件内容。</p>';
+  html += '<p class="transfer-desc">在这台设备和另一台设备之间直接传输文件。文件走浏览器点对点通道，不经过服务器。</p>';
+  html += '</div></div>';
   html += '<div class="transfer-nearby" id="transferNearby">';
-  html += '<div class="transfer-section-title">附近设备</div>';
-  html += '<div class="transfer-nearby-hint" id="transferNearbyHint">正在搜索同一网络下打开了本页的设备…</div>';
+  html += '<div class="transfer-section-head"><span class="transfer-section-title">附近设备</span><span class="transfer-section-sub">同一网络</span></div>';
+  html += '<div class="transfer-nearby-status"><span class="transfer-radar" aria-hidden="true"></span><span id="transferNearbyHint">正在查找打开了本页的设备…</span></div>';
   html += '<div class="transfer-nearby-list" id="transferNearbyList"></div>';
-  html += '<label class="check-row transfer-discover"><input type="checkbox" id="transferDiscoverChk" checked> 允许附近设备发现我（同一网络）</label>';
+  html += '<label class="check-row transfer-discover"><input type="checkbox" id="transferDiscoverChk" checked> 允许附近设备发现我</label>';
   html += '</div>';
   html += '<div class="transfer-or"><span>或使用传输码</span></div>';
   html += '<div class="transfer-entry">';
-  html += '<button class="btn btn-primary" id="transferCreateBtn">创建传输房间</button>';
+  html += '<button type="button" class="btn btn-outline transfer-create-btn" id="transferCreateBtn"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>创建传输房间</button>';
   html += '<div class="transfer-join">';
-  html += '<input type="text" id="transferCodeInput" maxlength="8" placeholder="输入传输码" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="传输码">';
-  html += '<button class="btn btn-outline" id="transferJoinBtn">加入</button>';
+  html += '<input type="text" id="transferCodeInput" maxlength="8" placeholder="输入 6 位传输码" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="传输码">';
+  html += '<button type="button" class="btn btn-primary" id="transferJoinBtn">加入</button>';
   html += '</div></div>';
-  html += '<p class="transfer-hint">同一 Wi-Fi（相同公网出口）下打开了本页的设备会自动出现在「附近设备」里，点连接即可直接配对；也可以把 6 位传输码（10 分钟内有效）告诉另一台设备。跨网络时会尝试通过 STUN 打洞，若双方网络受限（对称 NAT）可能连不上。</p>';
+  html += '<p class="transfer-hint">传输码 10 分钟内有效。同一 Wi-Fi 下的设备可以点「连接」直接配对；跨网络时把传输码或链接告诉另一台设备。若双方都处于受限网络（对称 NAT），可能无法直连。</p>';
+  html += '<div class="transfer-footnote">' + transferShieldSvg() + '<span>文件经 WebRTC 点对点加密传输，服务器只转发建立连接所需的握手信息。</span></div>';
   html += '</div>';
   dc.innerHTML = html;
   var input = document.getElementById("transferCodeInput");
@@ -3115,10 +3216,10 @@ function transferRenderLanding() {
   document.getElementById("transferCreateBtn").addEventListener("click", transferCreateRoom);
   document.getElementById("transferJoinBtn").addEventListener("click", function() {
     var el = document.getElementById("transferCodeInput");
-    transferJoinRoom(el ? el.value : "", "", false);
+    transferJoinRoom(el ? el.value : "", "", false, false);
   });
   if (input) input.addEventListener("keydown", function(e) {
-    if (e.key === "Enter") transferJoinRoom(input.value, "", false);
+    if (e.key === "Enter") transferJoinRoom(input.value, "", false, false);
   });
   var discoverChk = document.getElementById("transferDiscoverChk");
   if (discoverChk) {
@@ -3128,13 +3229,14 @@ function transferRenderLanding() {
       if (discoverChk.checked) { transferStartPresence(); return; }
       transferStopPresence(true);
       var listEl = document.getElementById("transferNearbyList"); if (listEl) listEl.innerHTML = "";
-      var hintEl = document.getElementById("transferNearbyHint"); if (hintEl) hintEl.textContent = "已关闭附近可见，可用下方传输码配对";
+      var box = document.getElementById("transferNearby"); if (box) box.classList.remove("has-peers");
+      var hintEl = document.getElementById("transferNearbyHint"); if (hintEl) hintEl.textContent = "已关闭附近可见，仍可用传输码配对";
     });
   }
   // 刷新页面后自动恢复未过期的房间会话（凭 sessionStorage 里的房间令牌）
   if (code) {
     var saved = transferStoredSession(code);
-    if (saved) { transferJoinRoom(code, saved.token, true); return; }
+    if (saved) { transferJoinRoom(code, saved.token, true, !!saved.viaNearby); return; }
   }
   transferStartPresence();
 }
@@ -3151,7 +3253,7 @@ function transferCreateRoom() {
     .catch(function() { showToast("网络错误，请重试", "error"); if (btn) btn.disabled = false; });
 }
 
-function transferJoinRoom(rawCode, resumeToken, silent) {
+function transferJoinRoom(rawCode, resumeToken, silent, viaNearby) {
   var code = transferNormalizeCode(rawCode);
   if (code.length !== 6) { if (!silent) showToast("请输入 6 位传输码", "info"); return; }
   var btn = document.getElementById("transferJoinBtn");
@@ -3169,22 +3271,24 @@ function transferJoinRoom(rawCode, resumeToken, silent) {
         if (!silent) showToast((res.data && res.data.error) || "加入失败", "error");
         return;
       }
-      transferStartRoom(res.data);
+      transferStartRoom(res.data, viaNearby);
     })
     .catch(function() { if (btn) btn.disabled = false; if (!silent) showToast("网络错误，请重试", "error"); });
 }
 
-function transferStartRoom(data) {
+function transferStartRoom(data, viaNearby) {
   transferCleanup();
   var code = transferNormalizeCode(data.code);
   if (!code || !data.token) { showToast("房间信息不完整", "error"); return; }
   transferSession = {
     code: code, role: data.role === "guest" ? "guest" : "host", token: data.token,
     expiresAt: Number(data.expiresAt) || 0, mode: data.signaling === "do" ? "do" : "d1",
+    viaNearby: !!viaNearby,
     ws: null, wsOpened: false, wsQueue: [], pc: null, dc: null, pollTimer: null, pollSince: 0,
-    remoteCandidates: [], ackWaiters: {}, urls: [], incoming: null, left: false
+    remoteCandidates: [], ackWaiters: {}, urls: [], incoming: null, left: false,
+    receiveBarActive: false, receiveBarTimer: null
   };
-  try { sessionStorage.setItem("transferSession:" + code, JSON.stringify({ token: data.token, role: transferSession.role, expiresAt: transferSession.expiresAt })); } catch (e) {}
+  try { sessionStorage.setItem("transferSession:" + code, JSON.stringify({ token: data.token, role: transferSession.role, expiresAt: transferSession.expiresAt, viaNearby: transferSession.viaNearby })); } catch (e) {}
   try { history.replaceState(null, "", "/transfer?c=" + code + "#transfer"); } catch (e) {}
   transferRenderRoom();
   if (transferSession.mode === "do") transferOpenWs();
@@ -3196,35 +3300,41 @@ function transferRenderRoom() {
   if (!s) return;
   var dcEl = document.getElementById("detailContent");
   if (!dcEl) return;
-  var html = '<div class="detail-card transfer-card">';
-  html += '<div class="transfer-head"><h2 class="transfer-title">传输房间</h2><button class="btn btn-outline btn-sm" id="transferLeaveBtn">离开房间</button></div>';
-  html += '<div class="transfer-code-wrap">';
-  html += '<div class="transfer-code" id="transferCode"></div>';
-  html += '<div class="transfer-code-hint" id="transferCodeHint"></div>';
-  html += '<div class="transfer-link-row" id="transferLinkRow"><span class="transfer-link-text" id="transferLinkText"></span><button class="btn btn-outline btn-sm" id="transferCopyLinkBtn">复制链接</button></div>';
-  html += '<div class="transfer-qr" id="transferQr"></div>';
-  html += '</div>';
-  html += '<div class="transfer-status" id="transferStatus"></div>';
+  // 只有「手动创建房间的发起方」才展示传输码 / 链接 / 二维码；附近点「连接」配对、以及被邀请方都不展示
+  var showPair = s.role === "host" && !s.viaNearby;
+  var html = '<div class="detail-card transfer-card transfer-room">';
+  html += '<div class="transfer-room-head"><div class="transfer-room-title"><span class="transfer-hero-icon" aria-hidden="true">' + transferHeroIcon() + '</span><span>设备互传</span></div><button type="button" class="transfer-leave-btn" id="transferLeaveBtn">离开</button></div>';
+  if (showPair) {
+    html += '<div class="transfer-pair" id="transferPair">';
+    html += '<div class="transfer-pair-label">传输码</div>';
+    html += '<div class="transfer-code" id="transferCode"></div>';
+    html += '<div class="transfer-pair-hint">在另一台设备上打开本页，输入传输码或扫码加入</div>';
+    html += '<div class="transfer-link-row" id="transferLinkRow"><span class="transfer-link-text" id="transferLinkText"></span><button type="button" class="btn btn-outline btn-sm" id="transferCopyLinkBtn">复制链接</button></div>';
+    html += '<div class="transfer-qr" id="transferQr"></div>';
+    html += '</div>';
+  }
+  html += '<div class="transfer-status" id="transferStatus" role="status" aria-live="polite"></div>';
   html += '<div class="transfer-send" id="transferSendArea">';
-  html += '<label class="btn btn-primary upload-label transfer-pick" id="transferPickLabel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>选择要发送的文件<input type="file" id="transferFileInput" multiple disabled></label>';
-  html += '<div class="transfer-progress hidden" id="transferProgress"><div class="transfer-progress-track"><div id="transferProgressFill"></div></div><div class="transfer-progress-text" id="transferProgressText"></div></div>';
+  html += '<label class="transfer-pick btn btn-primary upload-label hidden" id="transferPickLabel"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg><span>选择要发送的文件</span><input type="file" id="transferFileInput" multiple disabled></label>';
+  html += '<div class="transfer-activity hidden" id="transferActivity" aria-live="polite"><span class="transfer-activity-text" id="transferProgressText"></span></div>';
   html += '</div>';
-  html += '<div class="transfer-received hidden" id="transferReceivedWrap"><div class="transfer-section-title">收到的文件</div><div id="transferReceivedList"></div></div>';
+  html += '<div class="transfer-received hidden" id="transferReceivedWrap"><div class="transfer-section-head"><span class="transfer-section-title">收到的文件</span><span class="transfer-section-sub" id="transferReceivedCount"></span></div><p class="transfer-received-note">接收完成后会自动尝试保存；若浏览器拦截了自动下载，请点「保存文件」。</p><div class="transfer-received-list" id="transferReceivedList"></div></div>';
+  html += '<div class="transfer-footnote">' + transferShieldSvg() + '<span>文件经 WebRTC 点对点加密传输，不存放在服务器上。传输时顶部进度条会显示进度。</span></div>';
   html += '</div>';
   dcEl.innerHTML = html;
-  var codeEl = document.getElementById("transferCode");
-  if (codeEl) codeEl.textContent = transferFormatCode(s.code);
-  var linkRow = document.getElementById("transferLinkRow");
-  if (linkRow && s.role !== "host") linkRow.classList.add("hidden");
-  var linkText = document.getElementById("transferLinkText");
-  if (linkText) linkText.textContent = window.location.origin + "/transfer?c=" + s.code;
-  var copyBtn = document.getElementById("transferCopyLinkBtn");
-  if (copyBtn) copyBtn.addEventListener("click", function() {
-    var link = window.location.origin + "/transfer?c=" + s.code;
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(link).then(function() { showToast("链接已复制", "success"); }).catch(function() { showToast(link, "info"); });
-    } else { showToast(link, "info"); }
-  });
+  if (showPair) {
+    var codeEl = document.getElementById("transferCode");
+    if (codeEl) codeEl.textContent = transferFormatCode(s.code);
+    var linkText = document.getElementById("transferLinkText");
+    if (linkText) linkText.textContent = window.location.origin + "/transfer?c=" + s.code;
+    var copyBtn = document.getElementById("transferCopyLinkBtn");
+    if (copyBtn) copyBtn.addEventListener("click", function() {
+      var link = window.location.origin + "/transfer?c=" + s.code;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(link).then(function() { showToast("链接已复制", "success"); }).catch(function() { showToast(link, "info"); });
+      } else { showToast(link, "info"); }
+    });
+  }
   var leaveBtn = document.getElementById("transferLeaveBtn");
   if (leaveBtn) leaveBtn.addEventListener("click", function() { transferLeaveRoom(); });
   var fileInput = document.getElementById("transferFileInput");
@@ -3234,8 +3344,9 @@ function transferRenderRoom() {
     e.target.value = "";
   });
   transferSetConnectedUI(false);
-  transferSetStatus(s.role === "host" ? "等待对方加入…" : "正在连接对方…", "");
-  if (s.role === "host") transferRenderQr();
+  if (s.role === "host") transferSetStatus(showPair ? "等待对方输入传输码…" : "等待对方接入…", "");
+  else transferSetStatus("正在建立点对点连接…", "");
+  if (showPair) transferRenderQr();
 }
 
 function transferRenderQr() {
@@ -3260,16 +3371,16 @@ function transferSetStatus(text, cls) {
 }
 
 function transferSetConnectedUI(on) {
-  var s = transferSession;
   var input = document.getElementById("transferFileInput");
   if (input) input.disabled = !on;
   var lbl = document.getElementById("transferPickLabel");
   if (lbl) lbl.classList.toggle("hidden", !on);
-  var hint = document.getElementById("transferCodeHint");
-  if (hint && s) hint.textContent = on ? "已连接，可以开始互传文件" : (s.role === "host" ? "让对方在另一台设备打开本页并输入这个传输码" : "已加入房间，等待对方开始连接");
-  if (on) {
-    var qr = document.getElementById("transferQr"); if (qr) qr.classList.add("hidden");
-    var linkRow = document.getElementById("transferLinkRow"); if (linkRow) linkRow.classList.add("hidden");
+  // 连接建立后把配对面板（传输码 / 链接 / 二维码）整块收起来；状态文案只由 #transferStatus 一处显示
+  var pair = document.getElementById("transferPair");
+  if (pair) pair.classList.toggle("hidden", on);
+  if (!on) {
+    var act = document.getElementById("transferActivity");
+    if (act && !transferSending) act.classList.add("hidden");
   }
 }
 
@@ -3287,6 +3398,8 @@ function transferCleanup() {
   if (!s) return;
   transferSession = null;
   s.left = true;
+  if (s.receiveBarTimer) { clearTimeout(s.receiveBarTimer); s.receiveBarTimer = null; }
+  if (s.receiveBarActive) { s.receiveBarActive = false; endTransferBar(); }
   if (s.pollTimer) { clearTimeout(s.pollTimer); s.pollTimer = null; }
   try { if (s.ws) s.ws.close(); } catch (e) {}
   try { if (s.dc) s.dc.close(); } catch (e) {}
@@ -3504,14 +3617,28 @@ function transferSetupChannel(dc) {
   if (dc.readyState === "open") onOpen();
 }
 
+// 互传进度共用顶部存储进度条：发送 / 接收开始时把「存储」滚成「传输」，结束后滚回并恢复存储用量
+function transferBeginReceiveBar(s) {
+  if (s.receiveBarTimer) { clearTimeout(s.receiveBarTimer); s.receiveBarTimer = null; }
+  if (!s.receiveBarActive) { s.receiveBarActive = true; beginTransferBar(); }
+}
+function transferEndReceiveBarSoon(s) {
+  if (s.receiveBarTimer) clearTimeout(s.receiveBarTimer);
+  s.receiveBarTimer = setTimeout(function() {
+    s.receiveBarTimer = null;
+    if (transferSession !== s) return;
+    if (s.receiveBarActive) { s.receiveBarActive = false; endTransferBar(); }
+    var act = document.getElementById("transferActivity");
+    if (act && !transferSending) act.classList.add("hidden");
+  }, 1600);
+}
 function transferSetProgress(sent, total, label) {
-  var wrap = document.getElementById("transferProgress");
-  if (wrap) wrap.classList.remove("hidden");
-  var fill = document.getElementById("transferProgressFill");
   var pct = total > 0 ? Math.max(0, Math.min(100, Math.floor(sent / total * 100))) : 100;
-  if (fill) fill.style.width = pct + "%";
+  setTransferPercent(pct);
+  var act = document.getElementById("transferActivity");
+  if (act) act.classList.remove("hidden");
   var txt = document.getElementById("transferProgressText");
-  if (txt) txt.textContent = (label || "") + (total > 0 ? "  " + pct + "%（" + formatSize(sent) + " / " + formatSize(total) + "）" : "");
+  if (txt) txt.textContent = (label || "") + (total > 0 ? " · " + pct + "%" : "");
 }
 
 function transferWaitAck(s, id, timeoutMs) {
@@ -3571,6 +3698,7 @@ async function transferSendFiles(fileList) {
   if (!files.length) return;
   transferSending = true;
   var done = 0;
+  beginTransferBar();
   try {
     for (var i = 0; i < files.length; i++) {
       await transferSendOne(s, files[i]);
@@ -3580,18 +3708,19 @@ async function transferSendFiles(fileList) {
   } catch (err) {
     if (transferSession === s) showToast("发送失败: " + ((err && err.message) || err), "error");
   } finally {
+    endTransferBar();
     transferSending = false;
     if (transferSession === s) {
       if (done > 0) {
         setTimeout(function() {
           if (transferSession === s && !transferSending) {
-            var w2 = document.getElementById("transferProgress");
-            if (w2) w2.classList.add("hidden");
+            var act = document.getElementById("transferActivity");
+            if (act) act.classList.add("hidden");
           }
-        }, 2500);
+        }, 2200);
       } else {
-        var w1 = document.getElementById("transferProgress");
-        if (w1) w1.classList.add("hidden");
+        var act0 = document.getElementById("transferActivity");
+        if (act0) act0.classList.add("hidden");
       }
     }
   }
@@ -3607,20 +3736,34 @@ function transferAddReceived(name, blob) {
   var url = URL.createObjectURL(blob);
   s.urls.push(url);
   var row = document.createElement("div");
-  row.className = "transfer-received-row";
+  row.className = "transfer-file-row";
+  var ic = document.createElement("span");
+  ic.className = "transfer-file-icon";
+  ic.setAttribute("aria-hidden", "true");
+  ic.innerHTML = transferFileSvg();
+  var meta = document.createElement("div");
+  meta.className = "transfer-file-meta";
   var nameEl = document.createElement("span");
   nameEl.className = "transfer-received-name";
   nameEl.textContent = name;
   var sizeEl = document.createElement("span");
   sizeEl.className = "transfer-received-size";
   sizeEl.textContent = formatSize(blob.size);
+  meta.appendChild(nameEl); meta.appendChild(sizeEl);
   var a = document.createElement("a");
   a.className = "btn btn-outline btn-sm";
   a.href = url;
   a.setAttribute("download", name);
   a.textContent = "保存文件";
-  row.appendChild(nameEl); row.appendChild(sizeEl); row.appendChild(a);
+  row.appendChild(ic); row.appendChild(meta); row.appendChild(a);
   list.appendChild(row);
+  var countEl = document.getElementById("transferReceivedCount");
+  if (countEl) countEl.textContent = list.children.length + " 个文件";
+  // 接收完成后自动替用户点一次下载；浏览器拦截自动下载时，右侧「保存文件」按钮仍可手动保存
+  setTimeout(function() {
+    if (!transferSession || transferSession !== s) return;
+    try { a.click(); } catch (e) {}
+  }, 80);
 }
 
 function transferOnChannelMessage(ev) {
@@ -3632,9 +3775,10 @@ function transferOnChannelMessage(ev) {
     if (!msg || typeof msg !== "object") return;
     if (msg.t === "meta") {
       var size = Number(msg.size);
-      if (!isFinite(size) || size < 0 || size > TRANSFER_MAX_FILE) { showToast("对方发来的文件信息异常", "error"); s.incoming = null; return; }
+      if (!isFinite(size) || size < 0 || size > TRANSFER_MAX_FILE) { showToast("对方发来的文件信息异常", "error"); s.incoming = null; if (s.receiveBarActive) transferEndReceiveBarSoon(s); return; }
       var fname = String(msg.name || "未命名文件").slice(0, 240);
       s.incoming = { id: String(msg.id || ""), name: fname, size: size, mime: String(msg.mime || "").slice(0, 120), chunks: [], received: 0 };
+      transferBeginReceiveBar(s);
       transferSetProgress(0, size, "正在接收 " + fname);
       return;
     }
@@ -3642,12 +3786,13 @@ function transferOnChannelMessage(ev) {
       var inc = s.incoming;
       if (!inc || inc.id !== String(msg.id || "")) return;
       s.incoming = null;
-      if (inc.received !== inc.size) { showToast("文件接收不完整，请重试", "error"); return; }
+      if (inc.received !== inc.size) { showToast("文件接收不完整，请重试", "error"); if (s.receiveBarActive) transferEndReceiveBarSoon(s); return; }
       var blob = new Blob(inc.chunks, { type: inc.mime || "application/octet-stream" });
       transferAddReceived(inc.name, blob);
       try { s.dc.send(JSON.stringify({ t: "ack", id: inc.id })); } catch (e) {}
       transferSetProgress(inc.size, inc.size, "已接收 " + inc.name);
       showToast("已收到 " + inc.name, "success");
+      transferEndReceiveBarSoon(s);
       return;
     }
     if (msg.t === "ack") {
@@ -3661,7 +3806,7 @@ function transferOnChannelMessage(ev) {
   var inc2 = s.incoming;
   if (!inc2) return;
   if (!(ev.data instanceof ArrayBuffer)) return;
-  if (inc2.received + ev.data.byteLength > inc2.size) { showToast("接收数据超出文件声明大小", "error"); s.incoming = null; return; }
+  if (inc2.received + ev.data.byteLength > inc2.size) { showToast("接收数据超出文件声明大小", "error"); s.incoming = null; if (s.receiveBarActive) transferEndReceiveBarSoon(s); return; }
   inc2.chunks.push(ev.data);
   inc2.received += ev.data.byteLength;
   transferSetProgress(inc2.received, inc2.size, "正在接收 " + inc2.name);
@@ -6654,6 +6799,45 @@ function endMergeBar() {
   if (pctEl) pctEl.classList.add("hidden");
   rollText(document.getElementById("storageLabel"), "存储");
   loadStorage(true);
+}
+
+// ===== 设备互传进度条：与顶部存储进度条共用（存储 → 传输 → 存储）=====
+var transferBarCount = 0;
+function beginTransferBar() {
+  transferBarCount++;
+  var bar = document.getElementById("storageBar");
+  if (bar) { bar.classList.add("transferring"); bar.title = "设备互传进度"; bar.style.display = ""; }
+  barMode = "transfer";
+  rollText(document.getElementById("storageLabel"), "传输");
+  setRollTextInstant(document.getElementById("storageText"), "0");
+  var pct = document.getElementById("storagePct");
+  if (pct) pct.classList.remove("hidden");
+  setTransferPercent(0);
+}
+function setTransferPercent(pct) {
+  if (barMode !== "transfer") return;
+  var v = Math.max(0, Math.min(100, Number(pct) || 0));
+  var fill = document.getElementById("storageBarFill");
+  if (fill) fill.style.width = v + "%";
+  rollDigits(document.getElementById("storageText"), String(Math.round(v)));
+}
+function endTransferBar() {
+  transferBarCount = Math.max(0, transferBarCount - 1);
+  if (transferBarCount > 0) return;
+  var bar = document.getElementById("storageBar");
+  if (bar) { bar.classList.remove("transferring"); bar.title = ""; }
+  barMode = "storage";
+  var pctEl = document.getElementById("storagePct");
+  if (pctEl) pctEl.classList.add("hidden");
+  rollText(document.getElementById("storageLabel"), "存储");
+  if (currentUser) {
+    loadStorage(true);   // 取回存储用量：数字滚回用量、进度条重新跑到用量占比
+  } else {
+    // 访客没有存储用量可恢复：回到中性占位，而不是残留传输百分比
+    setRollTextInstant(document.getElementById("storageText"), "—");
+    var fill = document.getElementById("storageBarFill");
+    if (fill) fill.style.width = "0%";
+  }
 }
 
 function saveDownloadBlob(blob, filename) {
