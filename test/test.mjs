@@ -2655,4 +2655,72 @@ console.log('== 设备互传：附近设备自动发现（同网络在场 + 一�
   ok(pDo.status === 200 && pDo.data.signaling === 'do' && pDo.data.peers.length === 0, '★ 绑定 DO 时在场发现照常工作，响应带 signaling=do（邀请到的房间仍走 DO 信令）', pDo.data && pDo.data.signaling);
 }
 
+
+console.log('== 分享管理 + 浏览 / 下载统计 ==');
+{
+  const upR = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['share-stat-file.txt', 'share stats content 123']]) });
+  const statKey = (upR.data && upR.data.uploaded && upR.data.uploaded[0] && upR.data.uploaded[0].key) || 'share-stat-file.txt';
+  ok(upR.status === 200 && upR.data.success, '准备：上传分享统计测试文件', upR.data);
+  const createdShare = await api('POST', '/api/share', { cookie: adminCookie, json: { key: statKey, expireHours: 24, autoPasscode: true } });
+  ok(createdShare.status === 200 && createdShare.data.success && createdShare.data.hasPasscode, '准备：创建带提取码的分享', createdShare.data);
+  const statShareId = createdShare.data.shareId;
+  const statPass = createdShare.data.passcode;
+  const wrongPass = statPass === '0000' ? '1111' : '0000';
+  let listR = await api('GET', '/api/shares', { cookie: adminCookie });
+  let item = (listR.data.shares || []).filter(function(s) { return s.shareId === statShareId; })[0];
+  ok(item && item.views === 0 && item.downloads === 0 && item.hasPasscode === true && !!item.expiresAt && item.expireHours === 24 && item.url === '/s/' + statShareId, '★ 分享列表返回浏览/下载计数、过期时间与提取码标记', item);
+  ok(item && !('passcodeHash' in item) && !('passcodeSalt' in item) && !('src' in item), '分享列表不回传提取码哈希 / 盐 / 存储源', Object.keys(item || {}));
+  let gR = await api('GET', '/api/share/' + statShareId + '/info');
+  ok(gR.status === 401 && gR.data.needPasscode, '未带提取码读分享信息被拒(401)', gR.status);
+  gR = await api('GET', '/api/share/' + statShareId + '/file');
+  ok(gR.status === 401, '未带提取码下载被拒(401)', gR.status);
+  let dbRow = env.DB._sqlite.prepare('SELECT views, downloads FROM shares WHERE id = ?').get(statShareId);
+  ok(dbRow && dbRow.views === 0 && dbRow.downloads === 0, '被拒的访问不计入浏览 / 下载', dbRow);
+  gR = await api('GET', '/api/share/' + statShareId + '/info', { headers: { 'X-Share-Passcode': statPass } });
+  ok(gR.status === 200 && gR.data.fileName === 'share-stat-file.txt', '带正确提取码读取分享信息成功', gR.status);
+  dbRow = env.DB._sqlite.prepare('SELECT views, downloads FROM shares WHERE id = ?').get(statShareId);
+  ok(dbRow && dbRow.views === 1 && dbRow.downloads === 0, '★ 通过提取码的分享信息访问使浏览计数 +1', dbRow);
+  let dR = await api('GET', '/api/share/' + statShareId + '/file', { headers: { 'X-Share-Passcode': statPass } });
+  ok(dR.status === 200, '带正确提取码下载成功', dR.status);
+  dbRow = env.DB._sqlite.prepare('SELECT views, downloads FROM shares WHERE id = ?').get(statShareId);
+  ok(dbRow && dbRow.downloads === 1 && dbRow.views === 1, '★ 成功下载使下载计数 +1（浏览计数不变）', dbRow);
+  dR = await api('GET', '/api/share/' + statShareId + '/file', { headers: { 'X-Share-Passcode': statPass, Range: 'bytes=0-4' } });
+  ok(dR.status === 206, 'Range 下载返回 206', dR.status);
+  dbRow = env.DB._sqlite.prepare('SELECT views, downloads FROM shares WHERE id = ?').get(statShareId);
+  ok(dbRow && dbRow.downloads === 2, '★ Range 成功下载也计入下载次数', dbRow);
+  gR = await api('GET', '/api/share/' + statShareId + '/info', { headers: { 'X-Share-Passcode': wrongPass } });
+  ok(gR.status === 403, '错误提取码读 info 被拒(403)', gR.status);
+  gR = await api('GET', '/api/share/' + statShareId + '/file', { headers: { 'X-Share-Passcode': wrongPass } });
+  ok(gR.status === 403, '错误提取码下载被拒(403)', gR.status);
+  dbRow = env.DB._sqlite.prepare('SELECT views, downloads FROM shares WHERE id = ?').get(statShareId);
+  ok(dbRow && dbRow.views === 1 && dbRow.downloads === 2, '错误提取码的请求不计入统计', dbRow);
+  listR = await api('GET', '/api/shares', { cookie: adminCookie });
+  item = (listR.data.shares || []).filter(function(s) { return s.shareId === statShareId; })[0];
+  ok(item && item.views === 1 && item.downloads === 2, '★ 分享列表反映最新浏览 / 下载次数', item && { views: item.views, downloads: item.downloads });
+  const bobList = await api('GET', '/api/shares', { cookie: bobCookie });
+  ok(bobList.status === 200 && !(bobList.data.shares || []).some(function(s) { return s.shareId === statShareId; }), '普通用户的分享列表看不到别人的分享', bobList.status);
+  const bobDel = await api('DELETE', '/api/share/' + statShareId, { cookie: bobCookie });
+  ok(bobDel.status === 403, '普通用户不能删除别人的分享(403)', bobDel.status);
+  const delR = await api('DELETE', '/api/share/' + statShareId, { cookie: adminCookie });
+  ok(delR.status === 200 && delR.data.success, '管理员删除自己的分享成功', delR.data);
+  listR = await api('GET', '/api/shares', { cookie: adminCookie });
+  ok(!(listR.data.shares || []).some(function(s) { return s.shareId === statShareId; }), '删除后不再出现在分享列表');
+  const gone = await api('GET', '/api/share/' + statShareId + '/info');
+  ok(gone.status === 404, '删除后分享链接 404', gone.status);
+  await api('DELETE', '/api/file/' + encodeURIComponent(statKey), { cookie: adminCookie });
+  // 无提取码的公开分享也计入统计
+  const upR2 = await api('POST', '/api/upload', { cookie: adminCookie, form: mkForm([['share-stat-open.txt', 'open share stats']]) });
+  const openKey = (upR2.data && upR2.data.uploaded && upR2.data.uploaded[0] && upR2.data.uploaded[0].key) || 'share-stat-open.txt';
+  const openShare = await api('POST', '/api/share', { cookie: adminCookie, json: { key: openKey, expireHours: 0 } });
+  const openId = openShare.data.shareId;
+  await api('GET', '/api/share/' + openId + '/info');
+  await api('GET', '/api/share/' + openId + '/file');
+  const openRow = env.DB._sqlite.prepare('SELECT views, downloads FROM shares WHERE id = ?').get(openId);
+  ok(openRow && openRow.views === 1 && openRow.downloads === 1, '公开分享（无提取码）访问 info / 下载同样计数', openRow);
+  await api('DELETE', '/api/share/' + openId, { cookie: adminCookie });
+  await api('DELETE', '/api/file/' + encodeURIComponent(openKey), { cookie: adminCookie });
+  const shareCols = dba('PRAGMA table_info(shares)').map(function(c) { return c.name; });
+  ok(shareCols.indexOf('views') >= 0 && shareCols.indexOf('downloads') >= 0, 'shares 表包含 views / downloads 列', shareCols);
+}
+
 process.exit(failed ? 1 : 0);

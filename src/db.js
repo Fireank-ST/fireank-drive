@@ -57,7 +57,9 @@ CREATE TABLE IF NOT EXISTS shares (
   expire_hours INTEGER NOT NULL DEFAULT 0,
   passcode_hash TEXT NOT NULL DEFAULT '',
   passcode_salt TEXT NOT NULL DEFAULT '',
-  src TEXT NOT NULL DEFAULT 'r2'
+  src TEXT NOT NULL DEFAULT 'r2',
+  views INTEGER NOT NULL DEFAULT 0,
+  downloads INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_shares_creator ON shares(created_by);
 CREATE TABLE IF NOT EXISTS requests (
@@ -235,6 +237,8 @@ export async function d1EnsureColumn(database, table, column, ddl) {
 export async function runSchemaMigrations(database) {
   await migrateFilesPrimaryKey(database);
   await d1EnsureColumn(database, 'shares', 'src', "src TEXT NOT NULL DEFAULT 'r2'");
+  await d1EnsureColumn(database, 'shares', 'views', 'views INTEGER NOT NULL DEFAULT 0');
+  await d1EnsureColumn(database, 'shares', 'downloads', 'downloads INTEGER NOT NULL DEFAULT 0');
   await d1EnsureColumn(database, 'requests', 'src', "src TEXT NOT NULL DEFAULT 'r2'");
 }
 
@@ -686,6 +690,8 @@ export async function loadShare(env, shareId) {
     expiresAt: r.expires_at || null,
     passcodeHash: r.passcode_hash || '',
     passcodeSalt: r.passcode_salt || '',
+    views: Number(r.views) || 0,
+    downloads: Number(r.downloads) || 0,
     // 分享钉在创建时那个源上：同一个 key 可能在多个源各有一份，
     // 固定住才能保证分享链接长期稳定（不会因为切了 viewSrc 就指向另一份）。
     src: String(r.src || R2_SOURCE_ID)
@@ -710,6 +716,16 @@ export async function saveShare(env, shareId, data) {
 export async function deleteShare(env, shareId) {
   const database = await db(env);
   await database.prepare('DELETE FROM shares WHERE id = ?').bind(shareId).run();
+}
+
+// 分享统计：views / downloads 只做递增；失败不影响分享主流程（分享页照常打开/下载）
+export async function bumpShareStat(env, shareId, kind) {
+  if (kind !== 'views' && kind !== 'downloads') return;
+  if (!shareId) return;
+  try {
+    const database = await db(env);
+    await database.prepare('UPDATE shares SET ' + kind + ' = COALESCE(' + kind + ', 0) + 1 WHERE id = ?').bind(shareId).run();
+  } catch (e) { /* 统计失败静默忽略 */ }
 }
 
 export async function loadPasskeys(env) {

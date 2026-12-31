@@ -339,6 +339,27 @@ a:hover{color:var(--accent-2);text-decoration:underline;}
 .user-table .empty-row{text-align:center;color:#555;padding:24px;}
   `);
 
+// 我的分享弹窗
+  c += block(String.raw`
+.share-manage-modal{max-width:820px !important;}
+.share-manage-list{max-height:58vh;overflow:auto;-webkit-overflow-scrolling:touch;}
+.share-manage-table{margin-bottom:0;}
+.share-manage-table td{vertical-align:middle;}
+.share-manage-file{max-width:280px;}
+.share-manage-name{font-size:13px;color:#e6e6e6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:280px;}
+.share-manage-sub{font-size:12px;color:#8b949e;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:280px;}
+.share-manage-ops{white-space:nowrap;}
+.share-badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:11px;line-height:1.7;border:1px solid transparent;margin-right:4px;}
+.share-badge.active{color:#3fb950;background:rgba(63,185,80,.12);border-color:rgba(63,185,80,.35);}
+.share-badge.expired{color:#8b949e;background:rgba(139,148,158,.12);border-color:rgba(139,148,158,.3);}
+.share-badge.pass{color:#d29922;background:rgba(210,153,34,.12);border-color:rgba(210,153,34,.35);}
+.share-manage-empty{font-size:13px;color:#8c8c8c;text-align:center;padding:24px 12px;}
+@media (max-width:600px){
+  .share-manage-modal{padding:16px !important;}
+  .share-manage-name,.share-manage-sub{max-width:180px;}
+}
+  `);
+
   // Responsive
   c += block(String.raw`
 @media(max-width:768px){
@@ -1709,6 +1730,7 @@ export function buildBodyHtml() {
   </div>
   <div class="header-actions">
     <span class="header-user" id="headerUser"></span>
+    <button class="btn btn-outline btn-sm" id="mySharesBtn" style="display:none;" title="管理我创建的分享链接">我的分享</button>
     <button class="btn btn-outline btn-sm" id="adminBtn" style="display:none;">⚙ 设置</button>
     <button class="btn btn-outline btn-sm" id="headerLoginBtn" style="display:none;" title="登录">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
@@ -2192,6 +2214,20 @@ export function buildBodyHtml() {
 </div>
   `);
 
+  // 我的分享：列出并管理自己创建的分享链接（管理员可见全部），带浏览 / 下载计数
+  b += block(String.raw`
+<div class="modal-overlay" id="mySharesModal" style="display:none;">
+  <div class="modal share-manage-modal">
+    <h3>我的分享</h3>
+    <p style="margin-bottom:12px;">这里列出你创建的分享链接及其浏览、下载次数。删除后链接立即失效。</p>
+    <div id="mySharesList" class="share-manage-list"></div>
+    <div class="modal-actions">
+      <button class="btn btn-outline" id="mySharesCloseBtn">关闭</button>
+    </div>
+  </div>
+</div>
+  `);
+
   // Passkey 已并入设置面板的「通行密钥」分栏，不再单独开弹窗
 
   return b;
@@ -2463,6 +2499,8 @@ function updateHeaderUser() {
   var badgeClass = currentRole === "admin" ? "badge-admin" : "badge-user";
   var roleLabel = currentRole === "admin" ? "管理员" : "用户";
   el.innerHTML = '<span class="badge ' + badgeClass + '">' + roleLabel + '</span> ' + escapeHtml(currentUser);
+  var mySharesBtn = document.getElementById("mySharesBtn");
+  if (mySharesBtn) mySharesBtn.style.display = "inline-flex";
   if (currentRole === "admin") {
     document.getElementById("adminBtn").style.display = "inline-flex";
   }
@@ -4786,6 +4824,8 @@ function setupEventListeners() {
     if (e.key !== "Escape") return;
     var overlay = document.getElementById("adminModal");
     if (overlay && overlay.style.display !== "none") hideAdminModal();
+    var sharesOverlay = document.getElementById("mySharesModal");
+    if (sharesOverlay && sharesOverlay.style.display !== "none") hideMySharesModal();
   });
   document.getElementById("addUserBtn").addEventListener("click", handleAddUser);
   `);
@@ -4796,6 +4836,18 @@ function setupEventListeners() {
   js += '  document.getElementById("requestBtn").addEventListener("click", showRequestModal);\n';
   js += '  document.getElementById("reqCloseBtn").addEventListener("click", hideRequestModal);\n';
   js += '  document.getElementById("reqCreateBtn").addEventListener("click", createRequestLink);\n';
+
+  // 我的分享（所有登录用户都可用）
+  js += '  document.getElementById("mySharesBtn").addEventListener("click", showMySharesModal);\n';
+  js += '  document.getElementById("mySharesCloseBtn").addEventListener("click", hideMySharesModal);\n';
+  js += block(String.raw`
+  document.getElementById("mySharesList").addEventListener("click", function(e) {
+    var t = e.target && e.target.closest ? e.target.closest("button") : null;
+    if (!t) return;
+    if (t.hasAttribute("data-sharecopy")) { copyShareUrl(t.getAttribute("data-sharecopy")); return; }
+    if (t.hasAttribute("data-sharedelete")) { deleteMyShare(t.getAttribute("data-sharedelete")); return; }
+  });
+  `);
 
   // 搜索
   js += block(String.raw`
@@ -5785,6 +5837,71 @@ function copyRequestLink(inputId) {
   input.select();
   document.execCommand("copy");
   showToast("已复制到剪贴板", "success");
+}
+
+// ===== 我的分享：列表 / 复制链接 / 删除 =====（所有登录用户可用；管理员看到全部）
+function showMySharesModal() {
+  openModalOverlay(document.getElementById("mySharesModal"));
+  loadMyShares();
+}
+function hideMySharesModal() {
+  closeModalOverlay(document.getElementById("mySharesModal"));
+}
+function loadMyShares() {
+  var el = document.getElementById("mySharesList");
+  if (el) el.innerHTML = '<p class="share-manage-empty">加载中…</p>';
+  apiFetch("/api/shares")
+    .then(function(r) { return r.json(); })
+    .then(function(data) { renderMyShares(data.shares || []); })
+    .catch(function(err) {
+      var box = document.getElementById("mySharesList");
+      if (box) box.innerHTML = '<p class="share-manage-empty" style="color:#f85149;">加载失败: ' + escapeHtml(err.message || "网络错误") + '</p>';
+    });
+}
+function renderMyShares(shares) {
+  var el = document.getElementById("mySharesList");
+  if (!el) return;
+  if (!shares.length) {
+    el.innerHTML = '<p class="share-manage-empty">还没有创建过分享链接。在文件详情页点击「生成分享链接」即可创建。</p>';
+    return;
+  }
+  var now = Date.now();
+  var html = '<table class="user-table share-manage-table"><thead><tr><th>文件</th><th>状态</th><th>浏览</th><th>下载</th><th>创建时间</th><th>操作</th></tr></thead><tbody>';
+  for (var i = 0; i < shares.length; i++) {
+    var s = shares[i] || {};
+    var expMs = s.expiresAt ? new Date(s.expiresAt).getTime() : 0;
+    var expired = !!(s.expiresAt && expMs && expMs < now);
+    var status = expired ? '<span class="share-badge expired">已过期</span>' : '<span class="share-badge active">有效</span>';
+    if (!expired && s.hasPasscode) status += '<span class="share-badge pass">需提取码</span>';
+    var expiryTip = s.expiresAt ? ('有效期至 ' + formatDate(s.expiresAt)) : '永久有效';
+    var fullUrl = window.location.origin + (s.url || ('/s/' + s.shareId));
+    html += '<tr>';
+    html += '<td class="share-manage-file"><div class="share-manage-name" title="' + escapeAttr(s.fileName || s.fileKey || '') + '">' + escapeHtml(s.fileName || s.fileKey || '(未知文件)') + '</div>';
+    html += '<div class="share-manage-sub" title="' + escapeAttr(s.fileKey || '') + '">' + escapeHtml(s.createdBy || '') + ' · ' + escapeHtml(expiryTip) + '</div></td>';
+    html += '<td>' + status + '</td>';
+    html += '<td>' + (Number(s.views) || 0) + '</td>';
+    html += '<td>' + (Number(s.downloads) || 0) + '</td>';
+    html += '<td style="font-size:12px;color:#8b949e;">' + formatDate(s.created) + '</td>';
+    html += '<td class="share-manage-ops"><button type="button" class="btn btn-outline btn-sm" data-sharecopy="' + escapeAttr(fullUrl) + '">复制链接</button> <button type="button" class="btn btn-danger btn-sm" data-sharedelete="' + escapeAttr(s.shareId) + '">删除</button></td>';
+    html += '</tr>';
+  }
+  html += '</tbody></table>';
+  el.innerHTML = html;
+}
+function copyShareUrl(url) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(function() { showToast("链接已复制", "success"); }).catch(function() { showToast(url, "info"); });
+  } else { showToast(url, "info"); }
+}
+function deleteMyShare(shareId) {
+  if (!shareId) return;
+  apiFetch("/api/share/" + encodeURIComponent(shareId), { method: "DELETE" })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      if (data && data.success) { showToast("分享已删除", "success"); loadMyShares(); }
+      else showToast((data && data.error) || "删除失败", "error");
+    })
+    .catch(function(err) { showToast("删除失败: " + ((err && err.message) || "网络错误"), "error"); });
 }
 
 function loadUserList() {
@@ -6973,59 +7090,80 @@ function uploadFiles(fileList, uploadPrefix) {
   if (barMode === "merge") { showToast("正在打包下载，请稍后再上传", "info"); return; }
   var dest = uploadPrefix === undefined ? currentPrefix : uploadPrefix;
   var THRESHOLD = 95 * 1024 * 1024;
-  var small = [], large = [];
+  // 单次 /api/upload 请求里所有小文件的总字节上限：留出 multipart 开销余量，避开 Workers 约 100MB 的请求体上限
+  var SMALL_BATCH_BYTES = 80 * 1024 * 1024;
+  var batches = [], cur = [], curBytes = 0, large = [];
   for (var i = 0; i < fileList.length; i++) {
-    if (fileList[i].size >= THRESHOLD) large.push(fileList[i]);
-    else small.push(fileList[i]);
+    var f = fileList[i];
+    var size = (f && f.size) || 0;
+    if (size >= THRESHOLD) { large.push(f); continue; }
+    if (cur.length > 0 && curBytes + size > SMALL_BATCH_BYTES) { batches.push(cur); cur = []; curBytes = 0; }
+    // 80–95MB 的单文件即使独自一批也逼近请求体上限 → 也交给分片上传
+    if (cur.length === 0 && size > SMALL_BATCH_BYTES) { large.push(f); continue; }
+    cur.push(f);
+    curBytes += size;
   }
-  if (small.length > 0) uploadSmallFiles(small, dest);
+  if (cur.length > 0) batches.push(cur);
+  if (batches.length > 0) uploadSmallBatches(batches, dest);
   if (large.length > 0) uploadLargeFiles(large, 0, dest);
 }
 
-function uploadSmallFiles(fileList, prefix) {
-  var formData = new FormData();
-  for (var i = 0; i < fileList.length; i++) {
-    formData.append("file", fileList[i]);
+// 小文件按批串行上传：每批一个 FormData，进度条按总字节（已传完批次 + 当前批）推进，全部结束只刷新一次列表与用量
+function uploadSmallBatches(batches, prefix) {
+  var totalFiles = 0, totalBytes = 0;
+  for (var b = 0; b < batches.length; b++) {
+    totalFiles += batches[b].length;
+    for (var k = 0; k < batches[b].length; k++) totalBytes += (batches[b][k].size || 0);
   }
-  if (prefix) formData.append("prefix", prefix);
-  formData.append("src", storageSrc);   // 上传到主页当前显示的那个存储源
-
+  var uploadedFiles = 0, uploadedBytes = 0, done = false;
   beginUploadBar();
-  setUploadBarTitle("正在上传 " + fileList.length + " 个文件");
-
-  var xhr = new XMLHttpRequest();
-  xhr.open("POST", "/api/upload");
-  xhr.withCredentials = true;
-
-  xhr.upload.addEventListener("progress", function(e) {
-    if (e.lengthComputable) {
-      setUploadPercent(Math.round(e.loaded / e.total * 100));
-    }
-  });
-
-  xhr.addEventListener("load", function() {
-    try {
-      if (xhr.status === 401) { handleLogout(); return; }
-      var data = JSON.parse(xhr.responseText);
-      if (data.success) {
-        showToast("已上传 " + data.uploaded.length + " 个文件", "success");
-        loadFiles(currentPrefix);
-        loadStorage();
-      } else {
-        showToast("上传失败: " + (data.error || "未知错误"), "error");
+  setUploadBarTitle("正在上传 " + totalFiles + " 个文件" + (batches.length > 1 ? "（分 " + batches.length + " 批）" : ""));
+  var finish = function(ok, errMsg) {
+    if (done) return;
+    done = true;
+    if (uploadedFiles > 0) { loadFiles(currentPrefix); loadStorage(); }
+    if (ok) showToast("已上传 " + uploadedFiles + " 个文件", "success");
+    else showToast("上传失败: " + (errMsg || "未知错误"), "error");
+    endUploadBar();
+  };
+  var sendNext = function(bi) {
+    if (done) return;
+    if (bi >= batches.length) { finish(true); return; }
+    var batch = batches[bi];
+    var batchBytes = 0;
+    var formData = new FormData();
+    for (var i = 0; i < batch.length; i++) { formData.append("file", batch[i]); batchBytes += (batch[i].size || 0); }
+    if (prefix) formData.append("prefix", prefix);
+    formData.append("src", storageSrc);   // 上传到主页当前显示的那个存储源
+    var xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/upload");
+    xhr.withCredentials = true;
+    xhr.upload.addEventListener("progress", function(e) {
+      if (e.lengthComputable && totalBytes > 0) {
+        setUploadPercent(Math.round((uploadedBytes + e.loaded) / totalBytes * 100));
       }
-    } catch(err) {
-      showToast("上传失败: " + err.message, "error");
-    }
-    endUploadBar();
-  });
-
-  xhr.addEventListener("error", function() {
-    showToast("上传失败: 网络错误", "error");
-    endUploadBar();
-  });
-
-  xhr.send(formData);
+    });
+    xhr.addEventListener("load", function() {
+      if (done) return;
+      try {
+        if (xhr.status === 401) { handleLogout(); finish(false, "登录已过期"); return; }
+        var data = JSON.parse(xhr.responseText);
+        if (data && data.success) {
+          uploadedFiles += (data.uploaded || []).length;
+          uploadedBytes += batchBytes;
+          setUploadPercent(totalBytes > 0 ? Math.round(uploadedBytes / totalBytes * 100) : 100);
+          sendNext(bi + 1);
+        } else {
+          finish(false, (data && data.error) || "未知错误");
+        }
+      } catch (err) {
+        finish(false, err.message || "响应异常");
+      }
+    });
+    xhr.addEventListener("error", function() { if (!done) finish(false, "网络错误"); });
+    xhr.send(formData);
+  };
+  sendNext(0);
 }
   `);
 

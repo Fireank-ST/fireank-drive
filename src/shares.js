@@ -4,7 +4,7 @@
 import { isInternalKey, jsonResponse, normalizeCustomId, readCookie } from './util.js';
 import { base64urlEncode, base64urlDecode, encoder, decoder, hmacSign, hashPassword, verifyPassword } from './crypto.js';
 import { pickSource, storageProviderInfo } from './storage-config.js';
-import { db, getFileMeta, canAccessEntry, clearAttempt, loadShare, saveShare, deleteShare, loadStorageSettings } from './db.js';
+import { db, getFileMeta, canAccessEntry, clearAttempt, loadShare, saveShare, deleteShare, loadStorageSettings, bumpShareStat } from './db.js';
 import { getTokenSecret, checkLocked, recordFail, formatLockRemaining, clientIp } from './auth.js';
 import { bucketForKey, serveR2Object } from './storage.js';
 
@@ -112,7 +112,7 @@ export async function handleCreateShare(request, env, session) {
 // 列出我的分享（管理员看全部）
 export async function handleListShares(env, session) {
   const database = await db(env);
-  const sql = 'SELECT id, file_key, file_name, created_by, created FROM shares';
+  const sql = 'SELECT id, file_key, file_name, created_by, created, expires_at, expire_hours, passcode_hash, views, downloads FROM shares';
   const stmt = session.role === 'admin'
     ? database.prepare(sql + ' ORDER BY created DESC LIMIT 500')
     : database.prepare(sql + ' WHERE created_by = ? ORDER BY created DESC LIMIT 500');
@@ -124,6 +124,12 @@ export async function handleListShares(env, session) {
       fileName: r.file_name,
       createdBy: r.created_by,
       created: r.created,
+      expiresAt: r.expires_at || null,
+      expireHours: Number(r.expire_hours) || 0,
+      // 只回「是否有提取码」，绝不把哈希 / 盐回给前端
+      hasPasscode: !!r.passcode_hash,
+      views: Number(r.views) || 0,
+      downloads: Number(r.downloads) || 0,
       url: '/s/' + r.id
     };
   });
@@ -257,6 +263,8 @@ export async function handleShareInfo(request, env, path) {
   // 分享页是公开页：只回提供商类别，不回 share.src / bucket / endpoint / 自定义源名
   const storageSettings = await loadStorageSettings(env);
   const provider = storageProviderInfo(pickSource(storageSettings, share.src));
+  // 浏览计数：只有通过提取码门禁、真正返回分享信息时才计一次
+  await bumpShareStat(env, shareId, 'views');
 
   return jsonResponse({
     fileName: share.fileName,
@@ -288,8 +296,11 @@ export async function handleShareDownload(request, env, path) {
   const blocked = await requireSharePass(request, env, shareId, share);
   if (blocked) return blocked;
 
-  return serveR2Object(request, env, share.fileKey, {
+  const downloadResponse = await serveR2Object(request, env, share.fileKey, {
     downloadName: share.fileName,
     src: share.src
   });
+  // 下载计数：只有真正成功返回文件（200 / 206 Range）才计；提取码未过、文件不存在都不计
+  if (downloadResponse && downloadResponse.ok) await bumpShareStat(env, shareId, 'downloads');
+  return downloadResponse;
 }

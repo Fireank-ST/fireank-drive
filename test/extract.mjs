@@ -515,6 +515,22 @@ console.log((clientJs.includes('function beginTransferBar') && clientJs.includes
 console.log((clientJs.includes('function transferHeroIcon') && clientJs.includes('function transferDeviceSvg') && clientJs.includes('function transferFileSvg') && clientJs.includes('function transferShieldSvg') && clientJs.includes('transfer-nearby-status') && clientJs.includes('transfer-activity') && clientJs.includes('transfer-received-note') ? 'OK   ' : 'MISS ') + '互传页重构：hero 图标 / 设备图标 / 文件图标 / 盾牌脚注 / 连接状态胶囊 / 活动文本');
 console.log((clientJs.includes('try { a.click(); } catch (e) {}') && clientJs.includes('接收完成后会自动尝试保存') && clientJs.includes('a.setAttribute("download", name)') ? 'OK   ' : 'MISS ') + '★ 文件接收完成后自动尝试保存（download 链接点击），并保留「保存文件」按钮兜底');
 
+// 批量小文件上传按大小拆批（避开 Workers 100MB 请求体上限）
+for (const marker of ['function uploadSmallBatches', 'SMALL_BATCH_BYTES = 80 * 1024 * 1024', 'curBytes + size > SMALL_BATCH_BYTES', 'uploadSmallBatches(batches, dest)', 'if (cur.length === 0 && size > SMALL_BATCH_BYTES) { large.push(f); continue; }', '(uploadedBytes + e.loaded) / totalBytes * 100']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'upload-batch: ' + marker.slice(0, 70));
+}
+console.log((!clientJs.includes('function uploadSmallFiles(') && clientJs.includes('THRESHOLD = 95') ? 'OK   ' : 'MISS ') + '★ 小文件不再一次性塞进单个 FormData：旧的 uploadSmallFiles 已由 uploadSmallBatches 取代');
+// 我的分享弹窗 + 浏览 / 下载统计
+for (const marker of ['id="mySharesBtn"', 'id="mySharesModal"', 'id="mySharesList"', 'id="mySharesCloseBtn"', '.share-manage-modal{', '.share-badge.active{', '.share-badge.expired{']) {
+  console.log((html.includes(marker) ? 'OK   ' : 'MISS ') + 'my-shares: html ' + marker.slice(0, 50));
+}
+for (const marker of ['function showMySharesModal', 'function hideMySharesModal', 'function loadMyShares', 'function renderMyShares', 'function copyShareUrl', 'function deleteMyShare', 'data-sharecopy', 'data-sharedelete', 'mySharesBtn.style.display = "inline-flex"', '/api/shares', 'share-manage-table']) {
+  console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'my-shares: ' + marker.slice(0, 60));
+}
+for (const marker of ['bumpShareStat', 'views INTEGER NOT NULL DEFAULT 0', 'downloads INTEGER NOT NULL DEFAULT 0', "d1EnsureColumn(database, 'shares', 'views'", "d1EnsureColumn(database, 'shares', 'downloads'", 'hasPasscode: !!r.passcode_hash', 'views: Number(r.views) || 0', 'downloads: Number(r.downloads) || 0', "bumpShareStat(env, shareId, 'views')", "bumpShareStat(env, shareId, 'downloads')"]) {
+  console.log((wsrc.includes(marker) ? 'OK   ' : 'MISS ') + 'my-shares: worker has ' + marker.slice(0, 60));
+}
+
 // ---------- 汇总 ----------
 console.log = rawLog;
 if (missCount || failCount) {
