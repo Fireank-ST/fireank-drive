@@ -98,7 +98,7 @@ export const BUILD = '2026-12-13.21';   // 格式 YYYY-MM-DD.N，N 是当天的�
 
 ```powershell
 npm.cmd run deploy
-.\node_modules\.bin\wrangler.cmd secret put ADMIN_PASSWORD --name filestorage
+.\node_modules\.bin\wrangler.cmd secret put ADMIN_PASSWORD --name <你的 Worker 名>
 ```
 
 ## 6. 编辑约定（最容易踩的坑）
@@ -216,7 +216,7 @@ node test/serve.mjs        # http://127.0.0.1:8788  账号 admin / 密码 pw
 node test/run.mjs     # = npm test
 ```
 
-四个步骤：对 `src/*.js` 逐个 `node --check`、`test/test.mjs`（466 条 e2e）、`test/extract.mjs`（375 条前端静态断言：374 OK + 1 WARN，后端源码断言读取 `src/` 所有模块的拼接文本）、生成的客户端 JS 语法检查。`test/test.mjs`、`test/extract.mjs`、`test/serve.mjs` 都直接 import `src/index.js`，不再拷贝 `worker.mjs`。
+四个步骤：对 `src/*.js` 逐个 `node --check`、`test/test.mjs`（646 条 e2e）、`test/extract.mjs`（543 条前端静态断言：542 OK + 1 WARN，后端源码断言读取 `src/` 所有模块的拼接文本）、生成的客户端 JS 语法检查。`test/test.mjs`、`test/extract.mjs`、`test/serve.mjs` 都直接 import `src/index.js`，不再拷贝 `worker.mjs`。
 
 元数据相关的断言跑的是**真 SQLite**：`test/d1.mjs` 把 D1 接口（prepare/bind/first/all/run/batch/exec）套在 `node:sqlite` 上，所以建表语句、`ON CONFLICT`、事务行为都是真的在验。
 

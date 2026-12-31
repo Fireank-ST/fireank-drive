@@ -492,6 +492,8 @@ curl -b jar.txt -X POST https://your-drive.example.com/api/share \
 
 ## 本地开发与测试
 
+需要 **Node.js 22.13+**（`test/d1.mjs` 使用内置 `node:sqlite`，`wrangler` 本身也要求 Node 22+；CI 使用 Node 22）。
+
 ```bash
 node test/run.mjs      # 一把跑完：语法检查 + e2e + 前端静态断言
 node test/serve.mjs    # 本地桥接服务器 → http://127.0.0.1:8788
