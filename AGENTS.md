@@ -9,15 +9,15 @@
 
 多模块自建网盘：Cloudflare Workers + D1 + R2（**文件字节可选写入 S3 兼容存储**）。**运行时零依赖、无需构建步骤**：Wrangler 内置 esbuild 自动打包 `src/` 的相对 import，`wrangler.jsonc` 的 `main` 指向 `src/index.js`。
 
-`src/` 是唯一应用源码（入口 `src/index.js`），按职责分成 16 个 ES modules：
+`src/` 是唯一应用源码（入口 `src/index.js`），按职责分成 17 个 ES modules：
 
 | 模块 | 约行数 | 内容 |
 |---|---:|---|
-| `src/index.js` | 268 | 应用入口：`export default { fetch }` + 手写 if 路由链，**顺序敏感** |
+| `src/index.js` | 314 | 应用入口：`export default { fetch }` + 手写 if 路由链，**顺序敏感**；同时 `export { TransferRoom } from './transfer.js'`（Durable Object 类必须从入口导出） |
 | `src/util.js` | 122 | BUILD、内部 key 过滤、HTTP 响应 / cookie、文件名清洗、链接 id 等通用工具 |
 | `src/crypto.js` | 81 | Web Crypto：base64url / SHA-256 / HMAC / PBKDF2 密码哈希 |
 | `src/storage-config.js` | 200 | 存储源配置：默认值、归一化、老形状迁移、选源、secret 加解密（纯函数） |
-| `src/db.js` | 726 | D1 元数据层：建表与迁移、旧数据导入、users/passkeys/files/shares/requests/attempts/mpu 读写与持久化的存储源设置 |
+| `src/db.js` | 832 | D1 元数据层：建表与迁移、旧数据导入、users/passkeys/files/shares/requests/attempts/mpu/transfer 读写与持久化的存储源设置 |
 | `src/auth.js` | 356 | 管理员密码哈希、会话令牌、登录限速、Turnstile、登录 / 登出路由 |
 | `src/passkey.js` | 391 | 通行密钥（WebAuthn / Passkey）注册、登录与凭据管理 |
 | `src/s3.js` | 341 | S3 兼容后端：SigV4 签名、XML 小工具、请求封装与绑定适配器 |
@@ -27,8 +27,9 @@
 | `src/requests.js` | 222 | 文件请求：创建 / 列表 / 删除 / 信息 / 公开上传 |
 | `src/admin.js` | 424 | 管理员 API：用户与文件管理、设置面板、存储源设置 |
 | `src/appearance.js` | 165 | 外观：主题色、标题、站点图标、favicon |
-| `src/webdav.js` | 573 | WebDAV 挂载点（`/dav`）：Basic 鉴权与 PROPFIND / GET / PUT / MOVE / LOCK 等 |
-| `src/pages.js` | 5172 | 前端生成：`block` / `servePage` / `buildHtml` / `buildCss` / `buildBodyHtml` / `buildClientJs`，用 `block(String.raw\`…\`)` 整块拼装 |
+| `src/webdav.js` | 742 | WebDAV 挂载点（`/dav`）：Basic 鉴权与 PROPFIND / GET / PUT / MOVE / LOCK 等 |
+| `src/transfer.js` | 323 | 设备互传（P2P）信令：房间 / 令牌（D1 表）、D1 轮询信号、可选 Durable Object WebSocket 中继类 `TransferRoom` |
+| `src/pages.js` | 8118 | 前端生成：`block` / `servePage` / `buildHtml` / `buildCss` / `buildBodyHtml` / `buildClientJs`，用 `block(String.raw\`…\`)` 整块拼装 |
 
 前端不是独立文件，而是由 `src/pages.js` 里的后端函数拼出来的。**改前端 = 改 `src/pages.js` 里那些 String.raw 块**（少量带插值的行仍是 `js += '...'` 拼接），这也是本项目最大的维护成本来源。
 
@@ -216,7 +217,7 @@ node test/serve.mjs        # http://127.0.0.1:8788  账号 admin / 密码 pw
 node test/run.mjs     # = npm test
 ```
 
-四个步骤：对 `src/*.js` 逐个 `node --check`、`test/test.mjs`（646 条 e2e）、`test/extract.mjs`（543 条前端静态断言：542 OK + 1 WARN，后端源码断言读取 `src/` 所有模块的拼接文本）、生成的客户端 JS 语法检查。`test/test.mjs`、`test/extract.mjs`、`test/serve.mjs` 都直接 import `src/index.js`，不再拷贝 `worker.mjs`。
+四个步骤：对 `src/*.js` 逐个 `node --check`、`test/test.mjs`（704 条 e2e）、`test/extract.mjs`（596 条前端静态断言：595 OK + 1 WARN，后端源码断言读取 `src/` 所有模块的拼接文本）、生成的客户端 JS 语法检查。`test/test.mjs`、`test/extract.mjs`、`test/serve.mjs` 都直接 import `src/index.js`，不再拷贝 `worker.mjs`。
 
 元数据相关的断言跑的是**真 SQLite**：`test/d1.mjs` 把 D1 接口（prepare/bind/first/all/run/batch/exec）套在 `node:sqlite` 上，所以建表语句、`ON CONFLICT`、事务行为都是真的在验。
 
@@ -390,4 +391,17 @@ git add -A && git commit -m "chore: sync from dev" && git push
 
 - `README.md` —— 面向用户的功能与部署说明（含 API 路由表），改接口时同步更新。
 - `docs/audit-2026-11-14.md` —— 接手时的全量代码审计：安全、功能缺陷、死代码、测试缺口，含行号与修复建议。
-- `tools/hash-admin-password.mjs` —— 管理员密码哈希生成器；**它的 PBKDF2 参数与 `src/auth.js` 的 `verifyAdminPassword`（base64url 与 `src/crypto.js` 保持一致）必须手工保持一致**，`test.mjs:665` 有一条跨进程测试兜底。
+- `tools/hash-admin-password.mjs` —— 管理员密码哈希生成器；**它的 PBKDF2 参数与 `src/auth.js` 的 `verifyAdminPassword`（base64url 与 `src/crypto.js` 保持一致）必须手工保持一致**，`test.mjs:666` 有一条跨进程测试兜底。
+
+## 17. 设备互传（P2P：浏览器到浏览器 WebRTC 直传）
+
+页面 `/transfer`（公开，未登录可用；`/transfer?c=<6位传输码>` 预填传输码；主页工具栏 `#transferBtn` 进入）。实现：`src/transfer.js`（服务端信令）+ `src/pages.js` 的 `showTransferView` / `transfer*` 客户端函数；D1 表 `transfer_rooms` / `transfer_signals` 在 `src/db.js` 的 `D1_SCHEMA`。**文件字节走 WebRTC DataChannel，不经过 Worker/R2**，服务端只转发 WebRTC 握手信令。
+
+- **双信令 + DO 可选**：`transferSignalingMode(env)` = `env.TRANSFER_ROOM` 已绑定 ? `'do'` : `'d1'`。绑定存在时创建/加入接口返回 `signaling:'do'`，客户端连 `/api/transfer/ws?code=&role=&token=`，Worker 校验房间与令牌后把升级请求 `stub.fetch(request)` 转给 `env.TRANSFER_ROOM.idFromName('transfer-room:'+code)` 对应的 `TransferRoom` DO，DO 用 Hibernation API（`acceptWebSocket` + `webSocketMessage` / `webSocketClose` / `webSocketError`）把一端的 JSON 文本原样转给另一端；同角色重连先 `close(4001)` 旧连接。**未绑定 DO、或 WebSocket 建连失败时客户端自动退回 D1 轮询**（`POST .../signal` 写 `transfer_signals`，`GET .../poll?since=` 增量读），所以 DO 不是必选项，不要把它做成强制。开发仓库 `wrangler.jsonc` 有 `durable_objects.bindings`（`TRANSFER_ROOM` → `TransferRoom`）+ `migrations: [{tag:'v1', new_sqlite_classes:['TransferRoom']}]`；**公开仓库的 `wrangler.jsonc` 是占位符、保持不绑定 DO**（D1 信令照样能用）。DO 类必须从入口模块导出（`src/index.js` 的 `export { TransferRoom } from './transfer.js'`）。
+- **公开路由**（排在登录闸之前、`/api/` 页面兜底之前，全部 `return await handle...`）：`POST /api/transfer/room`、`POST /api/transfer/room/<code>/join`、`POST /api/transfer/room/<code>/signal`、`GET /api/transfer/room/<code>/poll`、`GET /api/transfer/ws`。鉴权靠房间码 + 房间令牌（`X-Transfer-Token` 头 / WS query `token`；`timingSafeEqualStr` 比较），不是 session cookie。
+- **房间规则**：6 位码（字母表 `ABCDEFGHJKMNPQRSTUVWXYZ23456789`，不含 I/L/O/0/1；归一化会大写并去掉非字母数字，`/join` 里可以带 `-` 格式）；`TRANSFER_ROOM_TTL_MS` = 10 分钟（从创建起算）；host / guest 两个座位，`join` 用 `UPDATE ... WHERE guest_joined = 0 AND expires_at > ?` 原子占座，第三个加入返回 409 `ROOM_FULL`；带 `{token}` 的 join 可恢复原角色（刷新页面用）；加入失败按 IP 记 `_attempts/transfer-join-ip-<ip>`，20 次失败锁 10 分钟（429 `TOO_MANY_ATTEMPTS`，照抄 `checkLocked` / `recordFail`）；同时存在的房间上限 200，创建时顺手清理过期房间和它的信令；满 / 过期（`loadLiveTransferRoom`）会在访问时删掉该房间的信令与记录。
+- **信令消息**：只接受 `{type:'offer'|'answer'|'ice', ...}`，单条 JSON ≤ 16KB，每房间最多 400 条（`TRANSFER_MAX_SIGNALS`），超了 429；poll 只返回 `id > since AND sender != 当前角色`，每页最多 100 条。房间码不是密码级强度，靠 10 分钟过期 + 加入限速 + 令牌保护；不要把完整 storage source / 文件元数据放进这些响应。
+- **客户端（`pages.js`）**：guest 创建 `RTCPeerConnection`（STUN：Cloudflare + Google，**没有 TURN**）与 DataChannel `transfer` 并发出 offer；host 收到 offer 后 `setRemoteDescription` → answer → `ondatachannel` 接管；双方 trickle ICE。**ICE 候选可能早于 offer/answer 到达**：先放进 `session.remoteCandidates`，`transferNewPeer()` 里**不要清空它**，`setRemoteDescription` 后再 `transferFlushRemoteCandidates()` 补加。DataChannel 协议：JSON 文本 `{t:'meta',id,name,size,mime}` → 若干 16KB 二进制块（`TRANSFER_CHUNK_SIZE`，`bufferedAmount > 1MB` 时等 `bufferedamountlow` 背压）→ `{t:'file-end',id}` → 对端回 `{t:'ack',id}`；接收端按 `size` 校验后 `new Blob(chunks)`、生成 `URL.createObjectURL`、「保存文件」`<a download>`（文件名必须用 `textContent`，不可拼 innerHTML）。单个文件上限 `TRANSFER_MAX_FILE` = 4GB；连接成功后会清掉 D1 轮询定时器（`pollTimer`）。
+- **会话恢复与清理**：`sessionStorage['transferSession:' + code]` 存 `{token, role, expiresAt}`，刷新 `/transfer?c=<code>` 时用带 token 的 join 自动恢复；离开房间（`transferLeaveRoom`）清掉该条；`handleHashChange` 在 hash 不再是 `#transfer` 时调用 `transferCleanup()`（关 ws/pc/dc、清轮询、revoke blob URL、resolve 等待中的 ack）。`showTransferView` 是公开页，`checkAuth` / `showApp` / `canDrop` 都识别 `#transfer`（避免未登录被踢回登录页、避免拖拽上传误触发）。二维码是 CDN 懒加载 qrcodejs 的可选增强，失败只是不显示二维码。
+- **WebDAV 冲突**：`src/webdav.js` 的 `WEBDAV_INVALID_PATH_PREFIXES` 已加入 `transfer`，防止自定义 WebDAV 链接占用 `/transfer` 导致页面被截走。
+- **本地测试**：`node test/serve.mjs` 的桥接不支持 WebSocket 升级，所以本地固定走 D1 信令（双标签页即可实测完整流程，已验证 1MB 文件按 16KB 分片双向互传 + 中文文件名）。`test/test.mjs` 的「设备互传」段覆盖创建/加入/占座/令牌恢复、信令权限与格式、增量 poll、过期清理、IP 限速、DO 绑定检测、WS 转发与 `TransferRoom` 类的中继行为；`test/extract.mjs` 有客户端 / 服务端静态断言。

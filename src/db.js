@@ -110,6 +110,23 @@ CREATE TABLE IF NOT EXISTS mpu (
   key TEXT NOT NULL,
   created TEXT
 );
+CREATE TABLE IF NOT EXISTS transfer_rooms (
+  code TEXT PRIMARY KEY,
+  host_token TEXT NOT NULL,
+  guest_token TEXT NOT NULL,
+  guest_joined INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transfer_rooms_expires ON transfer_rooms(expires_at);
+CREATE TABLE IF NOT EXISTS transfer_signals (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL,
+  sender TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_transfer_signals_code ON transfer_signals(code, id);
 `;
 
 // 按 DB 实例记录「建过表 / 查过旧数据 / 做过结构迁移」，而不是全局布尔：

@@ -11,7 +11,11 @@ import { handleCreateRequest, handleListRequests, handleDeleteRequestApi, handle
 import { handleListUsers, handleAddUser, handleDeleteUser, handleAdminListFiles, handleAdminPublishFile, handleGetSettings, handleSaveStorage, handleTestStorage } from './admin.js';
 import { handleSaveAppearance, handleSaveAppearancePrefs, handleUploadSiteIcon, handleDeleteSiteIcon, serveFavicon } from './appearance.js';
 import { handleWebdav, resolveWebdavRoute, handleSaveWebdav } from './webdav.js';
+import { handleTransferCreate, handleTransferJoin, handleTransferSignal, handleTransferPoll, handleTransferWs } from './transfer.js';
 import { servePage } from './pages.js';
+
+// Durable Object 类必须从入口模块导出（wrangler.jsonc 里用 durable_objects.bindings 绑定；不绑定也能跑，会退回 D1 信令）
+export { TransferRoom } from './transfer.js';
 
 /**
  * R2 Cloud Drive — Cloudflare Workers + R2 网盘（带登录鉴权）
@@ -93,6 +97,24 @@ export default {
       // 站点图标：公开路由，浏览器标签和顶栏都从这里取（自定义图标在 R2，没传就吐默认 SVG）
       if (path === '/favicon' && method === 'GET') {
         return await serveFavicon(request, env);
+      }
+
+      // 设备互传（P2P）信令：公开接口，凭房间码 + 房间令牌鉴权（不要求登录）。
+      // 绑了 Durable Object 用 DO WebSocket 实时转发；没绑就走 D1 轮询（transfer_signals 表）。
+      if (path === '/api/transfer/room' && method === 'POST') {
+        return await handleTransferCreate(request, env);
+      }
+      if (path.startsWith('/api/transfer/room/') && path.endsWith('/join') && method === 'POST') {
+        return await handleTransferJoin(request, env, path);
+      }
+      if (path.startsWith('/api/transfer/room/') && path.endsWith('/signal') && method === 'POST') {
+        return await handleTransferSignal(request, env, path);
+      }
+      if (path.startsWith('/api/transfer/room/') && path.endsWith('/poll') && method === 'GET') {
+        return await handleTransferPoll(request, env, path);
+      }
+      if (path === '/api/transfer/ws' && method === 'GET') {
+        return await handleTransferWs(request, env);
       }
 
       // === WebDAV：自带 Basic 鉴权，必须排在页面兜底之前 ===

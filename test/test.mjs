@@ -2369,4 +2369,202 @@ console.log('== D1: 多存储源结构迁移 ==');
   ok(lgRow && lgRow.src === lgS3.id, '★ 旧 JSON 导入的 src="s3" 也指向真实源 id', { row: lgRow, id: lgS3.id });
 }
 
+
+console.log('== 设备互传（P2P 信令：D1 轮询 / 可选 DO） ==');
+{
+  const ipA = { 'CF-Connecting-IP': '203.0.113.50' };
+  // 1) 没绑 DO → 走 D1
+  const created = await api('POST', '/api/transfer/room', { headers: ipA, json: {} });
+  ok(created.status === 200 && created.data && created.data.success, '创建传输房间成功（无需登录、未绑定 DO）', created.data);
+  ok(/^[A-HJ-NP-Z2-9]{6}$/.test(created.data.code || ''), '传输码为 6 位且排除易混字符', created.data.code);
+  ok(created.data.role === 'host' && /^[0-9a-f]{48}$/.test(created.data.token || ''), '创建者拿到 host 角色与 48 位十六进制令牌', created.data.role);
+  ok(created.data.signaling === 'd1', '★ 未绑定 TRANSFER_ROOM → signaling=d1（走 D1 轮询）', created.data.signaling);
+  ok(created.data.expiresAt > Date.now() + 9 * 60 * 1000 && created.data.expiresAt <= Date.now() + 10 * 60 * 1000, '房间有效期约 10 分钟', created.data.expiresAt - Date.now());
+  const roomCode = created.data.code;
+  const hostToken = created.data.token;
+  ok(dba('SELECT code FROM transfer_rooms WHERE code = ?', roomCode).length === 1, '房间已写入 D1 transfer_rooms');
+  ok(dba('SELECT code FROM transfer_signals WHERE code = ?', roomCode).length === 0, '新房间还没有信令');
+
+  // 2) 加入校验
+  const bad = await api('POST', '/api/transfer/room/000000/join', { headers: { 'CF-Connecting-IP': '203.0.113.51' }, json: {} });
+  ok(bad.status === 400 && bad.data.code === 'BAD_CODE', '非法传输码（易混字符 0）被拒 400 BAD_CODE', bad.data);
+  const missCode = roomCode === 'AAAAAA' ? 'BBBBBB' : 'AAAAAA';
+  const miss = await api('POST', '/api/transfer/room/' + missCode + '/join', { headers: { 'CF-Connecting-IP': '203.0.113.51' }, json: {} });
+  ok(miss.status === 404 && miss.data.code === 'ROOM_NOT_FOUND', '不存在的房间 → 404 ROOM_NOT_FOUND', miss.data);
+  const joined = await api('POST', '/api/transfer/room/' + roomCode.toLowerCase() + '/join', { headers: { 'CF-Connecting-IP': '203.0.113.52' }, json: {} });
+  ok(joined.status === 200 && joined.data.success && joined.data.role === 'guest' && /^[0-9a-f]{48}$/.test(joined.data.token || ''), '第二台设备加入成功，拿到 guest 令牌（传输码大小写不敏感）', joined.data);
+  ok(joined.data.signaling === 'd1' && joined.data.expiresAt === created.data.expiresAt, '加入响应同样带 signaling 与相同的过期时间', joined.data);
+  const guestToken = joined.data.token;
+  ok(guestToken !== hostToken, 'guest 令牌与 host 令牌不同');
+  const joinedAgain = await api('POST', '/api/transfer/room/' + roomCode + '/join', { headers: { 'CF-Connecting-IP': '203.0.113.53' }, json: {} });
+  ok(joinedAgain.status === 409 && joinedAgain.data.code === 'ROOM_FULL', '房间已满（只允许两台设备）→ 409 ROOM_FULL', joinedAgain.data);
+  const resumeHost = await api('POST', '/api/transfer/room/' + roomCode + '/join', { headers: { 'CF-Connecting-IP': '203.0.113.54' }, json: { token: hostToken } });
+  ok(resumeHost.status === 200 && resumeHost.data.role === 'host' && resumeHost.data.token === hostToken, '持 host 令牌可恢复会话（刷新页面不丢房间）', resumeHost.data.role);
+  const resumeGuest = await api('POST', '/api/transfer/room/' + roomCode + '/join', { headers: { 'CF-Connecting-IP': '203.0.113.54' }, json: { token: guestToken } });
+  ok(resumeGuest.status === 200 && resumeGuest.data.role === 'guest' && resumeGuest.data.token === guestToken, '持 guest 令牌可恢复会话', resumeGuest.data.role);
+  const resumeBad = await api('POST', '/api/transfer/room/' + roomCode + '/join', { headers: { 'CF-Connecting-IP': '203.0.113.54' }, json: { token: 'f'.repeat(48) } });
+  ok(resumeBad.status === 403 && resumeBad.data.code === 'FORBIDDEN', '恢复会话时错误令牌 → 403', resumeBad.status);
+
+  // 3) 信令权限 / 格式校验
+  const noTokenPoll = await api('GET', '/api/transfer/room/' + roomCode + '/poll?since=0', {});
+  ok(noTokenPoll.status === 403, '轮询不带令牌 → 403', noTokenPoll.status);
+  const noTokenSig = await api('POST', '/api/transfer/room/' + roomCode + '/signal', { json: { message: { type: 'offer', sdp: 'x' } } });
+  ok(noTokenSig.status === 403, '发信令不带令牌 → 403', noTokenSig.status);
+  const wrongTokenSig = await api('POST', '/api/transfer/room/' + roomCode + '/signal', { headers: { 'X-Transfer-Token': 'f'.repeat(48) }, json: { message: { type: 'offer', sdp: 'x' } } });
+  ok(wrongTokenSig.status === 403, '发信令用错令牌 → 403', wrongTokenSig.status);
+  const badType = await api('POST', '/api/transfer/room/' + roomCode + '/signal', { headers: { 'X-Transfer-Token': guestToken }, json: { message: { type: 'hello' } } });
+  ok(badType.status === 400, '不支持的信号类型 → 400', badType.status);
+  const noMsg = await api('POST', '/api/transfer/room/' + roomCode + '/signal', { headers: { 'X-Transfer-Token': guestToken }, json: { message: 'x' } });
+  ok(noMsg.status === 400, '信令 message 不是对象 → 400', noMsg.status);
+  const tooBig = await api('POST', '/api/transfer/room/' + roomCode + '/signal', { headers: { 'X-Transfer-Token': guestToken }, json: { message: { type: 'offer', sdp: 'x'.repeat(20000) } } });
+  ok(tooBig.status === 413, '超长信令 → 413', tooBig.status);
+  ok(dba('SELECT id FROM transfer_signals WHERE code = ?', roomCode).length === 0, '被拒的信令没有落库');
+
+  // 4) D1 信令：guest → host → guest，各自只看到对方的消息
+  const offerMsg = { type: 'offer', sdp: 'v=0-test-offer' };
+  const s1 = await api('POST', '/api/transfer/room/' + roomCode + '/signal', { headers: { 'X-Transfer-Token': guestToken }, json: { message: offerMsg } });
+  ok(s1.status === 200 && s1.data.success, 'guest 写入 offer 信令成功', s1.data);
+  const hostPoll1 = await api('GET', '/api/transfer/room/' + roomCode + '/poll?since=0', { headers: { 'X-Transfer-Token': hostToken } });
+  ok(hostPoll1.status === 200 && hostPoll1.data.messages.length === 1, 'host 轮询收到 1 条新信令', hostPoll1.data && hostPoll1.data.messages && hostPoll1.data.messages.length);
+  const firstMsg = hostPoll1.data.messages && hostPoll1.data.messages[0];
+  ok(firstMsg && firstMsg.from === 'guest' && firstMsg.message && firstMsg.message.type === 'offer' && firstMsg.message.sdp === 'v=0-test-offer', '★ host 收到的是 guest 发来的原始 offer', firstMsg);
+  const sinceId = firstMsg ? firstMsg.id : 0;
+  const hostPoll2 = await api('GET', '/api/transfer/room/' + roomCode + '/poll?since=' + sinceId, { headers: { 'X-Transfer-Token': hostToken } });
+  ok(hostPoll2.status === 200 && hostPoll2.data.messages.length === 0, 'since=最新 id → 不再重复返回旧信令', hostPoll2.data && hostPoll2.data.messages && hostPoll2.data.messages.length);
+  const guestPollOwn = await api('GET', '/api/transfer/room/' + roomCode + '/poll?since=0', { headers: { 'X-Transfer-Token': guestToken } });
+  ok(guestPollOwn.status === 200 && guestPollOwn.data.messages.length === 0, '发送方轮询看不到自己写的信令', guestPollOwn.data && guestPollOwn.data.messages && guestPollOwn.data.messages.length);
+  const answerMsg = { type: 'answer', sdp: 'v=0-test-answer' };
+  const s2 = await api('POST', '/api/transfer/room/' + roomCode + '/signal', { headers: { 'X-Transfer-Token': hostToken }, json: { message: answerMsg } });
+  ok(s2.status === 200, 'host 写入 answer 信令成功', s2.status);
+  const guestPoll1 = await api('GET', '/api/transfer/room/' + roomCode + '/poll?since=0', { headers: { 'X-Transfer-Token': guestToken } });
+  ok(guestPoll1.status === 200 && guestPoll1.data.messages.length === 1 && guestPoll1.data.messages[0].from === 'host' && guestPoll1.data.messages[0].message.type === 'answer', '★ guest 轮询收到 host 的 answer', guestPoll1.data && guestPoll1.data.messages);
+  const iceMsg = { type: 'ice', candidate: { candidate: 'candidate:1 1 UDP 1 192.0.2.1 5000 typ host', sdpMid: '0', sdpMLineIndex: 0 } };
+  // 注意：sdpMid 为 '0'，sdpMLineIndex 为 0
+  const s3 = await api('POST', '/api/transfer/room/' + roomCode + '/signal', { headers: { 'X-Transfer-Token': guestToken }, json: { message: iceMsg } });
+  ok(s3.status === 200, 'ICE 候选信令可写入', s3.status);
+  const hostPollIce = await api('GET', '/api/transfer/room/' + roomCode + '/poll?since=' + sinceId, { headers: { 'X-Transfer-Token': hostToken } });
+  ok(hostPollIce.status === 200 && hostPollIce.data.messages.length === 1 && hostPollIce.data.messages[0].message.type === 'ice' && hostPollIce.data.messages[0].message.candidate.candidate === iceMsg.candidate.candidate && hostPollIce.data.messages[0].id > sinceId, '增量轮询只返回 since 之后、对方发来的信令（旧的 offer 与自己发的 answer 都不重复）', hostPollIce.data && hostPollIce.data.messages && hostPollIce.data.messages.map(m => m.message.type));
+  ok(dba('SELECT sender FROM transfer_signals WHERE code = ? ORDER BY id', roomCode).map(r => r.sender).join(',') === 'guest,host,guest', 'D1 里三条信令的发送方记录正确', dba('SELECT sender FROM transfer_signals WHERE code = ? ORDER BY id', roomCode).map(r => r.sender).join(','));
+
+  // 5) 过期处理：房间与它的信令都失效，过期房间在访问时被清掉
+  const expCreated = await api('POST', '/api/transfer/room', { headers: ipA, json: {} });
+  const expCode = expCreated.data.code;
+  await api('POST', '/api/transfer/room/' + expCode + '/join', { headers: { 'CF-Connecting-IP': '203.0.113.55' }, json: {} });
+  await api('POST', '/api/transfer/room/' + expCode + '/signal', { headers: { 'X-Transfer-Token': expCreated.data.token }, json: { message: { type: 'offer', sdp: 'x' } } });
+  env.DB._sqlite.prepare('UPDATE transfer_rooms SET expires_at = ? WHERE code = ?').run(Date.now() - 1000, expCode);
+  const expPoll = await api('GET', '/api/transfer/room/' + expCode + '/poll?since=0', { headers: { 'X-Transfer-Token': expCreated.data.token } });
+  ok(expPoll.status === 404 && expPoll.data.code === 'ROOM_NOT_FOUND', '过期房间轮询 → 404 ROOM_NOT_FOUND', expPoll.status);
+  ok(dba('SELECT code FROM transfer_rooms WHERE code = ?', expCode).length === 0 && dba('SELECT id FROM transfer_signals WHERE code = ?', expCode).length === 0, '过期房间及其信令被清掉');
+  const expJoin = await api('POST', '/api/transfer/room/' + expCode + '/join', { headers: { 'CF-Connecting-IP': '203.0.113.56' }, json: {} });
+  ok(expJoin.status === 404, '过期房间无法加入 → 404', expJoin.status);
+  const expSig = await api('POST', '/api/transfer/room/' + expCode + '/signal', { headers: { 'X-Transfer-Token': expCreated.data.token }, json: { message: { type: 'offer', sdp: 'x' } } });
+  ok(expSig.status === 404, '过期房间不能再写信令 → 404', expSig.status);
+  // 创建新房间时顺手清理过期房间
+  env.DB._sqlite.prepare('INSERT INTO transfer_rooms (code, host_token, guest_token, guest_joined, created_at, expires_at) VALUES (?, ?, ?, 0, ?, ?)').run('QWERTY', 'h', 'g', 1, Date.now() - 20 * 60 * 1000);
+  env.DB._sqlite.prepare('INSERT INTO transfer_signals (code, sender, payload, created_at) VALUES (?, ?, ?, ?)').run('QWERTY', 'host', '{}', Date.now() - 20 * 60 * 1000);
+  const created2 = await api('POST', '/api/transfer/room', { headers: ipA, json: {} });
+  ok(created2.status === 200 && dba('SELECT code FROM transfer_rooms WHERE code = ?', 'QWERTY').length === 0 && dba('SELECT id FROM transfer_signals WHERE code = ?', 'QWERTY').length === 0, '创建新房间时顺手清理过期房间与信令', created2.status);
+  ok(dba('SELECT code FROM transfer_rooms WHERE code = ?', roomCode).length === 1, '清理过期房间不会误删未过期的房间');
+
+  // 6) 加入失败按 IP 限速（20 次后锁定，锁定期内即使房间码正确也拒绝）
+  const ipR = { 'CF-Connecting-IP': '203.0.113.77' };
+  const lockTarget = (roomCode === 'HHHHHH') ? 'JJJJJJ' : 'HHHHHH';
+  let lastStatus = 0;
+  for (let i = 0; i < 20; i++) {
+    const rr = await api('POST', '/api/transfer/room/' + lockTarget + '/join', { headers: ipR, json: {} });
+    lastStatus = rr.status;
+  }
+  ok(lastStatus === 404, '前 20 次错误传输码按 404 处理', lastStatus);
+  const lockedJoin = await api('POST', '/api/transfer/room/' + lockTarget + '/join', { headers: ipR, json: {} });
+  ok(lockedJoin.status === 429 && lockedJoin.data.code === 'TOO_MANY_ATTEMPTS' && lockedJoin.data.lockedUntil > Date.now(), '★ 第 21 次加入失败 → 429 TOO_MANY_ATTEMPTS 并带回锁定时间', lockedJoin.data && lockedJoin.data.code);
+  const lockedRightCode = await api('POST', '/api/transfer/room/' + roomCode + '/join', { headers: ipR, json: {} });
+  ok(lockedRightCode.status === 429, '锁定期内即使输入正确传输码也被拒（429）', lockedRightCode.status);
+
+  // 7) 绑定 DO → signaling=do；WS 入口校验并转发给房间 DO；未绑定时 404
+  const doCalls = [];
+  const fakeNs = {
+    idFromName: function(name) { doCalls.push({ t: 'id', name: name }); return 'id:' + name; },
+    get: function(id) {
+      return { fetch: async function(req) {
+        doCalls.push({ t: 'fetch', id: id, url: req.url, upgrade: req.headers.get('Upgrade') });
+        return new Response('do-stub-response', { status: 200 });
+      } };
+    }
+  };
+  const envDo = Object.assign({}, env, { TRANSFER_ROOM: fakeNs });
+  const cDo = await api('POST', '/api/transfer/room', { headers: ipA, json: {}, env: envDo });
+  ok(cDo.status === 200 && cDo.data.signaling === 'do', '★ 绑定了 TRANSFER_ROOM → 创建房间返回 signaling=do', cDo.data && cDo.data.signaling);
+  const doCode = cDo.data.code;
+  const doHostToken = cDo.data.token;
+  const jDo = await api('POST', '/api/transfer/room/' + doCode + '/join', { headers: { 'CF-Connecting-IP': '203.0.113.60' }, json: {}, env: envDo });
+  ok(jDo.status === 200 && jDo.data.signaling === 'do' && jDo.data.role === 'guest', '绑定 DO 时加入房间也返回 do', jDo.data && jDo.data.signaling);
+  const doGuestToken = jDo.data.token;
+  let wsResp = await api('GET', '/api/transfer/ws?code=' + doCode + '&role=guest&token=wrong', { headers: { Upgrade: 'websocket' }, env: envDo });
+  ok(wsResp.status === 403, 'WS 入口拒绝错误令牌（403）', wsResp.status);
+  wsResp = await api('GET', '/api/transfer/ws?code=' + doCode + '&role=host&token=' + doHostToken, { env: envDo });
+  ok(wsResp.status === 426, 'WS 入口非 Upgrade 请求返回 426', wsResp.status);
+  wsResp = await api('GET', '/api/transfer/ws?code=' + doCode + '&role=guest&token=' + doGuestToken, { headers: { Upgrade: 'websocket' }, env: envDo });
+  ok(wsResp.status === 200 && doCalls.some(c => c.t === 'fetch' && c.id === 'id:transfer-room:' + doCode && c.url.indexOf('role=guest') >= 0 && c.upgrade === 'websocket'), '★ 校验通过后把 WebSocket 请求转发给该房间的 DO stub', { status: wsResp.status, calls: doCalls.length });
+  wsResp = await api('GET', '/api/transfer/ws?code=' + doCode + '&role=guest&token=' + doGuestToken, { headers: { Upgrade: 'websocket' }, env: env });
+  ok(wsResp.status === 404 && wsResp.data && wsResp.data.code === 'DO_NOT_BOUND', '未绑定 DO 时 WS 入口 → 404 DO_NOT_BOUND（客户端自动走 D1）', wsResp.data);
+
+  // 8) TransferRoom（DO 类）中继逻辑：用假 WebSocketPair / 假 state 直接测
+  const transferMod = await import('../src/transfer.js');
+  const RealResponse = globalThis.Response;
+  class FakeUpgradeResponse extends RealResponse {
+    constructor(body, init) {
+      if (init && init.status === 101) {
+        super(null, { status: 200 });
+        Object.defineProperty(this, 'status', { value: 101 });
+        this.webSocket = init.webSocket;
+      } else super(body, init);
+    }
+  }
+  globalThis.Response = FakeUpgradeResponse;
+  try {
+    const pairs = [];
+    function fakeSock() {
+      return { sent: [], closed: null, att: null, tags: [],
+        send: function(m) { this.sent.push(m); },
+        close: function(code, reason) { this.closed = { code: code, reason: reason }; },
+        serializeAttachment: function(a) { this.att = a; },
+        deserializeAttachment: function() { return this.att; } };
+    }
+    globalThis.WebSocketPair = function() { const c = fakeSock(); const s = fakeSock(); pairs.push({ client: c, server: s }); return [c, s]; };
+    const state = {
+      list: [],
+      acceptWebSocket: function(ws, tags) { ws.tags = tags || []; this.list.push(ws); },
+      getWebSockets: function(tag) { return tag ? this.list.filter(function(w) { return (w.tags || []).indexOf(tag) >= 0; }) : this.list.slice(); }
+    };
+    const room = new transferMod.TransferRoom(state, {});
+    const upReq = function(role) { return new Request('https://do.test/ws?code=' + doCode + '&role=' + role, { headers: { Upgrade: 'websocket' } }); };
+    const r1 = await room.fetch(upReq('host'));
+    ok(r1.status === 101, 'TransferRoom.fetch 对 WebSocket 升级返回 101', r1.status);
+    const hostSock = pairs[pairs.length - 1].server;
+    const r2 = await room.fetch(upReq('guest'));
+    const guestSock = pairs[pairs.length - 1].server;
+    ok(r2.status === 101 && state.list.length === 2, '房间 DO 同时接纳 host 与 guest 两条连接', state.list.length);
+    ok(hostSock.sent.some(function(m) { return m.indexOf('peer-joined') >= 0; }), 'guest 接入后通知已有的 host：peer-joined');
+    await room.webSocketMessage(guestSock, JSON.stringify({ type: 'offer', sdp: 'v=0-offer' }));
+    ok(hostSock.sent.some(function(m) { return m.indexOf('v=0-offer') >= 0; }) && !guestSock.sent.some(function(m) { return m.indexOf('v=0-offer') >= 0; }), '★ DO 把一端发来的信令原样转发给另一端（不回显给发送方）');
+    const hostSentBefore = hostSock.sent.length;
+    await room.webSocketMessage(guestSock, new Uint8Array([1, 2, 3]));
+    ok(hostSock.sent.length === hostSentBefore, 'DO 不转发二进制消息（信令只接受 JSON 文本）');
+    await room.webSocketMessage(hostSock, JSON.stringify({ type: 'answer', sdp: 'v=0-answer' }));
+    ok(guestSock.sent.some(function(m) { return m.indexOf('v=0-answer') >= 0; }), '反向转发：host 的 answer 到达 guest');
+    await room.webSocketClose(guestSock, 1000, 'bye');
+    ok(hostSock.sent.some(function(m) { return m.indexOf('peer-left') >= 0; }), 'guest 断开后通知 host：peer-left');
+    const r3 = await room.fetch(upReq('host'));
+    const hostSock2 = pairs[pairs.length - 1].server;
+    ok(r3.status === 101 && hostSock.closed && hostSock.closed.code === 4001 && hostSock2.tags[0] === 'host', '同一角色重连会关闭旧连接（刷新页面不占两个座位）', hostSock.closed);
+    const r4 = await room.fetch(new Request('https://do.test/ws?role=host'));
+    ok(r4.status === 426, 'TransferRoom.fetch 对非 WebSocket 请求返回 426', r4.status);
+    const r5 = await room.fetch(new Request('https://do.test/ws?role=bad', { headers: { Upgrade: 'websocket' } }));
+    ok(r5.status === 400, 'TransferRoom.fetch 对非法 role 返回 400', r5.status);
+  } finally {
+    globalThis.Response = RealResponse;
+    delete globalThis.WebSocketPair;
+  }
+}
+
 process.exit(failed ? 1 : 0);

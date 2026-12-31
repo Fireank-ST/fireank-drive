@@ -807,6 +807,42 @@ input[type="checkbox"].file-select-cb:disabled,input[type="checkbox"].fu-cb:disa
 .fu-empty{font-size:13px;color:#8b949e;padding:18px 12px;text-align:center;}
   `);
 
+  // ===== 设备互传（P2P）：WebRTC 直传页面样式 =====
+  c += block(String.raw`
+.transfer-card{max-width:560px;margin:0 auto;}
+.transfer-title{font-size:20px;font-weight:600;color:#e6e6e6;}
+.transfer-desc{font-size:13px;color:#8c8c8c;line-height:1.75;margin-top:8px;}
+.transfer-entry{display:flex;flex-direction:column;gap:12px;margin-top:18px;}
+.transfer-join{display:flex;gap:8px;}
+.transfer-join input{flex:1;min-width:0;padding:9px 12px;background:#131313;border:1px solid #4a4a4a;border-radius:4px;color:#e6e6e6;font-size:15px;letter-spacing:2px;text-transform:uppercase;outline:none;font-family:ui-monospace,Consolas,monospace;}
+.transfer-join input::placeholder{color:#666;letter-spacing:0;text-transform:none;font-family:inherit;}
+.transfer-join input:focus{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
+.transfer-hint{font-size:12px;color:#7e7e7e;line-height:1.7;margin-top:14px;}
+.transfer-head{display:flex;align-items:center;justify-content:space-between;gap:12px;}
+.transfer-code-wrap{text-align:center;margin:18px 0 4px;}
+.transfer-code{font-size:36px;font-weight:700;letter-spacing:10px;padding-left:10px;color:var(--accent);font-family:ui-monospace,Consolas,monospace;user-select:all;}
+.transfer-code-hint{font-size:12px;color:#8c8c8c;margin-top:4px;line-height:1.6;}
+.transfer-link-row{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:12px;flex-wrap:wrap;}
+.transfer-link-text{font-size:12px;color:#9d9d9d;word-break:break-all;max-width:100%;}
+.transfer-qr{display:flex;justify-content:center;margin-top:14px;min-height:0;}
+.transfer-qr img{border-radius:8px;display:block;}
+.transfer-status{font-size:13px;color:#c9d1d9;text-align:center;margin:14px 0;min-height:20px;line-height:1.6;}
+.transfer-status.ok{color:#3fb950;}
+.transfer-status.bad{color:#f85149;}
+.transfer-send{display:flex;flex-direction:column;align-items:center;gap:12px;margin-top:8px;}
+.transfer-progress{width:100%;}
+.transfer-progress-track{width:100%;height:6px;border-radius:3px;background:#2a2a2a;overflow:hidden;}
+#transferProgressFill{height:100%;width:0;background:var(--accent);border-radius:3px;transition:width 120ms linear;}
+.transfer-progress-text{font-size:12px;color:#9d9d9d;margin-top:6px;word-break:break-all;line-height:1.5;}
+.transfer-received{margin-top:18px;border-top:1px solid #2a2a2a;padding-top:14px;}
+.transfer-section-title{font-size:13px;color:#c9d1d9;margin-bottom:4px;}
+.transfer-received-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #262626;}
+.transfer-received-row:last-child{border-bottom:none;}
+.transfer-received-name{flex:1;min-width:0;font-size:13px;color:#e6e6e6;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.transfer-received-size{font-size:12px;color:#8c8c8c;flex:none;}
+.transfer-received-row a.btn{text-decoration:none;flex:none;}
+  `);
+
   // ===== 显示模式：分段控件 + 毛玻璃模式 =====
   // 参考 apple-design skill（liquid-glass.md / materials.md / color.md / accessibility.md）：
   //  - Liquid Glass 本意只给「浮在内容之上的功能层」；这里是用户主动选的「显示模式」，
@@ -1041,6 +1077,9 @@ html[data-display-mode="glass"] .detail-storage{background:rgba(255,255,255,calc
 html[data-display-mode="glass"] .detail-storage-label{color:#cdd6e2;}
 html[data-display-mode="glass"] .detail-storage-value{color:#f1f4f9;}
 html[data-display-mode="glass"] .detail-storage-logo{color:#cdd6e2;}
+html[data-display-mode="glass"] .transfer-progress-track{background:rgba(255,255,255,.14);}
+html[data-display-mode="glass"] .transfer-received{border-top-color:rgba(255,255,255,.1);}
+html[data-display-mode="glass"] .transfer-received-row{border-bottom-color:rgba(255,255,255,.08);}
 
 /* 设置面板内部（面板本身已是玻璃：内部用 rgba 白 + 发丝线区分层次） */
 html[data-display-mode="glass"] .settings-head{border-bottom-color:rgba(255,255,255,.10);}
@@ -1135,6 +1174,7 @@ html[data-display-mode="glass"] .login-card input,
 html[data-display-mode="glass"] .modal input:not([type="checkbox"]):not([type="radio"]),
 html[data-display-mode="glass"] .wd-path-row input,
 html[data-display-mode="glass"] .share-link-box input,
+html[data-display-mode="glass"] .transfer-join input,
 html[data-display-mode="glass"] .pdf-page-input,
 html[data-display-mode="glass"] .field select{
   background:rgba(255,255,255,calc(.035 * var(--glass-d)));
@@ -1143,10 +1183,12 @@ html[data-display-mode="glass"] .field select{
   color:#f0f2f6;
 }
 html[data-display-mode="glass"] .modal input::placeholder,
-html[data-display-mode="glass"] .login-card input::placeholder{color:#c2ccd9;}
+html[data-display-mode="glass"] .login-card input::placeholder,
+html[data-display-mode="glass"] .transfer-join input::placeholder{color:#c2ccd9;}
 html[data-display-mode="glass"] .modal input:focus:not([type="checkbox"]),
 html[data-display-mode="glass"] .login-card input:focus,
 html[data-display-mode="glass"] .wd-path-row input:focus,
+html[data-display-mode="glass"] .transfer-join input:focus,
 html[data-display-mode="glass"] .share-link-box input:focus{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent);}
 
 /* 空态/加载等细节 */
@@ -1214,6 +1256,7 @@ html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-foot{
   html[data-display-mode="glass"] .modal input:not([type="checkbox"]):not([type="radio"]),
   html[data-display-mode="glass"] .wd-path-row input,
   html[data-display-mode="glass"] .share-link-box input,
+  html[data-display-mode="glass"] .transfer-join input,
   html[data-display-mode="glass"] .pdf-page-input,
   html[data-display-mode="glass"] .field select,
   html[data-display-mode="glass"] .doc-preview,
@@ -1255,6 +1298,7 @@ html[data-display-mode="glass"] .txt-reader[data-theme="dark"] .txt-reader-foot{
   html[data-display-mode="glass"] .modal input:not([type="checkbox"]):not([type="radio"]),
   html[data-display-mode="glass"] .wd-path-row input,
   html[data-display-mode="glass"] .share-link-box input,
+  html[data-display-mode="glass"] .transfer-join input,
   html[data-display-mode="glass"] .pdf-page-input,
   html[data-display-mode="glass"] .field select,
   html[data-display-mode="glass"] .doc-preview,
@@ -1637,6 +1681,10 @@ export function buildBodyHtml() {
       <input type="text" id="searchInput" placeholder="搜索文件名" autocomplete="off" spellcheck="false">
       <button type="button" class="search-clear" id="searchClearBtn" style="display:none;" title="清除">×</button>
     </div>
+    <button class="btn btn-outline btn-sm" id="transferBtn" title="设备互传（点对点直传文件）">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>
+      互传
+    </button>
     <button class="btn btn-outline btn-sm" id="requestBtn" title="文件请求">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
       文件请求
@@ -2137,6 +2185,10 @@ function menuIcon(name) {
     var rid = window.location.pathname.replace("/r/", "").replace(/\/$/, "");
     if (rid) window.location.hash = "#request/" + rid;
   }
+  // Handle transfer page: /transfer -> #transfer
+  if (window.location.pathname === "/transfer" || window.location.pathname.startsWith("/transfer/")) {
+    if (!window.location.hash) window.location.hash = "#transfer";
+  }
   checkAuth();
   window.addEventListener("hashchange", handleHashChange);
 });
@@ -2149,7 +2201,7 @@ function checkAuth() {
     .then(function(r) {
       if (r.status === 401) {
         // If viewing a detail page, allow without login; otherwise show login
-        if (window.location.hash.startsWith("#file/") || window.location.hash.startsWith("#share/") || window.location.hash.startsWith("#request/")) {
+        if (window.location.hash.startsWith("#file/") || window.location.hash.startsWith("#share/") || window.location.hash.startsWith("#request/") || window.location.hash.startsWith("#transfer")) {
           currentUser = null; currentRole = null;
           showApp();
         } else {
@@ -2320,7 +2372,7 @@ function showApp() {
   }
   // Only load file list & storage if not viewing a detail/share page
   var hash = window.location.hash;
-  if (!hash.startsWith("#file/") && !hash.startsWith("#share/") && !hash.startsWith("#request/")) {
+  if (!hash.startsWith("#file/") && !hash.startsWith("#share/") && !hash.startsWith("#request/") && !hash.startsWith("#transfer")) {
     loadStorage();
     loadFiles("");
   }
@@ -2597,6 +2649,8 @@ function deletePasskey(id) {
 // ===== Hash Routing & Detail View =====
 function handleHashChange() {
   var hash = window.location.hash;
+  // 离开互传页时收拾 WebRTC / 轮询 / WebSocket，避免后台继续收发
+  if (!hash.startsWith("#transfer")) transferCleanup();
   if (hash.startsWith("#file/")) {
     var key = decodeURIComponent(hash.slice(6));
     showDetailView(key, false);
@@ -2606,6 +2660,8 @@ function handleHashChange() {
   } else if (hash.startsWith("#request/")) {
     var rid = hash.slice(9);
     showRequestView(rid);
+  } else if (hash.startsWith("#transfer")) {
+    showTransferView();
   } else {
     hideDetailView();
   }
@@ -2827,6 +2883,623 @@ function uploadRequestFiles(rid, fileList) {
 }
 
   `);
+  // ===== 设备互传（WebRTC P2P 直传）：创建/加入房间、双信令、DataChannel 收发 =====
+  js += block(String.raw`
+
+// ===== 设备互传（WebRTC P2P 直传）=====
+// 文件字节走浏览器到浏览器的 DataChannel（DTLS 加密），不经过服务器；
+// 服务端只负责房间（D1）与 WebRTC 握手信令（绑了 DO 走 WebSocket，没绑走 D1 轮询）。
+var transferSession = null;
+var transferSending = false;
+var transferSeq = 0;
+var TRANSFER_CHUNK_SIZE = 16 * 1024;
+var TRANSFER_BUFFER_HIGH = 1024 * 1024;
+var TRANSFER_BUFFER_LOW = 128 * 1024;
+var TRANSFER_MAX_FILE = 4 * 1024 * 1024 * 1024;
+var TRANSFER_ICE = { iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }, { urls: "stun:stun.l.google.com:19302" }] };
+var TRANSFER_QR_LIB = "https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js";
+
+function transferFormatCode(code) {
+  code = String(code || "");
+  if (code.length === 6) return code.slice(0, 3) + "-" + code.slice(3);
+  return code;
+}
+function transferNormalizeCode(raw) {
+  return String(raw || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+function transferReadQueryCode() {
+  var q = "";
+  try { q = new URLSearchParams(window.location.search).get("c") || ""; } catch (e) { q = ""; }
+  return transferNormalizeCode(q);
+}
+function transferStoredSession(code) {
+  try {
+    var raw = sessionStorage.getItem("transferSession:" + code);
+    if (!raw) return null;
+    var obj = JSON.parse(raw);
+    if (obj && obj.token && obj.expiresAt && Number(obj.expiresAt) > Date.now()) return obj;
+  } catch (e) {}
+  return null;
+}
+function transferClearStored(code) {
+  try { if (code) sessionStorage.removeItem("transferSession:" + code); } catch (e) {}
+}
+
+function showTransferView() {
+  setPublicPageChrome(true);
+  var dpt = document.getElementById("detailPageTitle"); if (dpt) dpt.style.display = "none";
+  document.getElementById("loginPage").classList.add("hidden");
+  document.getElementById("appPage").classList.remove("hidden");
+  document.getElementById("mainContent").classList.add("hidden");
+  document.getElementById("detailView").classList.remove("hidden");
+  document.querySelectorAll(".toolbar").forEach(function(el) { el.style.display = "none"; });
+  var dz = document.getElementById("dropZone"); if (dz) dz.classList.remove("active", "dragover");
+  if (transferSession) return;
+  transferRenderLanding();
+}
+
+function transferRenderLanding() {
+  var dc = document.getElementById("detailContent");
+  if (!dc) return;
+  var code = transferReadQueryCode();
+  var html = '<div class="detail-card transfer-card">';
+  html += '<h2 class="transfer-title">设备互传</h2>';
+  html += '<p class="transfer-desc">在同一个 Wi-Fi 或能直连的网络里，让两台设备的浏览器点对点直传文件。服务端只转发建立连接所需的握手信息，不保存文件内容。</p>';
+  html += '<div class="transfer-entry">';
+  html += '<button class="btn btn-primary" id="transferCreateBtn">创建传输房间</button>';
+  html += '<div class="transfer-join">';
+  html += '<input type="text" id="transferCodeInput" maxlength="8" placeholder="输入传输码" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="传输码">';
+  html += '<button class="btn btn-outline" id="transferJoinBtn">加入</button>';
+  html += '</div></div>';
+  html += '<p class="transfer-hint">传输码 6 位，10 分钟内有效。创建后把传输码或链接告诉另一台设备。同一局域网内通常可以直连；跨网络时会尝试通过 STUN 打洞，若双方网络受限（对称 NAT）可能连不上。</p>';
+  html += '</div>';
+  dc.innerHTML = html;
+  var input = document.getElementById("transferCodeInput");
+  if (input && code) input.value = transferFormatCode(code);
+  document.getElementById("transferCreateBtn").addEventListener("click", transferCreateRoom);
+  document.getElementById("transferJoinBtn").addEventListener("click", function() {
+    var el = document.getElementById("transferCodeInput");
+    transferJoinRoom(el ? el.value : "", "", false);
+  });
+  if (input) input.addEventListener("keydown", function(e) {
+    if (e.key === "Enter") transferJoinRoom(input.value, "", false);
+  });
+  // 刷新页面后自动恢复未过期的房间会话（凭 sessionStorage 里的房间令牌）
+  if (code) {
+    var saved = transferStoredSession(code);
+    if (saved) transferJoinRoom(code, saved.token, true);
+  }
+}
+
+function transferCreateRoom() {
+  var btn = document.getElementById("transferCreateBtn");
+  if (btn) btn.disabled = true;
+  fetch("/api/transfer/room", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      if (!data || !data.success) { showToast((data && data.error) || "创建房间失败", "error"); if (btn) btn.disabled = false; return; }
+      transferStartRoom(data);
+    })
+    .catch(function() { showToast("网络错误，请重试", "error"); if (btn) btn.disabled = false; });
+}
+
+function transferJoinRoom(rawCode, resumeToken, silent) {
+  var code = transferNormalizeCode(rawCode);
+  if (code.length !== 6) { if (!silent) showToast("请输入 6 位传输码", "info"); return; }
+  var btn = document.getElementById("transferJoinBtn");
+  if (btn) btn.disabled = true;
+  fetch("/api/transfer/room/" + encodeURIComponent(code) + "/join", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(resumeToken ? { token: resumeToken } : {})
+  })
+    .then(function(r) { return r.json().then(function(d) { return { ok: r.ok, data: d }; }); })
+    .then(function(res) {
+      if (!res.data || !res.data.success) {
+        if (btn) btn.disabled = false;
+        if (resumeToken) transferClearStored(code);
+        if (!silent) showToast((res.data && res.data.error) || "加入失败", "error");
+        return;
+      }
+      transferStartRoom(res.data);
+    })
+    .catch(function() { if (btn) btn.disabled = false; if (!silent) showToast("网络错误，请重试", "error"); });
+}
+
+function transferStartRoom(data) {
+  transferCleanup();
+  var code = transferNormalizeCode(data.code);
+  if (!code || !data.token) { showToast("房间信息不完整", "error"); return; }
+  transferSession = {
+    code: code, role: data.role === "guest" ? "guest" : "host", token: data.token,
+    expiresAt: Number(data.expiresAt) || 0, mode: data.signaling === "do" ? "do" : "d1",
+    ws: null, wsOpened: false, wsQueue: [], pc: null, dc: null, pollTimer: null, pollSince: 0,
+    remoteCandidates: [], ackWaiters: {}, urls: [], incoming: null, left: false
+  };
+  try { sessionStorage.setItem("transferSession:" + code, JSON.stringify({ token: data.token, role: transferSession.role, expiresAt: transferSession.expiresAt })); } catch (e) {}
+  try { history.replaceState(null, "", "/transfer?c=" + code + "#transfer"); } catch (e) {}
+  transferRenderRoom();
+  if (transferSession.mode === "do") transferOpenWs();
+  else transferStartPolling();
+}
+
+function transferRenderRoom() {
+  var s = transferSession;
+  if (!s) return;
+  var dcEl = document.getElementById("detailContent");
+  if (!dcEl) return;
+  var html = '<div class="detail-card transfer-card">';
+  html += '<div class="transfer-head"><h2 class="transfer-title">传输房间</h2><button class="btn btn-outline btn-sm" id="transferLeaveBtn">离开房间</button></div>';
+  html += '<div class="transfer-code-wrap">';
+  html += '<div class="transfer-code" id="transferCode"></div>';
+  html += '<div class="transfer-code-hint" id="transferCodeHint"></div>';
+  html += '<div class="transfer-link-row" id="transferLinkRow"><span class="transfer-link-text" id="transferLinkText"></span><button class="btn btn-outline btn-sm" id="transferCopyLinkBtn">复制链接</button></div>';
+  html += '<div class="transfer-qr" id="transferQr"></div>';
+  html += '</div>';
+  html += '<div class="transfer-status" id="transferStatus"></div>';
+  html += '<div class="transfer-send" id="transferSendArea">';
+  html += '<label class="btn btn-primary upload-label transfer-pick" id="transferPickLabel"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>选择要发送的文件<input type="file" id="transferFileInput" multiple disabled></label>';
+  html += '<div class="transfer-progress hidden" id="transferProgress"><div class="transfer-progress-track"><div id="transferProgressFill"></div></div><div class="transfer-progress-text" id="transferProgressText"></div></div>';
+  html += '</div>';
+  html += '<div class="transfer-received hidden" id="transferReceivedWrap"><div class="transfer-section-title">收到的文件</div><div id="transferReceivedList"></div></div>';
+  html += '</div>';
+  dcEl.innerHTML = html;
+  var codeEl = document.getElementById("transferCode");
+  if (codeEl) codeEl.textContent = transferFormatCode(s.code);
+  var linkRow = document.getElementById("transferLinkRow");
+  if (linkRow && s.role !== "host") linkRow.classList.add("hidden");
+  var linkText = document.getElementById("transferLinkText");
+  if (linkText) linkText.textContent = window.location.origin + "/transfer?c=" + s.code;
+  var copyBtn = document.getElementById("transferCopyLinkBtn");
+  if (copyBtn) copyBtn.addEventListener("click", function() {
+    var link = window.location.origin + "/transfer?c=" + s.code;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(function() { showToast("链接已复制", "success"); }).catch(function() { showToast(link, "info"); });
+    } else { showToast(link, "info"); }
+  });
+  var leaveBtn = document.getElementById("transferLeaveBtn");
+  if (leaveBtn) leaveBtn.addEventListener("click", function() { transferLeaveRoom(); });
+  var fileInput = document.getElementById("transferFileInput");
+  if (fileInput) fileInput.addEventListener("change", function(e) {
+    var files = e.target.files;
+    if (files && files.length > 0) transferSendFiles(files);
+    e.target.value = "";
+  });
+  transferSetConnectedUI(false);
+  transferSetStatus(s.role === "host" ? "等待对方加入…" : "正在连接对方…", "");
+  if (s.role === "host") transferRenderQr();
+}
+
+function transferRenderQr() {
+  var s = transferSession;
+  var box = document.getElementById("transferQr");
+  if (!s || !box || s.role !== "host") return;
+  var link = window.location.origin + "/transfer?c=" + s.code;
+  loadScriptOnce(TRANSFER_QR_LIB).then(function() {
+    if (!transferSession || transferSession !== s) return;
+    var el = document.getElementById("transferQr");
+    if (!el || !window.QRCode) return;
+    el.innerHTML = "";
+    try { new QRCode(el, { text: link, width: 128, height: 128, colorDark: "#111111", colorLight: "#ffffff", correctLevel: QRCode.CorrectLevel.M }); } catch (e) {}
+  }).catch(function() { /* 二维码库加载失败时不影响使用：链接仍可复制 */ });
+}
+
+function transferSetStatus(text, cls) {
+  var el = document.getElementById("transferStatus");
+  if (!el) return;
+  el.textContent = text || "";
+  el.className = "transfer-status" + (cls ? " " + cls : "");
+}
+
+function transferSetConnectedUI(on) {
+  var s = transferSession;
+  var input = document.getElementById("transferFileInput");
+  if (input) input.disabled = !on;
+  var lbl = document.getElementById("transferPickLabel");
+  if (lbl) lbl.classList.toggle("hidden", !on);
+  var hint = document.getElementById("transferCodeHint");
+  if (hint && s) hint.textContent = on ? "已连接，可以开始互传文件" : (s.role === "host" ? "让对方在另一台设备打开本页并输入这个传输码" : "已加入房间，等待对方开始连接");
+  if (on) {
+    var qr = document.getElementById("transferQr"); if (qr) qr.classList.add("hidden");
+    var linkRow = document.getElementById("transferLinkRow"); if (linkRow) linkRow.classList.add("hidden");
+  }
+}
+
+function transferLeaveRoom() {
+  var s = transferSession;
+  if (s) transferClearStored(s.code);
+  transferCleanup();
+  try { history.replaceState(null, "", "/transfer#transfer"); } catch (e) {}
+  transferRenderLanding();
+}
+
+function transferCleanup() {
+  var s = transferSession;
+  if (!s) return;
+  transferSession = null;
+  s.left = true;
+  if (s.pollTimer) { clearTimeout(s.pollTimer); s.pollTimer = null; }
+  try { if (s.ws) s.ws.close(); } catch (e) {}
+  try { if (s.dc) s.dc.close(); } catch (e) {}
+  try { if (s.pc) s.pc.close(); } catch (e) {}
+  if (s.urls) { for (var i = 0; i < s.urls.length; i++) { try { URL.revokeObjectURL(s.urls[i]); } catch (e) {} } s.urls = []; }
+  if (s.ackWaiters) { for (var k in s.ackWaiters) { try { s.ackWaiters[k].resolve(false); } catch (e) {} } s.ackWaiters = {}; }
+  s.remoteCandidates = [];
+  s.incoming = null;
+}
+
+function transferOpenWs() {
+  var s = transferSession;
+  if (!s) return;
+  var proto = window.location.protocol === "https:" ? "wss://" : "ws://";
+  var url = proto + window.location.host + "/api/transfer/ws?code=" + encodeURIComponent(s.code) + "&role=" + s.role + "&token=" + encodeURIComponent(s.token);
+  var ws;
+  try { ws = new WebSocket(url); } catch (e) { transferStartPolling(); return; }
+  s.ws = ws;
+  ws.onopen = function() {
+    if (!transferSession || transferSession !== s || s.ws !== ws) return;
+    s.wsOpened = true;
+    var q = s.wsQueue; s.wsQueue = [];
+    for (var i = 0; i < q.length; i++) { try { ws.send(JSON.stringify(q[i])); } catch (e) {} }
+    if (s.role === "guest") transferNewPeer(true);
+  };
+  ws.onmessage = function(ev) {
+    if (!transferSession || transferSession !== s || s.ws !== ws) return;
+    var msg = null;
+    try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    if (msg) transferHandleSignal(msg);
+  };
+  ws.onerror = function() {};
+  ws.onclose = function() {
+    if (!transferSession || transferSession !== s) return;
+    if (s.ws === ws) s.ws = null;
+    if (s.left) return;
+    if (!s.wsOpened) { transferStartPolling(); return; }
+    // 点对点通道已建立后信令断开不影响传输；还没连上就断了则提示
+    if (s.dc && s.dc.readyState === "open") return;
+    transferSetConnectedUI(false);
+    transferSetStatus("信令连接已断开，请离开后重新创建房间", "bad");
+  };
+}
+
+function transferStartPolling() {
+  var s = transferSession;
+  if (!s) return;
+  s.mode = "d1";
+  s.pollSince = 0;
+  if (s.role === "guest" && !s.pc) transferNewPeer(true);
+  var tick = function() {
+    if (!transferSession || transferSession !== s) return;
+    fetch("/api/transfer/room/" + encodeURIComponent(s.code) + "/poll?since=" + s.pollSince, { headers: { "X-Transfer-Token": s.token } })
+      .then(function(r) {
+        if (r.status === 404) return { __fatal: "房间不存在或已过期，请离开后重新创建" };
+        if (r.status === 403) return { __fatal: "房间令牌已失效，请离开后重新创建" };
+        return r.json();
+      })
+      .then(function(data) {
+        if (!transferSession || transferSession !== s) return;
+        if (data && data.__fatal) { transferSetConnectedUI(false); transferSetStatus(data.__fatal, "bad"); return; }
+        if (!data || data.success === false) throw new Error((data && data.error) || "信令读取失败");
+        var msgs = data.messages || [];
+        for (var i = 0; i < msgs.length; i++) {
+          if (msgs[i].id > s.pollSince) s.pollSince = msgs[i].id;
+          if (msgs[i].message) transferHandleSignal(msgs[i].message);
+        }
+        s.pollTimer = setTimeout(tick, 700);
+      })
+      .catch(function() {
+        if (!transferSession || transferSession !== s) return;
+        s.pollTimer = setTimeout(tick, 1500);
+      });
+  };
+  tick();
+}
+
+function transferSignalSend(obj) {
+  var s = transferSession;
+  if (!s) return;
+  if (s.mode === "do") {
+    if (s.ws && s.ws.readyState === 1) { try { s.ws.send(JSON.stringify(obj)); return; } catch (e) {} }
+    else if (s.ws && s.ws.readyState === 0) { s.wsQueue.push(obj); return; }
+  }
+  fetch("/api/transfer/room/" + encodeURIComponent(s.code) + "/signal", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Transfer-Token": s.token },
+    body: JSON.stringify({ message: obj })
+  }).catch(function() {});
+}
+
+function transferNewPeer(isOfferer) {
+  var s = transferSession;
+  if (!s) return;
+  if (typeof RTCPeerConnection === "undefined") { transferSetStatus("当前浏览器不支持 WebRTC 直连，请更换浏览器", "bad"); return; }
+  if (s.pc) { try { s.pc.close(); } catch (e) {} s.pc = null; }
+  var pc;
+  try { pc = new RTCPeerConnection(TRANSFER_ICE); } catch (e) { transferSetStatus("无法创建 WebRTC 连接: " + (e.message || e), "bad"); return; }
+  s.pc = pc;
+  // 注意：这里不清空 s.remoteCandidates —— ICE 候选可能比 offer/answer 先到，要先排队、设置好 remoteDescription 后再补加
+  pc.onicecandidate = function(e) {
+    if (!transferSession || transferSession !== s) return;
+    if (e.candidate) {
+      var c = null;
+      try { c = e.candidate.toJSON ? e.candidate.toJSON() : { candidate: e.candidate.candidate, sdpMid: e.candidate.sdpMid, sdpMLineIndex: e.candidate.sdpMLineIndex, usernameFragment: e.candidate.usernameFragment }; } catch (err) { c = null; }
+      if (c && c.candidate) transferSignalSend({ type: "ice", candidate: c });
+    }
+  };
+  pc.onconnectionstatechange = function() {
+    if (!transferSession || transferSession !== s || s.pc !== pc) return;
+    var st = pc.connectionState;
+    if (st === "failed") {
+      transferSetConnectedUI(false);
+      transferSetStatus("点对点连接失败（可能受网络/NAT 限制，处于同一 Wi-Fi 时更容易直连）", "bad");
+    } else if (st === "disconnected") {
+      if (!s.dc || s.dc.readyState !== "open") transferSetStatus("连接中断，正在重试…", "");
+    }
+  };
+  if (isOfferer) {
+    var ch;
+    try { ch = pc.createDataChannel("transfer", { ordered: true }); } catch (e) { transferSetStatus("无法创建数据通道: " + (e.message || e), "bad"); return; }
+    transferSetupChannel(ch);
+    pc.createOffer().then(function(offer) {
+      return pc.setLocalDescription(offer);
+    }).then(function() {
+      if (!transferSession || transferSession !== s || s.pc !== pc) return;
+      transferSignalSend({ type: "offer", sdp: pc.localDescription.sdp });
+    }).catch(function(err) {
+      if (transferSession === s) transferSetStatus("创建连接失败: " + (err.message || err), "bad");
+    });
+  } else {
+    pc.ondatachannel = function(e) { transferSetupChannel(e.channel); };
+  }
+}
+
+function transferHandleSignal(msg) {
+  var s = transferSession;
+  if (!s || !msg || typeof msg !== "object") return;
+  var type = msg.type;
+  if (type === "peer-joined") {
+    if (!s.dc || s.dc.readyState !== "open") transferSetStatus(s.role === "host" ? "对方已进入房间，正在建立连接…" : "正在连接对方…", "");
+    return;
+  }
+  if (type === "peer-left") {
+    if (!s.dc || s.dc.readyState !== "open") { transferSetConnectedUI(false); transferSetStatus("对方已离开房间", "bad"); }
+    return;
+  }
+  if (type === "offer") {
+    if (s.role !== "host" || typeof msg.sdp !== "string") return;
+    if (!s.pc) transferNewPeer(false);
+    var pc = s.pc;
+    if (!pc || pc.signalingState !== "stable") return;
+    pc.setRemoteDescription({ type: "offer", sdp: msg.sdp })
+      .then(function() { return transferFlushRemoteCandidates(); })
+      .then(function() { return pc.createAnswer(); })
+      .then(function(answer) { return pc.setLocalDescription(answer); })
+      .then(function() {
+        if (!transferSession || transferSession !== s || s.pc !== pc) return;
+        transferSignalSend({ type: "answer", sdp: pc.localDescription.sdp });
+      })
+      .catch(function(err) { if (transferSession === s) transferSetStatus("建立连接失败: " + (err.message || err), "bad"); });
+    return;
+  }
+  if (type === "answer") {
+    if (s.role !== "guest" || !s.pc || typeof msg.sdp !== "string") return;
+    if (s.pc.signalingState !== "have-local-offer") return;
+    s.pc.setRemoteDescription({ type: "answer", sdp: msg.sdp })
+      .then(function() { return transferFlushRemoteCandidates(); })
+      .catch(function(err) { if (transferSession === s) transferSetStatus("建立连接失败: " + (err.message || err), "bad"); });
+    return;
+  }
+  if (type === "ice" && msg.candidate && msg.candidate.candidate) {
+    if (!s.pc || !s.pc.remoteDescription) { s.remoteCandidates.push(msg.candidate); return; }
+    try { s.pc.addIceCandidate(new RTCIceCandidate(msg.candidate)).catch(function() {}); } catch (e) {}
+  }
+}
+
+function transferFlushRemoteCandidates() {
+  var s = transferSession;
+  if (!s || !s.pc) return Promise.resolve();
+  var list = s.remoteCandidates || [];
+  s.remoteCandidates = [];
+  var pc = s.pc;
+  return list.reduce(function(p, c) {
+    return p.then(function() {
+      if (!transferSession || transferSession !== s || s.pc !== pc) return null;
+      try { return pc.addIceCandidate(new RTCIceCandidate(c)).catch(function() {}); } catch (e) { return null; }
+    });
+  }, Promise.resolve());
+}
+
+function transferSetupChannel(dc) {
+  var s = transferSession;
+  if (!s) return;
+  if (s.dc && s.dc !== dc) { try { s.dc.close(); } catch (e) {} }
+  s.dc = dc;
+  try { dc.binaryType = "arraybuffer"; } catch (e) {}
+  try { dc.bufferedAmountLowThreshold = TRANSFER_BUFFER_LOW; } catch (e) {}
+  var onOpen = function() {
+    if (!transferSession || transferSession !== s || s.dc !== dc) return;
+    if (s.pollTimer) { clearTimeout(s.pollTimer); s.pollTimer = null; }
+    transferSetStatus("已连接，可以开始互传文件", "ok");
+    transferSetConnectedUI(true);
+    showToast("设备已连接", "success");
+  };
+  dc.onopen = onOpen;
+  dc.onmessage = function(ev) { if (transferSession === s && s.dc === dc) transferOnChannelMessage(ev); };
+  dc.onclose = function() {
+    if (!transferSession || transferSession !== s || s.dc !== dc) return;
+    transferSetConnectedUI(false);
+    transferSetStatus("连接已断开，请离开房间后重新创建", "bad");
+    if (s.ackWaiters) { for (var k in s.ackWaiters) { try { s.ackWaiters[k].resolve(false); } catch (e) {} } s.ackWaiters = {}; }
+  };
+  dc.onerror = function() {};
+  if (dc.readyState === "open") onOpen();
+}
+
+function transferSetProgress(sent, total, label) {
+  var wrap = document.getElementById("transferProgress");
+  if (wrap) wrap.classList.remove("hidden");
+  var fill = document.getElementById("transferProgressFill");
+  var pct = total > 0 ? Math.max(0, Math.min(100, Math.floor(sent / total * 100))) : 100;
+  if (fill) fill.style.width = pct + "%";
+  var txt = document.getElementById("transferProgressText");
+  if (txt) txt.textContent = (label || "") + (total > 0 ? "  " + pct + "%（" + formatSize(sent) + " / " + formatSize(total) + "）" : "");
+}
+
+function transferWaitAck(s, id, timeoutMs) {
+  return new Promise(function(resolve) {
+    var done = false;
+    var finish = function(val) { if (done) return; done = true; clearTimeout(timer); if (s.ackWaiters && s.ackWaiters[id]) delete s.ackWaiters[id]; resolve(val); };
+    var timer = setTimeout(function() { finish(false); }, timeoutMs);
+    if (!s.ackWaiters) s.ackWaiters = {};
+    s.ackWaiters[id] = { resolve: function(val) { finish(val === true); } };
+  });
+}
+
+function transferWaitDrain(dc, s) {
+  return new Promise(function(resolve, reject) {
+    if (!transferSession || transferSession !== s || s.dc !== dc || dc.readyState !== "open") { reject(new Error("连接已断开")); return; }
+    var done = false;
+    var finish = function() {
+      if (done) return; done = true;
+      try { dc.removeEventListener("bufferedamountlow", finish); } catch (e) {}
+      clearTimeout(timer);
+      resolve();
+    };
+    var timer = setTimeout(finish, 120);
+    try { dc.addEventListener("bufferedamountlow", finish); } catch (e) {}
+  });
+}
+
+async function transferSendOne(s, file) {
+  var dc = s.dc;
+  if (!dc || dc.readyState !== "open") throw new Error("连接已断开");
+  if (file.size > TRANSFER_MAX_FILE) throw new Error("单个文件超过 4GB，浏览器内存可能不足");
+  var id = "f" + (++transferSeq) + "_" + Date.now();
+  var name = (file && file.name) ? String(file.name) : "未命名文件";
+  dc.send(JSON.stringify({ t: "meta", id: id, name: name, size: file.size, mime: file.type || "" }));
+  var offset = 0;
+  transferSetProgress(0, file.size, "正在发送 " + name);
+  while (offset < file.size) {
+    if (!transferSession || transferSession !== s || s.dc !== dc || dc.readyState !== "open") throw new Error("连接已断开");
+    if (dc.bufferedAmount > TRANSFER_BUFFER_HIGH) { await transferWaitDrain(dc, s); continue; }
+    var buf = await file.slice(offset, offset + TRANSFER_CHUNK_SIZE).arrayBuffer();
+    if (!transferSession || transferSession !== s || s.dc !== dc || dc.readyState !== "open") throw new Error("连接已断开");
+    if (dc.bufferedAmount > TRANSFER_BUFFER_HIGH) { await transferWaitDrain(dc, s); continue; }
+    dc.send(buf);
+    offset += buf.byteLength;
+    transferSetProgress(offset, file.size, "正在发送 " + name);
+  }
+  dc.send(JSON.stringify({ t: "file-end", id: id }));
+  await transferWaitAck(s, id, 20000);
+  transferSetProgress(file.size, file.size, "已发送 " + name);
+}
+
+async function transferSendFiles(fileList) {
+  var s = transferSession;
+  if (!s || !s.dc || s.dc.readyState !== "open") { showToast("还没有连接到对方", "info"); return; }
+  if (transferSending) { showToast("正在发送中，请稍候", "info"); return; }
+  var files = Array.prototype.slice.call(fileList || []);
+  if (!files.length) return;
+  transferSending = true;
+  var done = 0;
+  try {
+    for (var i = 0; i < files.length; i++) {
+      await transferSendOne(s, files[i]);
+      done++;
+    }
+    if (transferSession === s) showToast("已发送 " + done + " 个文件", "success");
+  } catch (err) {
+    if (transferSession === s) showToast("发送失败: " + ((err && err.message) || err), "error");
+  } finally {
+    transferSending = false;
+    if (transferSession === s) {
+      if (done > 0) {
+        setTimeout(function() {
+          if (transferSession === s && !transferSending) {
+            var w2 = document.getElementById("transferProgress");
+            if (w2) w2.classList.add("hidden");
+          }
+        }, 2500);
+      } else {
+        var w1 = document.getElementById("transferProgress");
+        if (w1) w1.classList.add("hidden");
+      }
+    }
+  }
+}
+
+function transferAddReceived(name, blob) {
+  var s = transferSession;
+  if (!s) return;
+  var wrap = document.getElementById("transferReceivedWrap");
+  var list = document.getElementById("transferReceivedList");
+  if (!wrap || !list) return;
+  wrap.classList.remove("hidden");
+  var url = URL.createObjectURL(blob);
+  s.urls.push(url);
+  var row = document.createElement("div");
+  row.className = "transfer-received-row";
+  var nameEl = document.createElement("span");
+  nameEl.className = "transfer-received-name";
+  nameEl.textContent = name;
+  var sizeEl = document.createElement("span");
+  sizeEl.className = "transfer-received-size";
+  sizeEl.textContent = formatSize(blob.size);
+  var a = document.createElement("a");
+  a.className = "btn btn-outline btn-sm";
+  a.href = url;
+  a.setAttribute("download", name);
+  a.textContent = "保存文件";
+  row.appendChild(nameEl); row.appendChild(sizeEl); row.appendChild(a);
+  list.appendChild(row);
+}
+
+function transferOnChannelMessage(ev) {
+  var s = transferSession;
+  if (!s) return;
+  if (typeof ev.data === "string") {
+    var msg = null;
+    try { msg = JSON.parse(ev.data); } catch (e) { return; }
+    if (!msg || typeof msg !== "object") return;
+    if (msg.t === "meta") {
+      var size = Number(msg.size);
+      if (!isFinite(size) || size < 0 || size > TRANSFER_MAX_FILE) { showToast("对方发来的文件信息异常", "error"); s.incoming = null; return; }
+      var fname = String(msg.name || "未命名文件").slice(0, 240);
+      s.incoming = { id: String(msg.id || ""), name: fname, size: size, mime: String(msg.mime || "").slice(0, 120), chunks: [], received: 0 };
+      transferSetProgress(0, size, "正在接收 " + fname);
+      return;
+    }
+    if (msg.t === "file-end") {
+      var inc = s.incoming;
+      if (!inc || inc.id !== String(msg.id || "")) return;
+      s.incoming = null;
+      if (inc.received !== inc.size) { showToast("文件接收不完整，请重试", "error"); return; }
+      var blob = new Blob(inc.chunks, { type: inc.mime || "application/octet-stream" });
+      transferAddReceived(inc.name, blob);
+      try { s.dc.send(JSON.stringify({ t: "ack", id: inc.id })); } catch (e) {}
+      transferSetProgress(inc.size, inc.size, "已接收 " + inc.name);
+      showToast("已收到 " + inc.name, "success");
+      return;
+    }
+    if (msg.t === "ack") {
+      var aid = String(msg.id || "");
+      var w = s.ackWaiters && s.ackWaiters[aid];
+      if (w) { delete s.ackWaiters[aid]; w.resolve(true); }
+      return;
+    }
+    return;
+  }
+  var inc2 = s.incoming;
+  if (!inc2) return;
+  if (!(ev.data instanceof ArrayBuffer)) return;
+  if (inc2.received + ev.data.byteLength > inc2.size) { showToast("接收数据超出文件声明大小", "error"); s.incoming = null; return; }
+  inc2.chunks.push(ev.data);
+  inc2.received += ev.data.byteLength;
+  transferSetProgress(inc2.received, inc2.size, "正在接收 " + inc2.name);
+}
+
+  `);
+
   // ===== 文档预览（PDF / Markdown / docx）=====
   // 外部库按需懒加载：单文件部署不引入第三方 <script>，只有真的打开文档预览时才去 CDN 取
   js += block(String.raw`
@@ -3803,6 +4476,8 @@ function setupEventListeners() {
   document.getElementById("addUserBtn").addEventListener("click", handleAddUser);
   `);
 
+  // 设备互传入口
+  js += '  document.getElementById("transferBtn").addEventListener("click", function() { window.location.hash = "#transfer"; });\n';
   // File request modal
   js += '  document.getElementById("requestBtn").addEventListener("click", showRequestModal);\n';
   js += '  document.getElementById("reqCloseBtn").addEventListener("click", hideRequestModal);\n';
@@ -5290,7 +5965,7 @@ function setupDragDrop() {
     var mc = document.getElementById("mainContent");
     if (mc && mc.classList.contains("hidden")) return false;
     var h = window.location.hash || "";
-    return !(h.indexOf("#file/") === 0 || h.indexOf("#share/") === 0 || h.indexOf("#request/") === 0);
+    return !(h.indexOf("#file/") === 0 || h.indexOf("#share/") === 0 || h.indexOf("#request/") === 0 || h.indexOf("#transfer") === 0);
   }
   function clearZone() {
     dragCounter = 0;

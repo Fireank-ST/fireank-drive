@@ -550,7 +550,7 @@ export async function davProppatch(env, key, request, base) {
 // 存 D1 settings 的 'webdav' 行：{ enabled, mainSrc, paths:{srcId:'/xxx'}, username, passwordHash, passwordSalt }
 // paths 每个存储源一条（mainSrc 是「连接 WebDAV 时进入的存储源」），每条路径是独立前缀。
 export const WEBDAV_PATH_MAX = 64;
-export const WEBDAV_INVALID_PATH_PREFIXES = ['api', 's', 'r', 'favicon'];
+export const WEBDAV_INVALID_PATH_PREFIXES = ['api', 's', 'r', 'favicon', 'transfer'];
 
 // 规范化一个 WebDAV 链接路径（只接受 path，例如 /dav 或 /docs/dav）：返回 '' 表示不合法
 export function normalizeWebdavPath(input) {
@@ -659,7 +659,7 @@ export async function handleSaveWebdav(request, env) {
     const rawP = Object.prototype.hasOwnProperty.call(inPaths, id) ? inPaths[id] : cur.paths[id];
     const p = normalizeWebdavPath(rawP);
     if (!p) {
-      return jsonResponse({ error: '链接路径不合法：以 / 开头，只能用字母数字 . _ ~ - 和 /，不能以 /api、/s、/r、/favicon 开头，最长 ' + WEBDAV_PATH_MAX + ' 个字符' }, 400);
+      return jsonResponse({ error: '链接路径不合法：以 / 开头，只能用字母数字 . _ ~ - 和 /，不能以 /api、/s、/r、/favicon、/transfer 开头，最长 ' + WEBDAV_PATH_MAX + ' 个字符' }, 400);
     }
     paths[id] = p;
   }
