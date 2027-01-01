@@ -59,10 +59,11 @@ for (const bad of ['onclick="deleteFile', 'onclick="showRenameModal', 'onclick="
 for (const marker of ['setupDelegatedActions', 'data-action="delete"', 'data-ctx="rename"', 'bc-link', 'js-open', 'data-pubkey', 'data-user', 'function menuIcon', 'mi-icon']) {
   console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
 }
-// 音频预览
-for (const marker of ['var isAudio', '<audio controls preload="metadata"', 'previewUrl']) {
+// 音视频预览：自定义播放器（不用浏览器原生 controls），含进度条、倍速与音频可变调
+for (const marker of ['var isAudio', 'buildMediaPlayerHtml', 'initMediaPlayers', 'preservesPitch', 'mp-progress', 'mp-speed-menu', 'mp-pitch-btn', 'previewUrl']) {
   console.log((clientJs.includes(marker) ? 'OK   ' : 'MISS ') + 'client has ' + marker);
 }
+console.log((!clientJs.includes('<video controls') && !clientJs.includes('<audio controls') ? 'OK   ' : 'FAIL ') + '★ 音视频预览不使用浏览器原生 controls 属性');
 
 // 移动端 ⋯ 菜单聚合 / 右键菜单定位与下载接管
 for (const marker of ['window.innerHeight) y = Math.max', 'setTimeout(hideContextMenu, 50)', 'function triggerDownload', 'dlFrame', 'a[download]', 'lastTouchTs', 'data-action="open"', 'menuIcon("preview")']) {
